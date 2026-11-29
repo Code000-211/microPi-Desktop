@@ -60,3 +60,12 @@ fn main() {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    // Guards that plain `cargo build --release` embeds frontendDist instead of loading devUrl.
+    #[test]
+    fn embeds_frontend_assets_by_default() {
+        assert!(!tauri::is_dev());
+    }
+}

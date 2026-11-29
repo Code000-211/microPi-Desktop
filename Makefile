@@ -1,4 +1,4 @@
-.PHONY: all web web-typecheck daemon desktop desktop-test install-linux test vet fmt check clean
+.PHONY: all web web-typecheck daemon desktop desktop-dev desktop-test install-linux test vet fmt check clean
 
 all: web daemon
 
@@ -14,6 +14,9 @@ daemon:
 desktop: web daemon
 	cargo build --manifest-path desktop/src-tauri/Cargo.toml --release
 	mkdir -p bin && cp desktop/src-tauri/target/release/upi-desktop bin/upi-desktop
+
+desktop-dev: daemon
+	cargo run --manifest-path desktop/src-tauri/Cargo.toml --no-default-features
 
 desktop-test:
 	cargo test --manifest-path desktop/src-tauri/Cargo.toml
