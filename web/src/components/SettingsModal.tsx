@@ -917,6 +917,275 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div>
+                <div className={styles.groupTitle}>Subagents</div>
+                <div className={styles.card}>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>Max. parallele Subagents</div>
+                      <div className={styles.desc}>Gleichzeitig laufende Subagents pro Session</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      className="dsh-input mono"
+                      style={{ width: 80 }}
+                      defaultValue={Number(getNested(settings, ['subagents', 'maxConcurrent']) ?? 6)}
+                      onBlur={(e) =>
+                        void patchGlobal({
+                          subagents: { maxConcurrent: Math.max(1, Number(e.target.value) || 6) },
+                        })
+                      }
+                    />
+                  </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>Max. Verschachtelungstiefe</div>
+                      <div className={styles.desc}>Sentinel → Orchestrator → Worker (Standard: 3)</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={6}
+                      className="dsh-input mono"
+                      style={{ width: 80 }}
+                      defaultValue={Number(getNested(settings, ['subagents', 'maxDepth']) ?? 3)}
+                      onBlur={(e) =>
+                        void patchGlobal({
+                          subagents: { maxDepth: Math.max(1, Number(e.target.value) || 3) },
+                        })
+                      }
+                    />
+                  </div>
+                  {(['fast', 'balanced', 'strong'] as const).map((tier) => (
+                    <div key={tier} className={styles.row}>
+                      <div className={styles.label}>Modell-Tier: {tier}</div>
+                      <select
+                        className="dsh-select"
+                        style={{ maxWidth: 220 }}
+                        value={String(getNested(settings, ['subagents', 'tiers', tier]) ?? '')}
+                        onChange={(e) =>
+                          void patchGlobal({
+                            subagents: { tiers: { [tier]: e.target.value } },
+                          })
+                        }
+                      >
+                        <option value="">Von Session erben (inherit)</option>
+                        {models.map((m) => (
+                          <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
+                            {m.name} ({m.provider})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <button type="button" className={styles.advToggle} onClick={() => toggleAdv('subagentRoles')}>
+                  <ChevronRightIcon
+                    size={11}
+                    style={{
+                      transform: advOpen.subagentRoles ? 'rotate(90deg)' : undefined,
+                      transition: 'transform 120ms ease',
+                    }}
+                  />
+                  <span>Rollen-Overrides (Sentinel, Orchestrator, Worker, Challenger, Verifier)</span>
+                </button>
+                {advOpen.subagentRoles && (
+                  <div className={styles.card} style={{ marginTop: 8 }}>
+                    {(['sentinel', 'orchestrator', 'research', 'architect', 'implementer', 'challenger', 'verifier'] as const).map(
+                      (role) => (
+                        <div key={role} className={styles.row}>
+                          <span className={`${styles.label} mono`}>{role}</span>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <select
+                              className="dsh-select"
+                              style={{ maxWidth: 165 }}
+                              value={String(getNested(settings, ['subagents', 'roles', role, 'model']) ?? '')}
+                              onChange={(e) =>
+                                void patchGlobal({
+                                  subagents: { roles: { [role]: { model: e.target.value } } },
+                                })
+                              }
+                            >
+                              <option value="">Standard (inherit)</option>
+                              <option value="fast">Tier: fast</option>
+                              <option value="balanced">Tier: balanced</option>
+                              <option value="strong">Tier: strong</option>
+                              {models.map((m) => (
+                                <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              className="dsh-select"
+                              style={{ width: 92 }}
+                              value={String(getNested(settings, ['subagents', 'roles', role, 'thinkingLevel']) ?? '')}
+                              onChange={(e) =>
+                                void patchGlobal({
+                                  subagents: { roles: { [role]: { thinkingLevel: e.target.value } } },
+                                })
+                              }
+                            >
+                              <option value="">Default</option>
+                              <option value="inherit">inherit</option>
+                              <option value="off">off</option>
+                              <option value="low">low</option>
+                              <option value="medium">medium</option>
+                              <option value="high">high</option>
+                              <option value="xhigh">xhigh</option>
+                            </select>
+                          </div>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className={styles.groupTitle}>Workflows (/goal, /teamwork, /deep)</div>
+                <div className={styles.card}>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>/goal Max. Runden</div>
+                      <div className={styles.desc}>Pausiert autonomes /goal nach dieser Rundenzahl</div>
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      className="dsh-input mono"
+                      style={{ width: 80 }}
+                      defaultValue={Number(getNested(settings, ['workflows', 'goal', 'maxRounds']) ?? 25)}
+                      onBlur={(e) =>
+                        void patchGlobal({
+                          workflows: { goal: { maxRounds: Math.max(1, Number(e.target.value) || 25) } },
+                        })
+                      }
+                    />
+                  </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>/goal Max. Dauer (Min.) / Kosten (USD)</div>
+                      <div className={styles.desc}>0 = unbegrenzt</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="number"
+                        min={0}
+                        className="dsh-input mono"
+                        style={{ width: 70 }}
+                        title="Max. Dauer in Minuten"
+                        defaultValue={Number(getNested(settings, ['workflows', 'goal', 'maxDurationMin']) ?? 0)}
+                        onBlur={(e) =>
+                          void patchGlobal({
+                            workflows: { goal: { maxDurationMin: Math.max(0, Number(e.target.value) || 0) } },
+                          })
+                        }
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        className="dsh-input mono"
+                        style={{ width: 70 }}
+                        title="Max. Kosten in USD"
+                        defaultValue={Number(getNested(settings, ['workflows', 'goal', 'maxCostUSD']) ?? 0)}
+                        onBlur={(e) =>
+                          void patchGlobal({
+                            workflows: { goal: { maxCostUSD: Math.max(0, Number(e.target.value) || 0) } },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>/goal Verifier-Subagent</div>
+                      <div className={styles.desc}>Unabhängige Prüfung vor goal_complete</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="dsh-switch"
+                      data-on={String(getNested(settings, ['workflows', 'goal', 'runVerifierAgent']) !== false)}
+                      onClick={() =>
+                        void patchGlobal({
+                          workflows: {
+                            goal: {
+                              runVerifierAgent:
+                                getNested(settings, ['workflows', 'goal', 'runVerifierAgent']) === false,
+                            },
+                          },
+                        })
+                      }
+                    >
+                      <span className="dsh-switch-knob" />
+                    </button>
+                  </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>/teamwork Watchdog (Heartbeat / Stall Sek.)</div>
+                      <div className={styles.desc}>Überwachung und Neustart hängender Orchestratoren</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="number"
+                        min={10}
+                        className="dsh-input mono"
+                        style={{ width: 70 }}
+                        title="Heartbeat Intervall (Sek.)"
+                        defaultValue={Number(getNested(settings, ['workflows', 'teamwork', 'heartbeatSec']) ?? 45)}
+                        onBlur={(e) =>
+                          void patchGlobal({
+                            workflows: { teamwork: { heartbeatSec: Math.max(10, Number(e.target.value) || 45) } },
+                          })
+                        }
+                      />
+                      <input
+                        type="number"
+                        min={30}
+                        className="dsh-input mono"
+                        style={{ width: 70 }}
+                        title="Stall-Timeout (Sek.)"
+                        defaultValue={Number(getNested(settings, ['workflows', 'teamwork', 'stallSec']) ?? 300)}
+                        onBlur={(e) =>
+                          void patchGlobal({
+                            workflows: { teamwork: { stallSec: Math.max(30, Number(e.target.value) || 300) } },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>/deep Challenger-Critic-Pass</div>
+                      <div className={styles.desc}>Gegencheck durch unabhängigen Critic-Subagent</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="dsh-switch"
+                      data-on={String(getNested(settings, ['workflows', 'deep', 'criticPass']) !== false)}
+                      onClick={() =>
+                        void patchGlobal({
+                          workflows: {
+                            deep: {
+                              criticPass: getNested(settings, ['workflows', 'deep', 'criticPass']) === false,
+                            },
+                          },
+                        })
+                      }
+                    >
+                      <span className="dsh-switch-knob" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div>
                 <button type="button" className={styles.advToggle} onClick={() => toggleAdv('agent')}>
                   <ChevronRightIcon size={11} />
                   <span>Erweitert (Steering, Follow-Up, Compaction-Tokens)</span>

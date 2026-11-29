@@ -3,6 +3,7 @@ import type {
   DaemonInfo,
   DiffFile,
   FileNode,
+  HubMessage,
   JobSnapshot,
   ModelSummary,
   PackageUpdate,
@@ -12,8 +13,11 @@ import type {
   ProviderAuthStatus,
   SessionDetail,
   SessionSummary,
+  SlashCommandInfo,
   SSHHost,
+  TranscriptEntry,
   UIPrefs,
+  WorkflowSnapshot,
   Workspace,
   WorktreeLink,
 } from './types';
@@ -260,6 +264,30 @@ export const api = {
     request<{ killed: boolean }>(
       'POST',
       `/api/sessions/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/kill`,
+    ),
+  messageSessionJob: (id: string, jobId: string, message: string) =>
+    request<{ message: HubMessage }>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/message`,
+      { message },
+    ),
+  getSessionJobTranscript: (id: string, jobId: string) =>
+    request<{ entries: TranscriptEntry[]; messages: HubMessage[] }>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/transcript`,
+    ),
+  getSessionCommands: (id: string) =>
+    request<{ commands: SlashCommandInfo[] }>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(id)}/commands`,
+    ),
+  getSessionWorkflow: (id: string) =>
+    request<WorkflowSnapshot>('GET', `/api/sessions/${encodeURIComponent(id)}/workflow`),
+  workflowAction: (id: string, action: string, payload?: Record<string, unknown>) =>
+    request<WorkflowSnapshot>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/workflow/action`,
+      { action, payload },
     ),
 
   getSettings: (scope: 'global' | 'project' = 'global', cwd?: string) => {

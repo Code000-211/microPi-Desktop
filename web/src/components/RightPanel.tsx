@@ -1,6 +1,15 @@
 import React, { Suspense, lazy, memo, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
-import type { DiffFile, FileNode, JobSnapshot, ProjectSearchHit, RightTab } from '../lib/types';
+import type {
+  DiffFile,
+  FileNode,
+  HubMessage,
+  JobSnapshot,
+  ProjectSearchHit,
+  RightTab,
+  TranscriptEntry,
+  WorkflowSnapshot,
+} from '../lib/types';
 import { CloseIcon, FileIcon, FolderIcon, SearchIcon } from './Icons';
 import styles from './RightPanel.module.css';
 
@@ -8,6 +17,7 @@ const CodeEditor = lazy(() => import('./CodeEditor'));
 const TerminalTab = lazy(() => import('./TerminalTab'));
 
 interface RightPanelProps {
+  sessionId: string | null;
   workspaceId: string | null;
   cwd: string;
   worktreePath?: string;
@@ -16,6 +26,7 @@ interface RightPanelProps {
   theme: 'dark' | 'light';
   diffFiles: DiffFile[];
   jobs: JobSnapshot[];
+  workflow?: WorkflowSnapshot;
   checksEnabled: boolean;
   checksBusy: boolean;
   selectedFile: string | null;
@@ -24,6 +35,9 @@ interface RightPanelProps {
   onRefreshDiff: () => void;
   onInsertRef: (ref: string) => void;
   onKillJob: (jobId: string) => void;
+  onMessageJob: (jobId: string, text: string) => Promise<void>;
+  onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
+  onSendCommand: (cmd: string) => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
@@ -31,6 +45,41 @@ interface ParsedDiffLine {
   kind: 'hunk' | 'add' | 'del' | 'ctx';
   lineNo?: number;
   text: string;
+}
+
+interface HubTreeRow {
+  job: JobSnapshot;
+  depth: number;
+}
+
+function isTerminalStatus(status: string): boolean {
+  return status === 'done' || status === 'failed' || status === 'timed_out' || status === 'killed';
+}
+
+function buildHubTree(jobs: JobSnapshot[]): { agents: HubTreeRow[]; bashJobs: JobSnapshot[] } {
+  const rawAgents = jobs.filter((j) => j.kind === 'subagent');
+  const bashJobs = [...jobs.filter((j) => j.kind !== 'subagent')].reverse();
+  const byID = new Set(rawAgents.map((j) => j.id));
+  const children = new Map<string, JobSnapshot[]>();
+  const roots: JobSnapshot[] = [];
+  for (const j of rawAgents) {
+    if (j.parentId && byID.has(j.parentId)) {
+      const list = children.get(j.parentId) ?? [];
+      list.push(j);
+      children.set(j.parentId, list);
+    } else {
+      roots.push(j);
+    }
+  }
+  const agents: HubTreeRow[] = [];
+  const walk = (j: JobSnapshot, depth: number) => {
+    agents.push({ job: j, depth });
+    for (const c of children.get(j.id) ?? []) {
+      walk(c, depth + 1);
+    }
+  };
+  for (const r of roots) walk(r, 0);
+  return { agents, bashJobs };
 }
 
 function parsePatch(patch: string): ParsedDiffLine[] {
@@ -64,6 +113,7 @@ function parsePatch(patch: string): ParsedDiffLine[] {
 }
 
 export const RightPanel: React.FC<RightPanelProps> = memo(({
+  sessionId,
   workspaceId,
   cwd,
   worktreePath,
@@ -72,6 +122,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   theme,
   diffFiles,
   jobs,
+  workflow,
   checksEnabled,
   checksBusy,
   selectedFile,
@@ -80,6 +131,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   onRefreshDiff,
   onInsertRef,
   onKillJob,
+  onMessageJob,
+  onWorkflowAction,
+  onSendCommand,
   onToast,
 }) => {
   const [activeDiffPath, setActiveDiffPath] = useState<string | null>(null);
@@ -95,6 +149,37 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const [fileContent, setFileContent] = useState('');
   const [savedContent, setSavedContent] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Hub subagent inspector state
+  const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
+  const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
+  const [hubMessages, setHubMessages] = useState<HubMessage[]>([]);
+  const [steerInput, setSteerInput] = useState('');
+  const [sendingSteer, setSendingSteer] = useState(false);
+
+  useEffect(() => {
+    setInspectedAgentId(null);
+    setTranscriptEntries([]);
+    setHubMessages([]);
+    setSteerInput('');
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || !inspectedAgentId || activeTab !== 'jobs') return;
+    let cancelled = false;
+    api
+      .getSessionJobTranscript(sessionId, inspectedAgentId)
+      .then((res) => {
+        if (!cancelled) {
+          setTranscriptEntries(res.entries ?? []);
+          setHubMessages(res.messages ?? []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, inspectedAgentId, activeTab, jobs]);
 
   useEffect(() => {
     if (selectedFile) {
@@ -187,6 +272,23 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     }
   };
 
+  const sendSteer = async (jobId: string) => {
+    const text = steerInput.trim();
+    if (!text || sendingSteer) return;
+    setSendingSteer(true);
+    try {
+      await onMessageJob(jobId, text);
+      setSteerInput('');
+      if (sessionId) {
+        const res = await api.getSessionJobTranscript(sessionId, jobId);
+        setTranscriptEntries(res.entries ?? []);
+        setHubMessages(res.messages ?? []);
+      }
+    } finally {
+      setSendingSteer(false);
+    }
+  };
+
   const currentDiff = useMemo(
     () => diffFiles.find((f) => f.path === activeDiffPath) ?? null,
     [diffFiles, activeDiffPath],
@@ -195,8 +297,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     () => (currentDiff ? parsePatch(currentDiff.patch) : []),
     [currentDiff],
   );
+  const { agents, bashJobs } = useMemo(() => buildHubTree(jobs), [jobs]);
 
   const runningJobs = jobs.filter((j) => j.status === 'running').length;
+  const activeWorkflow = Boolean(workflow?.activeMode || workflow?.deepReasoning);
   const dirty = openFilePath !== null && fileContent !== savedContent;
   const diffTabLabel = currentDiff
     ? currentDiff.path.split('/').pop() || 'Diff'
@@ -208,12 +312,20 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       : activeTab === 'files'
         ? openFilePath || (treePath ? `/${treePath}` : '/')
         : activeTab === 'jobs'
-          ? checksEnabled
-            ? checksBusy
-              ? 'Compiler-Checks laufen…'
-              : 'Compiler-Checks aktiv'
-            : 'Hintergrund-Jobs'
-          : cwd || '~';
+          ? agents.length > 0
+            ? `${agents.length} Subagent${agents.length === 1 ? '' : 's'} · ${bashJobs.length} Bash-Jobs`
+            : checksEnabled
+              ? checksBusy
+                ? 'Compiler-Checks laufen…'
+                : 'Compiler-Checks aktiv'
+              : 'Agent & Job Hub'
+          : activeTab === 'workflow'
+            ? workflow?.activeMode
+              ? `Aktiver Modus: /${workflow.activeMode}`
+              : workflow?.deepReasoning
+                ? 'Deep Reasoning aktiv'
+                : 'Workflows (Plan / Goal / Teamwork)'
+            : cwd || '~';
 
   return (
     <aside className={styles.panel}>
@@ -250,7 +362,21 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                 style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)' }}
               />
             )}
-            <span>Jobs{jobs.length > 0 ? ` (${jobs.length})` : ''}</span>
+            <span>Hub{jobs.length > 0 ? ` (${jobs.length})` : ''}</span>
+          </button>
+          <span className={styles.tabSep} />
+          <button
+            type="button"
+            className={styles.dockTab}
+            data-active={String(activeTab === 'workflow')}
+            onClick={() => onSelectTab('workflow')}
+          >
+            {activeWorkflow && (
+              <span
+                style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)' }}
+              />
+            )}
+            <span>Workflow</span>
           </button>
           <span className={styles.tabSep} />
           <button
@@ -513,65 +639,478 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
         {activeTab === 'jobs' && (
           <div className={`${styles.scrollBody} dsh-scroll`}>
             <div className={styles.jobsList}>
-              {jobs.length === 0 ? (
-                <div className={styles.emptyPane}>Keine Hintergrund-Jobs in dieser Session.</div>
+              {agents.length === 0 && bashJobs.length === 0 ? (
+                <div className={styles.emptyPane}>
+                  Keine Subagents oder Hintergrund-Jobs in dieser Session.
+                </div>
               ) : (
-                jobs.map((job) => (
-                  <div key={job.id} className={styles.jobCard}>
-                    <div className={styles.jobTop}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                        <span
-                          className={job.status === 'running' ? 'dot-live' : undefined}
-                          style={{
-                            width: 6,
-                            height: 6,
-                            borderRadius: '50%',
-                            flex: 'none',
-                            background:
-                              job.status === 'running'
-                                ? 'var(--accent)'
-                                : job.exitCode === 0
-                                  ? 'var(--green)'
-                                  : 'var(--red)',
-                          }}
-                        />
-                        <span className="mono" style={{ fontSize: 11.5, fontWeight: 500 }}>
-                          {job.id}
-                        </span>
-                        <span
-                          className="mono"
-                          style={{
-                            fontSize: 11.5,
-                            color: 'var(--ink-secondary)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                          title={job.command}
-                        >
-                          {job.command}
-                        </span>
-                      </div>
-                      {job.status === 'running' ? (
+                <>
+                  {agents.length > 0 && (
+                    <>
+                      <div className={styles.hubSectionLabel}>Subagents ({agents.length})</div>
+                      {agents.map(({ job, depth }) => {
+                        const expanded = inspectedAgentId === job.id;
+                        const active = !isTerminalStatus(job.status);
+                        const dotColor =
+                          job.status === 'running'
+                            ? 'var(--accent)'
+                            : job.status === 'idle' || job.status === 'waiting_input' || job.status === 'waiting_message'
+                              ? 'var(--amber)'
+                              : job.status === 'done'
+                                ? 'var(--green)'
+                                : 'var(--red)';
+                        return (
+                          <div
+                            key={job.id}
+                            className={styles.jobCard}
+                            style={{ marginLeft: Math.min(depth, 3) * 14 }}
+                          >
+                            <div className={styles.jobTop}>
+                              <button
+                                type="button"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 7,
+                                  minWidth: 0,
+                                  flex: 1,
+                                  border: 0,
+                                  background: 'transparent',
+                                  padding: 0,
+                                  textAlign: 'left',
+                                  cursor: 'pointer',
+                                  color: 'var(--ink-primary)',
+                                }}
+                                onClick={() => setInspectedAgentId(expanded ? null : job.id)}
+                                title="Klicken für Live-Transcript und Steer"
+                              >
+                                {depth > 0 && (
+                                  <span className="mono" style={{ color: 'var(--ink-caption)', fontSize: 11 }}>
+                                    └
+                                  </span>
+                                )}
+                                <span
+                                  className={job.status === 'running' ? 'dot-live' : undefined}
+                                  style={{
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: '50%',
+                                    flex: 'none',
+                                    background: dotColor,
+                                  }}
+                                />
+                                <span className="mono" style={{ fontSize: 11.5, fontWeight: 500 }}>
+                                  {job.id}
+                                </span>
+                                <span className={styles.hubBadge}>{job.role || job.agentType || 'subagent'}</span>
+                                <span
+                                  style={{
+                                    fontSize: 11.5,
+                                    color: 'var(--ink-secondary)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                  title={job.command}
+                                >
+                                  {job.command}
+                                </span>
+                              </button>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+                                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
+                                  {job.status}
+                                </span>
+                                {active && (
+                                  <button
+                                    type="button"
+                                    className="dsh-chip"
+                                    style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                                    onClick={() => onKillJob(job.id)}
+                                  >
+                                    Stop
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className={styles.hubMetaRow}>
+                              {job.model && <span className="mono">{job.model}</span>}
+                              {job.thinkingLevel && <span className="mono">({job.thinkingLevel})</span>}
+                              {job.worktreeBranch && (
+                                <span className={styles.hubBadge}>{job.worktreeBranch}</span>
+                              )}
+                              {job.stateDetail && (
+                                <span className="mono" style={{ color: 'var(--accent)' }}>
+                                  {job.stateDetail}
+                                </span>
+                              )}
+                            </div>
+
+                            {!expanded && job.lastMessage && (
+                              <div
+                                style={{
+                                  fontSize: 11.5,
+                                  color: 'var(--ink-tertiary)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {job.lastMessage}
+                              </div>
+                            )}
+
+                            {expanded && (
+                              <>
+                                <div className={`${styles.transcriptBox} dsh-scroll`}>
+                                  {transcriptEntries.length === 0 ? (
+                                    <div className={styles.transcriptLine}>
+                                      {job.tail || 'Noch kein Transcript aufgezeichnet.'}
+                                    </div>
+                                  ) : (
+                                    transcriptEntries.map((entry, idx) => (
+                                      <div key={idx} className={styles.transcriptLine}>
+                                        <span style={{ color: entry.isError ? 'var(--red)' : 'var(--accent)' }}>
+                                          [{entry.role}
+                                          {entry.toolName ? `:${entry.toolName}` : ''}]
+                                        </span>{' '}
+                                        {entry.text}
+                                      </div>
+                                    ))
+                                  )}
+                                </div>
+                                {hubMessages.length > 0 && (
+                                  <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                    Hub-Mailbox: {hubMessages.length} Nachricht(en)
+                                  </div>
+                                )}
+                                {active && (
+                                  <div className={styles.steerRow}>
+                                    <input
+                                      type="text"
+                                      className="dsh-input"
+                                      style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                                      placeholder={`Nachricht / Steer an ${job.id} senden…`}
+                                      value={steerInput}
+                                      onChange={(e) => setSteerInput(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void sendSteer(job.id);
+                                        }
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="dsh-primary-btn"
+                                      style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                                      disabled={!steerInput.trim() || sendingSteer}
+                                      onClick={() => void sendSteer(job.id)}
+                                    >
+                                      Senden
+                                    </button>
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  {bashJobs.length > 0 && (
+                    <>
+                      <div className={styles.hubSectionLabel}>Hintergrund-Jobs ({bashJobs.length})</div>
+                      {bashJobs.map((job) => (
+                        <div key={job.id} className={styles.jobCard}>
+                          <div className={styles.jobTop}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                              <span
+                                className={job.status === 'running' ? 'dot-live' : undefined}
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: '50%',
+                                  flex: 'none',
+                                  background:
+                                    job.status === 'running'
+                                      ? 'var(--accent)'
+                                      : job.exitCode === 0
+                                        ? 'var(--green)'
+                                        : 'var(--red)',
+                                }}
+                              />
+                              <span className="mono" style={{ fontSize: 11.5, fontWeight: 500 }}>
+                                {job.id}
+                              </span>
+                              <span
+                                className="mono"
+                                style={{
+                                  fontSize: 11.5,
+                                  color: 'var(--ink-secondary)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={job.command}
+                              >
+                                {job.command}
+                              </span>
+                            </div>
+                            {job.status === 'running' ? (
+                              <button
+                                type="button"
+                                className="dsh-chip"
+                                style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                                onClick={() => onKillJob(job.id)}
+                              >
+                                Stop
+                              </button>
+                            ) : (
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                {job.status}
+                                {job.exitCode !== undefined ? ` (${job.exitCode})` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {job.tail && <pre className={`${styles.jobTail} dsh-scroll`}>{job.tail}</pre>}
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'workflow' && (
+          <div className={`${styles.scrollBody} dsh-scroll`}>
+            <div className={styles.wfWrap}>
+              {/* Plan Artifact Card */}
+              {workflow?.plan && (workflow.plan.title || (workflow.plan.steps?.length ?? 0) > 0 || workflow.plan.markdown) && (
+                <div className={styles.wfCard}>
+                  <div className={styles.wfCardHead}>
+                    <span className={styles.wfTitle}>
+                      Plan{workflow.plan.title ? `: ${workflow.plan.title}` : ''}
+                    </span>
+                    <span className={styles.hubBadge}>
+                      {workflow.plan.executing
+                        ? 'Ausführung'
+                        : workflow.plan.awaitApprove
+                          ? 'Freigabe ausstehend'
+                          : workflow.plan.active
+                            ? 'Nur Lesen'
+                            : 'Gespeichert'}
+                    </span>
+                  </div>
+                  {(workflow.plan.steps?.length ?? 0) > 0 && (
+                    <div className={styles.wfList}>
+                      {(workflow.plan.steps ?? []).map((st) => (
+                        <div key={st.step} className={styles.wfRow}>
+                          <span className="mono" style={{ color: st.completed ? 'var(--green)' : 'var(--ink-tertiary)' }}>
+                            {st.completed ? '[x]' : '[ ]'}
+                          </span>
+                          <span style={{ textDecoration: st.completed ? 'line-through' : undefined }}>
+                            {st.step}. {st.text}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {workflow.plan.markdown && (
+                    <pre className={`${styles.wfMarkdown} dsh-scroll`}>{workflow.plan.markdown}</pre>
+                  )}
+                  {(workflow.plan.active || workflow.plan.awaitApprove) && (
+                    <div className={styles.wfBtnRow}>
+                      <button
+                        type="button"
+                        className="dsh-primary-btn"
+                        style={{ height: 24, fontSize: 11.5 }}
+                        onClick={() => onWorkflowAction('plan_approve')}
+                      >
+                        Ausführen
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 24, fontSize: 11.5 }}
+                        onClick={() => onWorkflowAction('plan_execute_goal')}
+                      >
+                        Als /goal
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 24, fontSize: 11.5 }}
+                        onClick={() => onWorkflowAction('plan_execute_teamwork')}
+                      >
+                        Als /teamwork
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 24, fontSize: 11.5, color: 'var(--red)' }}
+                        onClick={() => onWorkflowAction('plan_exit')}
+                      >
+                        Beenden
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Goal Loop Card */}
+              {workflow?.goal && (workflow.goal.active || workflow.goal.objective) && (
+                <div className={styles.wfCard}>
+                  <div className={styles.wfCardHead}>
+                    <span className={styles.wfTitle}>Goal</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className={styles.hubBadge}>
+                        Runde {workflow.goal.round}/{workflow.goal.maxRounds}
+                      </span>
+                      {workflow.goal.active && (
                         <button
                           type="button"
                           className="dsh-chip"
                           style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                          onClick={() => onKillJob(job.id)}
+                          onClick={() => onWorkflowAction('goal_stop')}
                         >
                           Stop
                         </button>
-                      ) : (
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                          {job.status}
-                          {job.exitCode !== undefined ? ` (${job.exitCode})` : ''}
-                        </span>
                       )}
                     </div>
-                    {job.tail && <pre className={`${styles.jobTail} dsh-scroll`}>{job.tail}</pre>}
                   </div>
-                ))
+                  {workflow.goal.objective && (
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      {workflow.goal.objective}
+                    </div>
+                  )}
+                  <div className={styles.wfProgressTrack}>
+                    <div
+                      className={styles.wfProgressFill}
+                      style={{
+                        width: `${Math.min(100, Math.round((workflow.goal.round / Math.max(1, workflow.goal.maxRounds)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                  {(workflow.goal.criteria?.length ?? 0) > 0 && (
+                    <div className={styles.wfList}>
+                      {(workflow.goal.criteria ?? []).map((cr) => (
+                        <div key={cr.id} className={styles.wfRow}>
+                          <span className="mono" style={{ color: cr.done ? 'var(--green)' : 'var(--ink-tertiary)' }}>
+                            {cr.done ? '[x]' : '[ ]'}
+                          </span>
+                          <span>{cr.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {workflow.goal.verifierStatus && (
+                    <div className={styles.hubMetaRow}>
+                      <span className={styles.hubBadge}>Verifier: {workflow.goal.verifierStatus}</span>
+                      {workflow.goal.verifierSummary && <span>{workflow.goal.verifierSummary}</span>}
+                    </div>
+                  )}
+                </div>
               )}
+
+              {/* Teamwork Shared Task Board Card */}
+              {workflow?.teamwork && (workflow.teamwork.active || (workflow.teamwork.tasks?.length ?? 0) > 0) && (
+                <div className={styles.wfCard}>
+                  <div className={styles.wfCardHead}>
+                    <span className={styles.wfTitle}>Teamwork Board</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {workflow.teamwork.orchestratorId && (
+                        <span className={styles.hubBadge}>{workflow.teamwork.orchestratorId}</span>
+                      )}
+                      {workflow.teamwork.active && (
+                        <button
+                          type="button"
+                          className="dsh-chip"
+                          style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                          onClick={() => onWorkflowAction('teamwork_stop')}
+                        >
+                          Team stoppen
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {workflow.teamwork.objective && (
+                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      {workflow.teamwork.objective}
+                    </div>
+                  )}
+                  <div className={styles.wfList}>
+                    {(workflow.teamwork.tasks ?? []).length === 0 ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                        Orchestrator legt Aufgaben auf dem Board an…
+                      </div>
+                    ) : (
+                      (workflow.teamwork.tasks ?? []).map((t) => (
+                        <div key={t.id} className={styles.wfRow}>
+                          <span className={styles.hubBadge}>{t.status}</span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div>
+                              <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{t.id}</span>{' '}
+                              {t.title}
+                            </div>
+                            <div className={styles.hubMetaRow}>
+                              {t.role && <span>{t.role}</span>}
+                              {t.assignee && <span className="mono">@{t.assignee}</span>}
+                              {t.worktreeBranch && <span className="mono">{t.worktreeBranch}</span>}
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick-Start Workflows */}
+              <div className={styles.wfCard}>
+                <div className={styles.wfTitle}>Workflows starten</div>
+                <div className={styles.wfBtnRow}>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    onClick={() => onSendCommand('/grill-me ')}
+                  >
+                    /grill-me
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    onClick={() => onSendCommand('/plan ')}
+                  >
+                    /plan
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    onClick={() => onSendCommand('/goal ')}
+                  >
+                    /goal
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    onClick={() => onSendCommand('/teamwork ')}
+                  >
+                    /teamwork
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    data-on={String(Boolean(workflow?.deepReasoning))}
+                    onClick={() => onWorkflowAction('deep_toggle')}
+                  >
+                    Deep Reasoning
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}

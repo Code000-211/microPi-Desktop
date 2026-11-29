@@ -17,12 +17,14 @@ import type {
   SessionDetail,
   SessionSummary,
   SettingsTab,
+  SlashCommandInfo,
   SSHHost,
   UIPrefs,
   UIRequest,
   UIResponse,
   UISnapshot,
   UIWidgetState,
+  WorkflowSnapshot,
   Workspace,
   WorktreeLink,
   WSEnvelope,
@@ -68,6 +70,7 @@ export const App: React.FC = () => {
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<SessionDetail | null>(null);
+  const [sessionCommands, setSessionCommands] = useState<SlashCommandInfo[]>([]);
   const [screen, setScreen] = useState<Screen>('hero');
 
   const [diffFiles, setDiffFiles] = useState<DiffFile[]>([]);
@@ -363,11 +366,16 @@ export const App: React.FC = () => {
               thinkingLevel: meta.thinkingLevel ?? prev.thinkingLevel,
               availableThinkingLevels: meta.availableThinkingLevels ?? prev.availableThinkingLevels,
               jobs: meta.jobs ?? prev.jobs,
+              workflow: meta.workflow ?? prev.workflow,
               checksEnabled: meta.checksEnabled ?? prev.checksEnabled,
               checksBusy: meta.checksBusy ?? prev.checksBusy,
               model: meta.model ?? prev.model,
             };
           });
+          api
+            .getSessionCommands(activeSessionId)
+            .then((res) => setSessionCommands(res.commands ?? []))
+            .catch(() => {});
           break;
         }
         case 'agent_event': {
@@ -460,12 +468,21 @@ export const App: React.FC = () => {
           setActiveSession((prev) => {
             if (!prev) return prev;
             const existing = prev.jobs ?? [];
-            const next = [...existing.filter((j) => j.id !== payload.job.id), payload.job];
+            const idx = existing.findIndex((j) => j.id === payload.job.id);
+            const next =
+              idx >= 0
+                ? existing.map((j, i) => (i === idx ? payload.job : j))
+                : [...existing, payload.job];
             return { ...prev, jobs: next };
           });
           if (payload.event === 'end') {
-            deps.notifyDesktop('microPi Job', `${payload.job.id} beendet (${payload.job.status})`);
+            deps.notifyDesktop('microPi Hub', `${payload.job.id} beendet (${payload.job.status})`);
           }
+          break;
+        }
+        case 'workflow_event': {
+          const wf = env.payload as WorkflowSnapshot;
+          setActiveSession((prev) => (prev ? { ...prev, workflow: wf } : prev));
           break;
         }
         case 'readonly_updated': {
@@ -878,6 +895,23 @@ export const App: React.FC = () => {
     void refreshDiff();
   }, [refreshDiff]);
 
+  useEffect(() => {
+    if (!activeSessionId) {
+      setSessionCommands([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getSessionCommands(activeSessionId)
+      .then((res) => {
+        if (!cancelled) setSessionCommands(res.commands ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId]);
+
   const handleKillJob = useCallback((jobId: string) => {
     const sessId = keyStateRef.current.activeSession?.id;
     if (!sessId) return;
@@ -885,6 +919,35 @@ export const App: React.FC = () => {
       showToast(`Job ${jobId} gestoppt`);
     });
   }, [showToast]);
+
+  const handleMessageJob = useCallback(async (jobId: string, text: string) => {
+    const sessId = keyStateRef.current.activeSession?.id;
+    if (!sessId) return;
+    try {
+      await api.messageSessionJob(sessId, jobId, text);
+      showToast(`Nachricht an ${jobId} gesendet`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
+    }
+  }, [showToast]);
+
+  const handleWorkflowAction = useCallback((action: string, payload?: Record<string, unknown>) => {
+    const sessId = keyStateRef.current.activeSession?.id;
+    if (!sessId) return;
+    void api
+      .workflowAction(sessId, action, payload)
+      .then((wf) => {
+        setActiveSession((prev) => (prev ? { ...prev, workflow: wf } : prev));
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Workflow-Aktion fehlgeschlagen', 'error');
+      });
+  }, [showToast]);
+
+  const handlePrefillCommand = useCallback((cmd: string) => {
+    draftSeqRef.current += 1;
+    setExternalDraft({ seq: draftSeqRef.current, mode: 'set', text: cmd });
+  }, []);
 
   const runningJobs = (activeSession?.jobs ?? EMPTY_JOBS).filter((j) => j.status === 'running').length;
   const rightOpen = prefs.rightPanelOpen !== false && screen === 'chat';
@@ -947,6 +1010,7 @@ export const App: React.FC = () => {
                 branch={branch}
                 diffFiles={diffFiles}
                 models={models}
+                commands={sessionCommands}
                 streamingText={streamingText}
                 streamingThinking={streamingThinking}
                 thinkingActive={thinkingActive}
@@ -966,12 +1030,14 @@ export const App: React.FC = () => {
                 onOpenRight={handleOpenRight}
                 onOpenHostModal={handleOpenHostModal}
                 onUIResponse={handleUIResponse}
+                onWorkflowAction={handleWorkflowAction}
               />
             )}
           </main>
 
           {rightOpen && (
             <RightPanel
+              sessionId={activeSession?.id ?? null}
               workspaceId={activeWorkspace?.id ?? null}
               cwd={activeSession?.cwd || activeWorkspace?.path || ''}
               worktreePath={activeWorktreePath}
@@ -980,6 +1046,7 @@ export const App: React.FC = () => {
               theme={resolvedTheme}
               diffFiles={diffFiles}
               jobs={activeSession?.jobs ?? EMPTY_JOBS}
+              workflow={activeSession?.workflow}
               checksEnabled={Boolean(activeSession?.checksEnabled)}
               checksBusy={Boolean(activeSession?.checksBusy)}
               selectedFile={selectedRightFile}
@@ -988,6 +1055,9 @@ export const App: React.FC = () => {
               onRefreshDiff={handleRefreshDiffClick}
               onInsertRef={handleInsertRef}
               onKillJob={handleKillJob}
+              onMessageJob={handleMessageJob}
+              onWorkflowAction={handleWorkflowAction}
+              onSendCommand={handlePrefillCommand}
               onToast={showToast}
             />
           )}

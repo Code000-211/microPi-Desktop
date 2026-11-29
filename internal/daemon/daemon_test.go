@@ -1076,3 +1076,101 @@ func TestInstantSessionOpenAndBackgroundHydration(t *testing.T) {
 		t.Fatalf("unexpected post-hydration detail: %+v", after)
 	}
 }
+
+func TestBuiltInCommandsWorkflowsAndAskQuestions(t *testing.T) {
+	cwd := t.TempDir()
+	_, ts := newTestServer(t, Options{Token: "tok"})
+
+	// Create session and verify built-in workflow commands are registered and returned by GET /commands.
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/sessions = %d", createResp.StatusCode)
+	}
+	var created struct {
+		ID       string                  `json:"id"`
+		Workflow coding.WorkflowSnapshot `json:"workflow"`
+	}
+	decodeJSON(t, createResp, &created)
+	if created.ID == "" {
+		t.Fatal("empty session ID")
+	}
+
+	cmdResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+created.ID+"/commands", "tok", nil)
+	if cmdResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /commands = %d", cmdResp.StatusCode)
+	}
+	var cmds struct {
+		Commands []extension.SlashCommandInfo `json:"commands"`
+	}
+	decodeJSON(t, cmdResp, &cmds)
+	found := map[string]bool{}
+	for _, c := range cmds.Commands {
+		found[c.Name] = true
+	}
+	for _, want := range []string{"grill-me", "plan", "goal", "deep", "teamwork"} {
+		if !found[want] {
+			t.Fatalf("missing built-in command /%s in %+v", want, cmds.Commands)
+		}
+	}
+
+	// Toggle Deep Reasoning via POST /workflow/action and verify GET /workflow reflects it.
+	actResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/workflow/action", "tok", map[string]any{
+		"action": "deep_toggle",
+	})
+	if actResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /workflow/action = %d", actResp.StatusCode)
+	}
+	var wf coding.WorkflowSnapshot
+	decodeJSON(t, actResp, &wf)
+	if !wf.DeepReasoning {
+		t.Fatalf("expected deepReasoning=true after deep_toggle, got %+v", wf)
+	}
+
+	// GET /jobs/{jobId}/transcript returns empty arrays cleanly for unknown ID.
+	trResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+created.ID+"/jobs/sub1/transcript", "tok", nil)
+	if trResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /transcript = %d", trResp.StatusCode)
+	}
+
+	// Verify WebUIContext.AskQuestions round-trips structured answers cleanly.
+	var emittedReq UIRequest
+	reqCh := make(chan UIRequest, 1)
+	ui := NewWebUIContext(func(msgType string, payload any) {
+		if msgType == "ui_request" {
+			if r, ok := payload.(UIRequest); ok {
+				reqCh <- r
+			}
+		}
+	})
+	done := make(chan extension.AskQuestionsResponse, 1)
+	go func() {
+		resp, err := ui.AskQuestions(context.Background(), extension.AskQuestionsRequest{
+			Title: "Test Q",
+			Questions: []extension.AskQuestionItem{{
+				ID:       "q1",
+				Question: "Pick one",
+				Options:  []extension.AskQuestionOption{{Label: "A", Recommended: true}, {Label: "B"}},
+			}},
+		})
+		if err != nil {
+			t.Errorf("AskQuestions error: %v", err)
+		}
+		done <- resp
+	}()
+	emittedReq = <-reqCh
+	if emittedReq.Kind != "ask_questions" || len(emittedReq.Questions) != 1 {
+		t.Fatalf("unexpected AskQuestions UIRequest: %+v", emittedReq)
+	}
+	ui.Resolve(UIResponse{
+		ID: emittedReq.ID,
+		Answers: []extension.AskQuestionAnswer{{
+			ID:       "q1",
+			Question: "Pick one",
+			Selected: []string{"A"},
+		}},
+	})
+	got := <-done
+	if got.Cancelled || len(got.Answers) != 1 || len(got.Answers[0].Selected) != 1 || got.Answers[0].Selected[0] != "A" {
+		t.Fatalf("unexpected AskQuestionsResponse: %+v", got)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/micropiext"
 	"github.com/fsnotify/fsnotify"
 	"github.com/gorilla/websocket"
 )
@@ -57,15 +58,16 @@ type managedSession struct {
 
 	ui *WebUIContext
 
-	mu          sync.Mutex
-	services    *coding.AgentSessionServices
-	sess        *coding.Session
-	running     bool
-	subscribers map[*wsSubscriber]struct{}
-	unsubAgent  func()
-	unsubJobs   func()
-	stopWatch   context.CancelFunc
-	closed      bool
+	mu            sync.Mutex
+	services      *coding.AgentSessionServices
+	sess          *coding.Session
+	running       bool
+	subscribers   map[*wsSubscriber]struct{}
+	unsubAgent    func()
+	unsubJobs     func()
+	unsubWorkflow func()
+	stopWatch     context.CancelFunc
+	closed        bool
 
 	previewName     string
 	previewMessages []agent.AgentMessage
@@ -145,9 +147,13 @@ func (m *managedSession) startPumps(sess *coding.Session) {
 	unsubJobs := sess.SubscribeJobs(func(eventType string, job coding.JobSnapshot) {
 		m.broadcast("job_event", map[string]any{"event": eventType, "job": job})
 	})
+	unsubWorkflow := sess.SubscribeWorkflow(func(wf coding.WorkflowSnapshot) {
+		m.broadcast("workflow_event", wf)
+	})
 	m.mu.Lock()
 	m.unsubAgent = unsubAgent
 	m.unsubJobs = unsubJobs
+	m.unsubWorkflow = unsubWorkflow
 	m.mu.Unlock()
 }
 
@@ -340,6 +346,7 @@ func (m *managedSession) metaPayload(sess *coding.Session) map[string]any {
 		"thinkingLevel":           sess.ThinkingLevel(),
 		"availableThinkingLevels": sess.AvailableThinkingLevels(),
 		"jobs":                    sess.JobsSnapshot(),
+		"workflow":                sess.WorkflowSnapshot(),
 		"checksEnabled":           sess.ChecksEnabled(),
 		"checksBusy":              sess.ChecksBusy(),
 	}
@@ -357,9 +364,10 @@ func (m *managedSession) hydrate(ctx context.Context, agentDir string, sm *codin
 	defer close(m.hydrateDone)
 
 	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
-		CWD:            sm.CWD(),
-		AgentDir:       agentDir,
-		SessionManager: sm,
+		CWD:                   sm.CWD(),
+		AgentDir:              agentDir,
+		SessionManager:        sm,
+		ResourceLoaderOptions: micropiext.DesktopResourceLoaderOptions(sm.CWD(), agentDir),
 	})
 	if err != nil {
 		m.mu.Lock()
@@ -419,11 +427,13 @@ func (m *managedSession) close(locker *SessionLocker) {
 	m.mu.Lock()
 	unsubAgent := m.unsubAgent
 	unsubJobs := m.unsubJobs
+	unsubWorkflow := m.unsubWorkflow
 	stopWatch := m.stopWatch
 	sess := m.sess
 	services := m.services
 	m.unsubAgent = nil
 	m.unsubJobs = nil
+	m.unsubWorkflow = nil
 	m.stopWatch = nil
 	m.sess = nil
 	m.services = nil
@@ -437,6 +447,9 @@ func (m *managedSession) close(locker *SessionLocker) {
 	}
 	if unsubJobs != nil {
 		unsubJobs()
+	}
+	if unsubWorkflow != nil {
+		unsubWorkflow()
 	}
 	if m.ui != nil {
 		m.ui.CancelAll()
@@ -479,6 +492,7 @@ func (m *managedSession) detailPayload() map[string]any {
 		out["thinkingLevel"] = sess.ThinkingLevel()
 		out["availableThinkingLevels"] = sess.AvailableThinkingLevels()
 		out["jobs"] = sess.JobsSnapshot()
+		out["workflow"] = sess.WorkflowSnapshot()
 		out["checksEnabled"] = sess.ChecksEnabled()
 		out["checksBusy"] = sess.ChecksBusy()
 		if model := sess.Model(); model != nil {
@@ -708,8 +722,9 @@ func (h *SessionHub) Create(ctx context.Context, cwd string) (*managedSession, e
 		return nil, errors.New("cwd is required")
 	}
 	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
-		CWD:      cwd,
-		AgentDir: h.agentDir,
+		CWD:                   cwd,
+		AgentDir:              h.agentDir,
+		ResourceLoaderOptions: micropiext.DesktopResourceLoaderOptions(cwd, h.agentDir),
 	})
 	if err != nil {
 		return nil, err
@@ -1013,7 +1028,7 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		if _, err := sess.Send(context.Background(), req.Prompt); err != nil {
+		if err := sess.Prompt(context.Background(), req.Prompt); err != nil {
 			ms.broadcast("prompt_error", map[string]string{"error": err.Error()})
 		}
 	}()
@@ -1171,6 +1186,101 @@ func (s *Server) handleSessionJobKill(w http.ResponseWriter, r *http.Request) {
 	}
 	killed := sess.KillJob(r.PathValue("jobId"))
 	writeJSON(w, http.StatusOK, map[string]any{"killed": killed})
+}
+
+func (s *Server) handleSessionJobMessage(w http.ResponseWriter, r *http.Request) {
+	_, sess, ok := s.requireWritableSession(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
+		writeError(w, http.StatusBadRequest, "message is required")
+		return
+	}
+	msg, err := sess.MessageJob(r.PathValue("jobId"), strings.TrimSpace(req.Message))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) handleSessionJobTranscript(w http.ResponseWriter, r *http.Request) {
+	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	jobID := r.PathValue("jobId")
+	var entries []coding.TranscriptEntry
+	var messages []coding.HubMessage
+	if sess := ms.liveSession(); sess != nil {
+		entries = sess.JobTranscript(jobID)
+		messages = sess.JobMessages(jobID)
+	}
+	if entries == nil {
+		entries = []coding.TranscriptEntry{}
+	}
+	if messages == nil {
+		messages = []coding.HubMessage{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":  entries,
+		"messages": messages,
+	})
+}
+
+func (s *Server) handleSessionCommands(w http.ResponseWriter, r *http.Request) {
+	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var cmds []extension.SlashCommandInfo
+	if sess := ms.liveSession(); sess != nil {
+		cmds = sess.SlashCommands()
+	}
+	if cmds == nil {
+		cmds = []extension.SlashCommandInfo{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds})
+}
+
+func (s *Server) handleSessionWorkflowGet(w http.ResponseWriter, r *http.Request) {
+	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	var wf coding.WorkflowSnapshot
+	if sess := ms.liveSession(); sess != nil {
+		wf = sess.WorkflowSnapshot()
+	}
+	writeJSON(w, http.StatusOK, wf)
+}
+
+func (s *Server) handleSessionWorkflowAction(w http.ResponseWriter, r *http.Request) {
+	_, sess, ok := s.requireWritableSession(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Action  string         `json:"action"`
+		Payload map[string]any `json:"payload"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Action) == "" {
+		writeError(w, http.StatusBadRequest, "action is required")
+		return
+	}
+	wf, err := sess.ExecuteWorkflowAction(r.Context(), req.Action, req.Payload)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, wf)
 }
 
 func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {

@@ -26,22 +26,24 @@ type UIWidgetState struct {
 
 // UIRequest is a blocking dialog sent from an extension to connected frontend clients.
 type UIRequest struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"` // "select" | "confirm" | "input" | "editor"
-	Title       string   `json:"title"`
-	Message     string   `json:"message,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	Placeholder *string  `json:"placeholder,omitempty"`
-	Prefill     *string  `json:"prefill,omitempty"`
-	TimeoutMs   *float64 `json:"timeoutMs,omitempty"`
+	ID          string                      `json:"id"`
+	Kind        string                      `json:"kind"` // "select" | "confirm" | "input" | "editor" | "ask_questions"
+	Title       string                      `json:"title"`
+	Message     string                      `json:"message,omitempty"`
+	Options     []string                    `json:"options,omitempty"`
+	Questions   []extension.AskQuestionItem `json:"questions,omitempty"`
+	Placeholder *string                     `json:"placeholder,omitempty"`
+	Prefill     *string                     `json:"prefill,omitempty"`
+	TimeoutMs   *float64                    `json:"timeoutMs,omitempty"`
 }
 
 // UIResponse is the answer sent back over WebSocket by a frontend client.
 type UIResponse struct {
-	ID        string `json:"id"`
-	Cancelled bool   `json:"cancelled,omitempty"`
-	Value     string `json:"value,omitempty"`
-	Confirmed bool   `json:"confirmed,omitempty"`
+	ID        string                        `json:"id"`
+	Cancelled bool                          `json:"cancelled,omitempty"`
+	Value     string                        `json:"value,omitempty"`
+	Confirmed bool                          `json:"confirmed,omitempty"`
+	Answers   []extension.AskQuestionAnswer `json:"answers,omitempty"`
 }
 
 // UISnapshot is replayed to newly connected WebSocket clients so late-joining views stay in sync.
@@ -380,9 +382,31 @@ func (u *WebUIContext) notifyTUIOnlyOnce() {
 	}
 }
 
+// AskQuestions implements extension.AskQuestionsUIContext for structured multi-option / write-in questions.
+func (u *WebUIContext) AskQuestions(ctx context.Context, req extension.AskQuestionsRequest) (extension.AskQuestionsResponse, error) {
+	title := req.Title
+	if title == "" && len(req.Questions) > 0 {
+		title = req.Questions[0].Question
+	}
+	resp, err := u.ask(ctx, UIRequest{
+		Kind:      "ask_questions",
+		Title:     title,
+		Questions: req.Questions,
+		TimeoutMs: req.TimeoutMs,
+	})
+	if err != nil {
+		return extension.AskQuestionsResponse{Cancelled: true}, err
+	}
+	return extension.AskQuestionsResponse{
+		Cancelled: resp.Cancelled,
+		Answers:   resp.Answers,
+	}, nil
+}
+
 // Compile-time check for optional extension UI interfaces.
 var (
 	_ extension.UIContext             = (*WebUIContext)(nil)
+	_ extension.AskQuestionsUIContext = (*WebUIContext)(nil)
 	_ extension.StatusClearer         = (*WebUIContext)(nil)
 	_ extension.WorkingMessageClearer = (*WebUIContext)(nil)
 	_ extension.PlaceholderOmitter    = (*WebUIContext)(nil)

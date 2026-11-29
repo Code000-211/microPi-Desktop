@@ -7,7 +7,9 @@ import type {
   ModelSummary,
   RightTab,
   SessionDetail,
+  SlashCommandInfo,
   UIResponse,
+  WorkflowSnapshot,
 } from '../lib/types';
 import { ExtensionUIDock } from './ExtensionUIDock';
 import {
@@ -43,6 +45,7 @@ interface ChatViewProps {
   branch: string;
   diffFiles: DiffFile[];
   models: ModelSummary[];
+  commands: SlashCommandInfo[];
   streamingText: string;
   streamingThinking: string;
   thinkingActive: boolean;
@@ -62,6 +65,7 @@ interface ChatViewProps {
   onOpenRight: (tab: RightTab, filePath?: string) => void;
   onOpenHostModal: () => void;
   onUIResponse: (resp: UIResponse) => void;
+  onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
 }
 
 interface ProcessStep {
@@ -498,6 +502,14 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   );
 });
 
+const DEFAULT_SLASH_COMMANDS: SlashCommandInfo[] = [
+  { name: 'grill-me', description: 'Strukturiertes Design-Interview per ask_question', source: 'extension' },
+  { name: 'plan', description: 'Read-Only Planungsmodus mit Plan-Artifact & Approval Gate', source: 'extension' },
+  { name: 'goal', description: 'Autonome Ziel-Schleife mit Verifikation & Guardrails', source: 'extension' },
+  { name: 'deep', description: 'Deep Reasoning (Max Thinking + Parallel-Analyse + Critic)', source: 'extension' },
+  { name: 'teamwork', description: '3-Tier Multi-Agent Team (Sentinel -> Orchestrator -> Worker)', source: 'extension' },
+];
+
 interface ChatComposerProps {
   sessionId: string;
   readOnly: boolean;
@@ -507,6 +519,8 @@ interface ChatComposerProps {
   availableThinkingLevels?: string[];
   model?: { provider: string; id: string; name?: string };
   models: ModelSummary[];
+  commands: SlashCommandInfo[];
+  workflow?: WorkflowSnapshot;
   composerRefs: string[];
   externalDraft: ExternalDraftUpdate | null;
   onSyncDraft: (text: string) => void;
@@ -517,6 +531,7 @@ interface ChatComposerProps {
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
   onOpenHostModal: () => void;
+  onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
 }
 
 const ChatComposer: React.FC<ChatComposerProps> = memo(({
@@ -528,6 +543,8 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   availableThinkingLevels,
   model,
   models,
+  commands,
+  workflow,
   composerRefs,
   externalDraft,
   onSyncDraft,
@@ -538,16 +555,21 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   onSelectModel,
   onSelectThinking,
   onOpenHostModal,
+  onWorkflowAction,
 }) => {
   const [draft, setDraft] = useState('');
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
+  const [slashForceOpen, setSlashForceOpen] = useState(false);
+  const [slashIdx, setSlashIdx] = useState(0);
   const syncTimerRef = useRef<number>(0);
 
   useEffect(() => {
     setDraft('');
     setModelPopoverOpen(false);
     setModelFilter('');
+    setSlashForceOpen(false);
+    setSlashIdx(0);
   }, [sessionId]);
 
   useEffect(() => {
@@ -565,9 +587,46 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
 
   const handleDraftChange = (next: string) => {
     setDraft(next);
+    setSlashIdx(0);
+    if (!next.startsWith('/')) {
+      setSlashForceOpen(false);
+    }
     window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => onSyncDraft(next), 150);
   };
+
+  const allCommands = useMemo(() => {
+    const byName = new Map<string, SlashCommandInfo>();
+    for (const c of DEFAULT_SLASH_COMMANDS) byName.set(c.name, c);
+    for (const c of commands) byName.set(c.name, c);
+    return Array.from(byName.values());
+  }, [commands]);
+
+  const slashQuery = useMemo(() => {
+    if (draft.startsWith('/') && !draft.includes('\n')) {
+      const spaceIdx = draft.indexOf(' ');
+      if (spaceIdx === -1) {
+        return draft.slice(1).toLowerCase();
+      }
+      return null;
+    }
+    return slashForceOpen ? '' : null;
+  }, [draft, slashForceOpen]);
+
+  const slashMatches = useMemo(() => {
+    if (slashQuery === null) return [];
+    const q = slashQuery.trim();
+    const list = q
+      ? allCommands.filter(
+          (c) =>
+            c.name.toLowerCase().includes(q) ||
+            (c.description ?? '').toLowerCase().includes(q),
+        )
+      : allCommands;
+    return list.slice(0, 20);
+  }, [allCommands, slashQuery]);
+
+  const slashOpen = !readOnly && slashQuery !== null && slashMatches.length > 0;
 
   const filteredModels = useMemo(() => {
     if (!modelPopoverOpen) return [];
@@ -596,12 +655,21 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     onSelectThinking(next);
   };
 
+  const applySlashCommand = (cmd: SlashCommandInfo) => {
+    const next = `/${cmd.name} `;
+    setDraft(next);
+    setSlashForceOpen(false);
+    setSlashIdx(0);
+    onSyncDraft(next);
+  };
+
   const handleSubmit = () => {
     const refPrefix = composerRefs.length > 0 ? composerRefs.map((r) => `@${r}`).join(' ') + '\n' : '';
     const full = (refPrefix + draft).trim();
     if (!full || readOnly) return;
     window.clearTimeout(syncTimerRef.current);
     setDraft('');
+    setSlashForceOpen(false);
     onSyncDraft('');
     if (running) {
       onSteer(full);
@@ -612,6 +680,40 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
 
   return (
     <div className={styles.composerCard}>
+      {slashOpen && (
+        <div className={`${styles.slashPopover} dsh-scroll`}>
+          {slashMatches.map((cmd, idx) => (
+            <button
+              key={cmd.name}
+              type="button"
+              className={styles.slashItem}
+              data-active={String(idx === slashIdx)}
+              onMouseEnter={() => setSlashIdx(idx)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applySlashCommand(cmd);
+              }}
+            >
+              <span className="mono" style={{ fontWeight: 500, color: 'var(--accent)', flex: 'none' }}>
+                /{cmd.name}
+              </span>
+              <span
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--ink-tertiary)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  flex: 1,
+                }}
+              >
+                {cmd.description || cmd.source}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {composerRefs.length > 0 && (
         <div className={styles.refChips}>
           {composerRefs.map((ref) => (
@@ -640,10 +742,40 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             ? 'Session im upi-CLI aktiv — oben auf „Übernehmen“ klicken…'
             : running
               ? 'Steer-Nachricht während des Laufs senden (Enter)…'
-              : 'Aufgabe an µPi schreiben, oder rechts auf eine Diff-Zeile klicken…'
+              : 'Aufgabe schreiben oder / für Befehle (/grill-me, /plan, /goal, /deep, /teamwork)…'
         }
         onChange={(e) => handleDraftChange(e.target.value)}
         onKeyDown={(e) => {
+          if (slashOpen) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setSlashIdx((i) => (i + 1) % slashMatches.length);
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+              return;
+            }
+            if (e.key === 'Tab') {
+              e.preventDefault();
+              applySlashCommand(slashMatches[slashIdx] ?? slashMatches[0]);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setSlashForceOpen(false);
+              return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
+              const exact = slashMatches.find((c) => `/${c.name}` === draft.trim());
+              if (!exact) {
+                e.preventDefault();
+                applySlashCommand(slashMatches[slashIdx] ?? slashMatches[0]);
+                return;
+              }
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             handleSubmit();
@@ -666,6 +798,16 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           >
             <PlusIcon size={14} />
           </button>
+          <button
+            type="button"
+            className="dsh-chip mono"
+            disabled={readOnly}
+            data-on={String(slashOpen)}
+            title="Slash-Befehle (/grill-me, /plan, /goal, /deep, /teamwork)"
+            onClick={() => setSlashForceOpen((v) => !v)}
+          >
+            /
+          </button>
           {branch && (
             <button
               type="button"
@@ -687,6 +829,16 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             title="Thinking-Tiefe wechseln"
           >
             <span>Thinking: {thinkingLevel ?? 'medium'}</span>
+          </button>
+          <button
+            type="button"
+            className="dsh-chip"
+            disabled={readOnly}
+            data-on={String(Boolean(workflow?.deepReasoning))}
+            onClick={() => onWorkflowAction('deep_toggle')}
+            title="Deep Reasoning umschalten (Max Thinking + Parallel-Analyse + Critic)"
+          >
+            <span>Deep{workflow?.deepPhase ? `: ${workflow.deepPhase}` : ''}</span>
           </button>
         </div>
 
@@ -771,6 +923,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   branch,
   diffFiles,
   models,
+  commands,
   streamingText,
   streamingThinking,
   thinkingActive,
@@ -790,6 +943,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onOpenRight,
   onOpenHostModal,
   onUIResponse,
+  onWorkflowAction,
 }) => {
   const [activeTurnIdx, setActiveTurnIdx] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -883,6 +1037,9 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const statusEntries = Object.entries(session.ui?.statuses ?? {});
   const tokensUsed = session.contextUsage?.tokens;
   const contextWin = session.contextUsage?.contextWindow;
+  const wf = session.workflow;
+  const hasWorkflowActivity = Boolean(wf?.activeMode || wf?.deepReasoning);
+  const subagentCount = (session.jobs ?? []).filter((j) => j.kind === 'subagent').length;
 
   return (
     <div className={styles.chatWrap}>
@@ -923,7 +1080,14 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
               className={styles.viewTab}
               onClick={() => onOpenRight('jobs')}
             >
-              Checks & Jobs
+              Hub{subagentCount > 0 ? ` (${subagentCount})` : ''}
+            </button>
+            <button
+              type="button"
+              className={styles.viewTab}
+              onClick={() => onOpenRight('workflow')}
+            >
+              Workflow{wf?.activeMode ? ` (${wf.activeMode})` : ''}
             </button>
           </div>
           {branch && (
@@ -970,7 +1134,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         <div className={styles.thread}>
           {turns.length === 0 && (
             <div style={{ textAlign: 'center', color: 'var(--ink-tertiary)', fontSize: 12.5, paddingTop: 48 }}>
-              Bereit. Schreibe unten eine Aufgabe an µPi.
+              Bereit. Schreibe unten eine Aufgabe an µPi oder tippe / für Workflows.
             </div>
           )}
 
@@ -994,6 +1158,77 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         <div className={styles.composerInner}>
           <ExtensionUIDock ui={session.ui} placement="aboveEditor" onRespond={onUIResponse} />
 
+          {hasWorkflowActivity && wf && (
+            <div className={styles.workflowStrip}>
+              <div className={styles.workflowPills}>
+                {wf.activeMode === 'plan' && (
+                  <span className={styles.modePill}>
+                    {wf.plan?.executing
+                      ? 'Plan läuft'
+                      : wf.plan?.awaitApprove
+                        ? 'Plan bereit'
+                        : 'Plan (Nur Lesen)'}
+                  </span>
+                )}
+                {wf.activeMode === 'goal' && (
+                  <span className={styles.modePill}>
+                    Goal {wf.goal ? `${wf.goal.round}/${wf.goal.maxRounds}` : ''}
+                  </span>
+                )}
+                {wf.activeMode === 'teamwork' && (
+                  <span className={styles.modePill}>
+                    Teamwork{wf.teamwork?.orchestratorId ? ` · ${wf.teamwork.orchestratorId}` : ''}
+                  </span>
+                )}
+                {wf.activeMode === 'grill' && <span className={styles.modePill}>Grill-Me</span>}
+                {wf.deepReasoning && (
+                  <span className={styles.modePill}>
+                    Deep{wf.deepPhase ? `: ${wf.deepPhase}` : ''}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                {wf.activeMode === 'plan' && wf.plan?.awaitApprove && (
+                  <button
+                    type="button"
+                    className="dsh-primary-btn"
+                    style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                    onClick={() => onWorkflowAction('plan_approve')}
+                  >
+                    Plan starten
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dsh-chip"
+                  style={{ height: 22, fontSize: 11 }}
+                  onClick={() => onOpenRight(wf.activeMode === 'teamwork' ? 'jobs' : 'workflow')}
+                >
+                  Details
+                </button>
+                {wf.activeMode && (
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                    onClick={() => {
+                      const stopMap: Record<string, string> = {
+                        plan: 'plan_exit',
+                        goal: 'goal_stop',
+                        teamwork: 'teamwork_stop',
+                        grill: 'grill_stop',
+                      };
+                      const act = stopMap[wf.activeMode ?? ''];
+                      if (act) onWorkflowAction(act);
+                    }}
+                  >
+                    Stop
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <ChatComposer
             sessionId={session.id}
             readOnly={session.readOnly}
@@ -1003,6 +1238,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             availableThinkingLevels={session.availableThinkingLevels}
             model={session.model}
             models={models}
+            commands={commands}
+            workflow={session.workflow}
             composerRefs={composerRefs}
             externalDraft={externalDraft}
             onSyncDraft={onSyncDraft}
@@ -1013,6 +1250,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             onSelectModel={onSelectModel}
             onSelectThinking={onSelectThinking}
             onOpenHostModal={onOpenHostModal}
+            onWorkflowAction={onWorkflowAction}
           />
 
           <ExtensionUIDock ui={session.ui} placement="belowEditor" onRespond={onUIResponse} />

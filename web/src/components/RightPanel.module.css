@@ -267,6 +267,139 @@
   white-space: pre-wrap;
 }
 
+.hubSectionLabel {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 2px 0;
+}
+
+.hubBadge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--ink-secondary);
+  flex: none;
+}
+
+.hubMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-tertiary);
+}
+
+.transcriptBox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.transcriptLine {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-secondary);
+}
+
+.steerRow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* Workflow tab */
+.wfWrap {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wfCard {
+  border-radius: 11px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-layer-2);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wfCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wfTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.wfProgressTrack {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.wfProgressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.wfList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wfRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ink-primary);
+}
+
+.wfMarkdown {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ink-secondary);
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.wfBtnRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* Terminal tab */
 .terminalHost {
   flex: 1;

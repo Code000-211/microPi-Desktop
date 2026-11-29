@@ -78,6 +78,17 @@ export interface ModelSummary extends ModelRef {
 
 export interface JobSnapshot {
   id: string;
+  kind?: 'bash' | 'subagent' | string;
+  parentId?: string;
+  role?: string;
+  agentType?: string;
+  model?: string;
+  thinkingLevel?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  transcriptPath?: string;
+  stateDetail?: string;
+  lastMessage?: string;
   command: string;
   cwd: string;
   pid: number;
@@ -90,6 +101,121 @@ export interface JobSnapshot {
   outputFile?: string;
 }
 
+export interface TranscriptEntry {
+  role: string;
+  text: string;
+  toolName?: string;
+  isError?: boolean;
+  timestamp: string;
+}
+
+export interface HubMessage {
+  id: string;
+  seq: number;
+  from: string;
+  to: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface SlashCommandInfo {
+  name: string;
+  description?: string;
+  source: string;
+}
+
+export interface AskQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface AskQuestionItem {
+  id?: string;
+  question: string;
+  options: AskQuestionOption[];
+  multiSelect?: boolean;
+  allowWriteIn?: boolean;
+}
+
+export interface AskQuestionAnswer {
+  id?: string;
+  question?: string;
+  selected?: string[];
+  writeIn?: string;
+  skipped?: boolean;
+}
+
+export interface PlanStepSnapshot {
+  step: number;
+  text: string;
+  completed: boolean;
+}
+
+export interface PlanSnapshot {
+  active: boolean;
+  executing: boolean;
+  awaitApprove: boolean;
+  title?: string;
+  markdown?: string;
+  artifactPath?: string;
+  steps?: PlanStepSnapshot[];
+}
+
+export interface GoalCriterionSnapshot {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface GoalSnapshot {
+  active: boolean;
+  objective?: string;
+  round: number;
+  maxRounds: number;
+  maxDurationMin?: number;
+  maxCostUSD?: number;
+  elapsedSec?: number;
+  verifyCommands?: string[];
+  criteria?: GoalCriterionSnapshot[];
+  verifierStatus?: string;
+  verifierSummary?: string;
+  artifactPath?: string;
+}
+
+export interface TeamTaskSnapshot {
+  id: string;
+  title: string;
+  description?: string;
+  status: 'pending' | 'in_progress' | 'review' | 'done' | 'blocked' | string;
+  role?: string;
+  assignee?: string;
+  dependsOn?: string[];
+  worktreeBranch?: string;
+  notes?: string;
+}
+
+export interface TeamworkSnapshot {
+  active: boolean;
+  objective?: string;
+  orchestratorId?: string;
+  heartbeatSec?: number;
+  stallSec?: number;
+  restarts?: number;
+  lastHeartbeat?: string;
+  tasks?: TeamTaskSnapshot[];
+  artifactPath?: string;
+}
+
+export interface WorkflowSnapshot {
+  activeMode?: '' | 'grill' | 'plan' | 'goal' | 'teamwork' | string;
+  deepReasoning: boolean;
+  deepPhase?: string;
+  plan?: PlanSnapshot;
+  goal?: GoalSnapshot;
+  teamwork?: TeamworkSnapshot;
+}
+
 export interface UIWidgetState {
   key: string;
   lines: string[];
@@ -98,10 +224,11 @@ export interface UIWidgetState {
 
 export interface UIRequest {
   id: string;
-  kind: 'select' | 'confirm' | 'input' | 'editor';
+  kind: 'select' | 'confirm' | 'input' | 'editor' | 'ask_questions';
   title: string;
   message?: string;
   options?: string[];
+  questions?: AskQuestionItem[];
   placeholder?: string;
   prefill?: string;
   timeoutMs?: number;
@@ -112,6 +239,7 @@ export interface UIResponse {
   cancelled?: boolean;
   value?: string;
   confirmed?: boolean;
+  answers?: AskQuestionAnswer[];
 }
 
 export interface UISnapshot {
@@ -169,6 +297,7 @@ export interface SessionDetail {
   availableThinkingLevels?: string[];
   model?: ModelRef;
   jobs?: JobSnapshot[];
+  workflow?: WorkflowSnapshot;
   checksEnabled?: boolean;
   checksBusy?: boolean;
   ui?: UISnapshot;
@@ -254,6 +383,6 @@ export interface WSEnvelope {
   payload?: unknown;
 }
 
-export type RightTab = 'diff' | 'files' | 'jobs' | 'terminal';
+export type RightTab = 'diff' | 'files' | 'jobs' | 'workflow' | 'terminal';
 export type SettingsTab = 'general' | 'models' | 'prompt' | 'extensions' | 'agent' | 'ssh';
 export type Screen = 'hero' | 'chat';

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { UIRequest, UIResponse, UISnapshot } from '../lib/types';
+import type { AskQuestionAnswer, UIRequest, UIResponse, UISnapshot } from '../lib/types';
 import { CloseIcon } from './Icons';
 import styles from './Chat.module.css';
 
@@ -66,10 +66,188 @@ export const ExtensionUIDock: React.FC<ExtensionUIDockProps> = ({ ui, placement,
         </div>
       ))}
 
-      {pending.map((req) => (
-        <PendingDialogCard key={req.id} req={req} onRespond={onRespond} />
-      ))}
+      {pending.map((req) =>
+        req.kind === 'ask_questions' ? (
+          <AskQuestionsCard key={req.id} req={req} onRespond={onRespond} />
+        ) : (
+          <PendingDialogCard key={req.id} req={req} onRespond={onRespond} />
+        ),
+      )}
     </>
+  );
+};
+
+const AskQuestionsCard: React.FC<{
+  req: UIRequest;
+  onRespond: (resp: UIResponse) => void;
+}> = ({ req, onRespond }) => {
+  const questions = req.questions ?? [];
+  const [step, setStep] = useState(0);
+  const [answers, setAnswers] = useState<AskQuestionAnswer[]>(() =>
+    questions.map((q) => ({ id: q.id, question: q.question, selected: [], writeIn: '' })),
+  );
+  const [writeInDraft, setWriteInDraft] = useState('');
+
+  const cur = questions[step];
+  const curAns = answers[step] ?? { id: cur?.id, question: cur?.question, selected: [], writeIn: '' };
+  const cancel = () => onRespond({ id: req.id, cancelled: true });
+
+  if (!cur) return null;
+
+  const commitAnswer = (nextAns: AskQuestionAnswer) => {
+    const updated = answers.map((a, i) => (i === step ? nextAns : a));
+    setAnswers(updated);
+    setWriteInDraft('');
+    if (step + 1 >= questions.length) {
+      onRespond({ id: req.id, answers: updated });
+    } else {
+      setStep(step + 1);
+      setWriteInDraft(updated[step + 1]?.writeIn ?? '');
+    }
+  };
+
+  const toggleOption = (label: string) => {
+    if (!cur.multiSelect) {
+      commitAnswer({ id: cur.id, question: cur.question, selected: [label] });
+      return;
+    }
+    const prev = curAns.selected ?? [];
+    const next = prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label];
+    setAnswers((list) =>
+      list.map((a, i) => (i === step ? { ...a, selected: next, skipped: false } : a)),
+    );
+  };
+
+  const submitCurrent = () => {
+    const trimmed = writeInDraft.trim();
+    const sel = curAns.selected ?? [];
+    if (!trimmed && sel.length === 0) return;
+    commitAnswer({
+      id: cur.id,
+      question: cur.question,
+      selected: sel,
+      writeIn: trimmed || undefined,
+    });
+  };
+
+  return (
+    <div className={styles.extCard}>
+      <div className={styles.extCardHead}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <span className={styles.extBadge}>
+            {questions.length > 1 ? `Frage ${step + 1}/${questions.length}` : 'ask_question'}
+          </span>
+          <span style={{ fontSize: 12.5, fontWeight: 500 }}>{req.title || cur.question}</span>
+        </div>
+        <button type="button" className="dsh-icon-btn" title="Abbrechen (Esc)" onClick={cancel}>
+          <CloseIcon size={12} />
+        </button>
+      </div>
+
+      {req.title && req.title !== cur.question && (
+        <div style={{ fontSize: 12.5, color: 'var(--ink-primary)', lineHeight: '18px' }}>
+          {cur.question}
+        </div>
+      )}
+
+      {cur.multiSelect && (
+        <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+          Mehrfachauswahl möglich — Optionen markieren und bestätigen.
+        </div>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+        {cur.options.map((opt, idx) => {
+          const isSelected = (curAns.selected ?? []).includes(opt.label);
+          return (
+            <button
+              key={opt.label}
+              type="button"
+              className={styles.askOptionBtn}
+              data-selected={String(isSelected)}
+              onClick={() => toggleOption(opt.label)}
+            >
+              <span className={styles.askOptionIndex}>
+                {cur.multiSelect ? (isSelected ? '[x]' : '[ ]') : `${idx + 1}`}
+              </span>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flex: 1 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 500 }}>{opt.label}</span>
+                  {opt.recommended && <span className={styles.askRecBadge}>Empfohlen</span>}
+                </span>
+                {opt.description && (
+                  <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>{opt.description}</span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {cur.allowWriteIn !== false && (
+        <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+          <input
+            type="text"
+            className="dsh-input"
+            style={{ flex: 1 }}
+            placeholder="Eigene Antwort eingeben..."
+            value={writeInDraft}
+            onChange={(e) => setWriteInDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (writeInDraft.trim() || (curAns.selected?.length ?? 0) > 0)) {
+                e.preventDefault();
+                submitCurrent();
+              }
+              if (e.key === 'Escape') cancel();
+            }}
+          />
+          <button
+            type="button"
+            className="dsh-primary-btn"
+            disabled={!writeInDraft.trim() && (curAns.selected?.length ?? 0) === 0}
+            onClick={submitCurrent}
+          >
+            {step + 1 >= questions.length ? 'Absenden' : 'Weiter'}
+          </button>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {step > 0 && (
+            <button
+              type="button"
+              className="dsh-chip"
+              onClick={() => {
+                setStep(step - 1);
+                setWriteInDraft(answers[step - 1]?.writeIn ?? '');
+              }}
+            >
+              Zurück
+            </button>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            type="button"
+            className="dsh-chip"
+            onClick={() => commitAnswer({ id: cur.id, question: cur.question, skipped: true })}
+          >
+            Überspringen
+          </button>
+          {cur.multiSelect && cur.allowWriteIn === false && (
+            <button
+              type="button"
+              className="dsh-primary-btn"
+              disabled={(curAns.selected?.length ?? 0) === 0}
+              onClick={submitCurrent}
+            >
+              {step + 1 >= questions.length ? 'Absenden' : 'Weiter'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 };
 
