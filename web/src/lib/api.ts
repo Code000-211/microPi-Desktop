@@ -40,6 +40,9 @@ function initialConnection(): DaemonConnection {
   const urlBase = params.get('base');
   if (urlToken) {
     localStorage.setItem(TOKEN_STORAGE_KEY, urlToken);
+    if (!urlBase) {
+      localStorage.removeItem(BASE_STORAGE_KEY);
+    }
     params.delete('token');
     const clean = params.toString();
     window.history.replaceState({}, '', window.location.pathname + (clean ? '?' + clean : ''));
@@ -55,9 +58,14 @@ function initialConnection(): DaemonConnection {
 }
 
 let conn: DaemonConnection = initialConnection();
+let localConn: DaemonConnection = { ...conn };
 
 export function getConnection(): DaemonConnection {
   return conn;
+}
+
+export function getLocalConnection(): DaemonConnection {
+  return localConn;
 }
 
 export function setConnection(next: Partial<DaemonConnection>): DaemonConnection {
@@ -66,9 +74,12 @@ export function setConnection(next: Partial<DaemonConnection>): DaemonConnection
     token: next.token !== undefined ? next.token : conn.token,
     hostLabel: next.hostLabel !== undefined ? next.hostLabel : conn.hostLabel,
   };
-  if (conn.token) localStorage.setItem(TOKEN_STORAGE_KEY, conn.token);
-  if (conn.baseUrl) localStorage.setItem(BASE_STORAGE_KEY, conn.baseUrl);
-  else localStorage.removeItem(BASE_STORAGE_KEY);
+  if (conn.hostLabel === 'Lokal') {
+    localConn = { ...conn };
+    if (conn.token) localStorage.setItem(TOKEN_STORAGE_KEY, conn.token);
+    if (conn.baseUrl) localStorage.setItem(BASE_STORAGE_KEY, conn.baseUrl);
+    else localStorage.removeItem(BASE_STORAGE_KEY);
+  }
   return conn;
 }
 
@@ -80,11 +91,16 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  target: DaemonConnection = conn,
+): Promise<T> {
   const headers: Record<string, string> = {};
-  if (conn.token) headers['Authorization'] = `Bearer ${conn.token}`;
+  if (target.token) headers['Authorization'] = `Bearer ${target.token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${conn.baseUrl}${path}`, {
+  const res = await fetch(`${target.baseUrl}${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -123,7 +139,13 @@ export function wsUrl(path: string, params: Record<string, string> = {}): string
 export const api = {
   health: () => request<{ ok: boolean }>('GET', '/api/health'),
   info: () => request<DaemonInfo>('GET', '/api/info'),
-  sshHosts: () => request<{ hosts: SSHHost[] }>('GET', '/api/ssh/hosts'),
+  notify: (title: string, body: string) =>
+    request<{ ok: boolean }>('POST', '/api/notify', { title, body }, localConn),
+  sshHosts: () => request<{ hosts: SSHHost[] }>('GET', '/api/ssh/hosts', undefined, localConn),
+  connectSSH: (alias: string) =>
+    request<DaemonConnection>('POST', '/api/ssh/connect', { alias }, localConn),
+  disconnectSSH: () =>
+    request<{ disconnected: boolean }>('POST', '/api/ssh/disconnect', undefined, localConn),
 
   listWorkspaces: () =>
     request<{ workspaces: Workspace[]; worktrees: WorktreeLink[] }>('GET', '/api/workspaces'),

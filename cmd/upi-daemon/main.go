@@ -31,6 +31,7 @@ type daemonDiscovery struct {
 }
 
 func main() {
+	defaultAppMode := filepath.Base(os.Args[0]) == "upi-desktop"
 	var (
 		listenAddr = flag.String("listen", "127.0.0.1:0", "Loopback address to bind (host:port)")
 		unixSock   = flag.String("unix", "", "Optional Unix domain socket path instead of TCP loopback")
@@ -38,6 +39,8 @@ func main() {
 		stateFile  = flag.String("state-file", "", "Optional discovery JSON file path (0600)")
 		tokenFlag  = flag.String("token", "", "Optional explicit bearer token (default: random 256-bit)")
 		printJSON  = flag.Bool("print-discovery", false, "Print discovery JSON (addr + token) to stdout on startup")
+		appMode    = flag.Bool("app", defaultAppMode, "Open microPi in a standalone Chromium app window and shut down on window close")
+		browserBin = flag.String("browser", "", "Override browser binary for --app mode (or set UPI_BROWSER)")
 	)
 	flag.Parse()
 
@@ -45,9 +48,29 @@ func main() {
 	if resolvedAgentDir == "" {
 		resolvedAgentDir = coding.DefaultAgentDir()
 	}
+	appDataDir := filepath.Join(filepath.Dir(resolvedAgentDir), "app")
 	discoveryPath := *stateFile
 	if discoveryPath == "" {
-		discoveryPath = filepath.Join(filepath.Dir(resolvedAgentDir), "app", "daemon.json")
+		discoveryPath = filepath.Join(appDataDir, "daemon.json")
+	}
+
+	var browser browserLaunch
+	if *appMode {
+		var err error
+		browser, err = resolveAppBrowser(*browserBin)
+		if err != nil {
+			log.Fatal(err)
+		}
+		// If a healthy local upi-daemon is already running, open a window against it instead of
+		// starting a duplicate daemon (avoids Chromium single-profile handoff shutting down a new port).
+		if existing, ok := probeRunningDaemon(discoveryPath); ok {
+			appURL := buildAppURL(existing.Addr, existing.Token)
+			profileDir := filepath.Join(appDataDir, "browser-profile")
+			if _, err := launchAppWindow(browser, appURL, profileDir); err != nil {
+				log.Fatalf("launch app window: %v", err)
+			}
+			return
+		}
 	}
 
 	token := *tokenFlag
@@ -112,7 +135,7 @@ func main() {
 	if *printJSON {
 		raw, _ := json.Marshal(disc)
 		fmt.Println(string(raw))
-	} else {
+	} else if !*appMode {
 		if boundTCP != "" {
 			log.Printf("upi-daemon listening on http://%s (discovery: %s)", boundTCP, discoveryPath)
 		} else {
@@ -127,14 +150,71 @@ func main() {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	serveErrCh := make(chan error, 1)
 	go func() {
-		<-sigCh
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
+		err := httpSrv.Serve(ln)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- err
+			return
+		}
+		serveErrCh <- nil
 	}()
 
-	if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if *appMode {
+		if boundTCP == "" {
+			log.Fatalf("--app mode requires a TCP --listen address")
+		}
+		appURL := buildAppURL(boundTCP, token)
+		profileDir := filepath.Join(appDataDir, "browser-profile")
+		browserCmd, err := launchAppWindow(browser, appURL, profileDir)
+		if err != nil {
+			log.Fatalf("launch app window: %v", err)
+		}
+		browserDone := make(chan error, 1)
+		go func() {
+			browserDone <- browserCmd.Wait()
+		}()
+
+		if browser.isChromium {
+			select {
+			case <-browserDone:
+			case <-sigCh:
+				if browserCmd.Process != nil {
+					_ = browserCmd.Process.Kill()
+				}
+			case err := <-serveErrCh:
+				if err != nil {
+					log.Fatalf("serve error: %v", err)
+				}
+				return
+			}
+		} else {
+			log.Printf("microPi opened via %s at %s (Ctrl+C to stop)", filepath.Base(browser.bin), appURL)
+			select {
+			case <-sigCh:
+			case err := <-serveErrCh:
+				if err != nil {
+					log.Fatalf("serve error: %v", err)
+				}
+				return
+			}
+		}
+	} else {
+		select {
+		case <-sigCh:
+		case err := <-serveErrCh:
+			if err != nil {
+				log.Fatalf("serve error: %v", err)
+			}
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(ctx)
+	if err := <-serveErrCh; err != nil {
 		log.Fatalf("serve error: %v", err)
 	}
 }

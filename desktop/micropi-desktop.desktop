@@ -6,4 +6,4 @@ Exec=upi-desktop
 Icon=micropi-desktop
 Terminal=false
 Categories=Development;IDE;
-StartupWMClass=upi-desktop
+StartupWMClass=microPi

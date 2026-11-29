@@ -124,15 +124,15 @@ func TestAuthAndCORS(t *testing.T) {
 		t.Fatalf("microPiVersion = %q, want %q", info["microPiVersion"], coding.MicroPiVersion)
 	}
 
-	// CORS allows loopback and tauri origins, denies external origins.
+	// CORS allows loopback origins and denies external origins.
 	req, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/info", nil)
-	req.Header.Set("Origin", "tauri://localhost")
+	req.Header.Set("Origin", "http://127.0.0.1:5173")
 	corsResp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if corsResp.StatusCode != http.StatusNoContent || corsResp.Header.Get("Access-Control-Allow-Origin") != "tauri://localhost" {
-		t.Fatalf("CORS tauri preflight failed: status=%d allow=%q", corsResp.StatusCode, corsResp.Header.Get("Access-Control-Allow-Origin"))
+	if corsResp.StatusCode != http.StatusNoContent || corsResp.Header.Get("Access-Control-Allow-Origin") != "http://127.0.0.1:5173" {
+		t.Fatalf("CORS loopback preflight failed: status=%d allow=%q", corsResp.StatusCode, corsResp.Header.Get("Access-Control-Allow-Origin"))
 	}
 	_ = corsResp.Body.Close()
 
@@ -917,11 +917,162 @@ func TestSessionListCacheAndWSSkipSnapshot(t *testing.T) {
 	ms.ui.Notify("live-check", "info")
 
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		var env wsEnvelope
+		if err := conn.ReadJSON(&env); err != nil {
+			t.Fatalf("read ws frame: %v", err)
+		}
+		if env.Type == "snapshot" {
+			t.Fatalf("unexpected duplicate snapshot frame when ?snapshot=0 was set")
+		}
+		if env.Type == "ui_notify" {
+			break
+		}
+	}
+}
+
+// TestSSHTunnelHelpersAndNotify guards SSH alias validation, remote discovery parsing,
+// /api/ssh/connect validation, /api/ssh/disconnect, and /api/notify.
+func TestSSHTunnelHelpersAndNotify(t *testing.T) {
+	for _, valid := range []string{"gpu-box", "dev_01.internal", "prod-eu-1"} {
+		if err := ValidateSSHAlias(valid); err != nil {
+			t.Fatalf("ValidateSSHAlias(%q) unexpected err: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "   ", "-oProxyCommand=id", "host;whoami", "a b", "host/path"} {
+		if err := ValidateSSHAlias(invalid); err == nil {
+			t.Fatalf("ValidateSSHAlias(%q) expected error, got nil", invalid)
+		}
+	}
+
+	script := RemoteBootstrapScript()
+	if !strings.Contains(script, "remote-daemon.json") || !strings.Contains(script, "--state-file") {
+		t.Fatalf("unexpected RemoteBootstrapScript: %s", script)
+	}
+
+	disc, err := parseRemoteDiscoveryOutput("Welcome banner\n{\"addr\":\"127.0.0.1:43210\",\"token\":\"secret-tok\"}\n")
+	if err != nil || disc.Addr != "127.0.0.1:43210" || disc.Token != "secret-tok" {
+		t.Fatalf("parseRemoteDiscoveryOutput valid = (%+v, %v)", disc, err)
+	}
+	if _, err := parseRemoteDiscoveryOutput("no json here"); err == nil {
+		t.Fatalf("expected error on missing JSON")
+	}
+	if _, err := parseRemoteDiscoveryOutput(`{"addr":"127.0.0.1:1"}`); err == nil {
+		t.Fatalf("expected error on missing token")
+	}
+
+	_, ts := newTestServer(t, Options{Token: "tok"})
+
+	badSSH := doReq(t, http.MethodPost, ts.URL+"/api/ssh/connect", "tok", map[string]string{"alias": "-oBadFlag=1"})
+	if badSSH.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/ssh/connect invalid alias = %d, want 400", badSSH.StatusCode)
+	}
+	_ = badSSH.Body.Close()
+
+	discResp := doReq(t, http.MethodPost, ts.URL+"/api/ssh/disconnect", "tok", nil)
+	if discResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ssh/disconnect = %d, want 200", discResp.StatusCode)
+	}
+	_ = discResp.Body.Close()
+
+	notifyResp := doReq(t, http.MethodPost, ts.URL+"/api/notify", "tok", map[string]string{
+		"title": "microPi",
+		"body":  "Test notification",
+	})
+	if notifyResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/notify = %d, want 200", notifyResp.StatusCode)
+	}
+	_ = notifyResp.Body.Close()
+}
+
+// TestInstantSessionOpenAndBackgroundHydration guards that GET /api/sessions/{id} returns
+// persisted JSONL messages immediately while AgentSessionServices hydrates asynchronously,
+// emits session_meta over WS (?snapshot=0&meta=1), and gates mutations via waitHydrated.
+func TestInstantSessionOpenAndBackgroundHydration(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	cwd := t.TempDir()
+
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      cwd,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendSessionInfo("Instant Preview"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{
+			Role:      agent.RoleUser,
+			Content:   ai.UserText("hello instant open"),
+			Timestamp: time.Now().UnixMilli(),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := sm.ID()
+	svcs.Close()
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	// Immediate open returns JSONL preview content right away.
+	resp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+sessionID, "tok", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sessions/%s = %d", sessionID, resp.StatusCode)
+	}
+	var detail struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		ReadOnly bool   `json:"readOnly"`
+		Messages []any  `json:"messages"`
+	}
+	decodeJSON(t, resp, &detail)
+	if detail.ID != sessionID || detail.Name != "Instant Preview" || detail.ReadOnly || len(detail.Messages) != 1 {
+		t.Fatalf("unexpected instant session detail: %+v", detail)
+	}
+
+	// Subscribing with ?snapshot=0&meta=1 delivers session_meta once hydration completes.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/sessions/" + sessionID + "?token=tok&snapshot=0&meta=1"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var env wsEnvelope
 	if err := conn.ReadJSON(&env); err != nil {
-		t.Fatalf("read ws frame: %v", err)
+		t.Fatalf("read session_meta frame: %v", err)
 	}
-	if env.Type != "ui_notify" {
-		t.Fatalf("expected first frame to be ui_notify (no duplicate snapshot), got %q", env.Type)
+	if env.Type != "session_meta" {
+		t.Fatalf("expected session_meta frame, got %q", env.Type)
+	}
+
+	// Write operation waits for hydration cleanly and persists the new session name.
+	renameResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+sessionID+"/rename", "tok", map[string]string{
+		"name": "Hydrated Session",
+	})
+	if renameResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST rename = %d, want 200", renameResp.StatusCode)
+	}
+	var renamed map[string]string
+	decodeJSON(t, renameResp, &renamed)
+	if renamed["name"] != "Hydrated Session" {
+		t.Fatalf("renamed = %+v, want Hydrated Session", renamed)
+	}
+
+	afterResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+sessionID, "tok", nil)
+	var after struct {
+		Name      string `json:"name"`
+		Hydrating bool   `json:"hydrating"`
+	}
+	decodeJSON(t, afterResp, &after)
+	if after.Name != "Hydrated Session" || after.Hydrating {
+		t.Fatalf("unexpected post-hydration detail: %+v", after)
 	}
 }

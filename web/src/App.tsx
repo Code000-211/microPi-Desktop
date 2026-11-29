@@ -1,12 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, api, getConnection, setConnection, wsUrl } from './lib/api';
-import {
-  isTauriDesktop,
-  tauriConnectLocal,
-  tauriConnectSSH,
-  tauriGetDaemonEndpoint,
-  tauriNotify,
-} from './lib/tauri';
+import { ApiError, api, getConnection, getLocalConnection, setConnection, wsUrl } from './lib/api';
 import {
   DEFAULT_KEYBINDINGS,
   matchBinding,
@@ -107,6 +100,7 @@ export const App: React.FC = () => {
   const [composerRefs, setComposerRefs] = useState<string[]>([]);
   const [externalDraft, setExternalDraft] = useState<ExternalDraftUpdate | null>(null);
   const [startingSession, setStartingSession] = useState(false);
+  const [wsReconnectSeq, setWsReconnectSeq] = useState(0);
 
   const [toastState, setToastState] = useState<{
     visible: boolean;
@@ -117,6 +111,19 @@ export const App: React.FC = () => {
   const wsRef = useRef<WebSocket | null>(null);
   const draftSeqRef = useRef<number>(0);
   const skipSnapshotRef = useRef<boolean>(false);
+  const sessionCacheRef = useRef<Map<string, SessionDetail>>(new Map());
+  const openReqSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const cache = sessionCacheRef.current;
+    cache.delete(activeSession.id);
+    cache.set(activeSession.id, activeSession);
+    if (cache.size > 25) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  }, [activeSession]);
 
   const showToast = useCallback((msg: string, kind: 'info' | 'warning' | 'error' = 'info') => {
     window.clearTimeout(toastTimerRef.current);
@@ -129,10 +136,7 @@ export const App: React.FC = () => {
   const notifyDesktop = useCallback(
     (title: string, body: string) => {
       if (prefs.notifications === false || !document.hidden) return;
-      if (isTauriDesktop()) {
-        void tauriNotify(title, body);
-        return;
-      }
+      void api.notify(title, body).catch(() => {});
       if ('Notification' in window && Notification.permission === 'granted') {
         new Notification(title, { body });
       }
@@ -230,28 +234,7 @@ export const App: React.FC = () => {
   }, [activeWorkspaceId, showToast]);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      if (isTauriDesktop()) {
-        try {
-          const ep = await tauriGetDaemonEndpoint();
-          if (ep && !cancelled) {
-            setConnection(ep);
-            setHostLabel(ep.hostLabel);
-          }
-        } catch (err) {
-          if (!cancelled) {
-            showToast(err instanceof Error ? err.message : 'Lokaler upi-daemon nicht erreichbar', 'error');
-          }
-        }
-      }
-      if (!cancelled) {
-        await bootstrap();
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    void bootstrap();
   }, []);
 
   useEffect(() => {
@@ -273,8 +256,10 @@ export const App: React.FC = () => {
 
     const skipInitialSnapshot = skipSnapshotRef.current;
     skipSnapshotRef.current = false;
-    const qs = skipInitialSnapshot ? '?snapshot=0' : '';
-    const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}${qs}`));
+    const wsParams: Record<string, string> = {};
+    if (skipInitialSnapshot) wsParams.snapshot = '0';
+    if (keyStateRef.current.activeSession?.hydrating) wsParams.meta = '1';
+    const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}`, wsParams));
     wsRef.current = ws;
 
     // Batch streaming token deltas to at most one React state update per animation frame.
@@ -362,6 +347,27 @@ export const App: React.FC = () => {
           setStreamingThinking('');
           setThinkingActive(false);
           setActiveTools([]);
+          break;
+        }
+        case 'session_meta': {
+          const meta = env.payload as Partial<SessionDetail> | undefined;
+          if (!meta) break;
+          setActiveSession((prev) => {
+            if (!prev || (meta.id && prev.id !== meta.id)) return prev;
+            return {
+              ...prev,
+              hydrating: false,
+              name: meta.name !== undefined ? meta.name : prev.name,
+              stats: meta.stats ?? prev.stats,
+              contextUsage: meta.contextUsage ?? prev.contextUsage,
+              thinkingLevel: meta.thinkingLevel ?? prev.thinkingLevel,
+              availableThinkingLevels: meta.availableThinkingLevels ?? prev.availableThinkingLevels,
+              jobs: meta.jobs ?? prev.jobs,
+              checksEnabled: meta.checksEnabled ?? prev.checksEnabled,
+              checksBusy: meta.checksBusy ?? prev.checksBusy,
+              model: meta.model ?? prev.model,
+            };
+          });
           break;
         }
         case 'agent_event': {
@@ -560,7 +566,7 @@ export const App: React.FC = () => {
       ws.close();
       if (wsRef.current === ws) wsRef.current = null;
     };
-  }, [activeSessionId]);
+  }, [activeSessionId, wsReconnectSeq]);
 
   const updatePrefs = useCallback(
     async (patch: UIPrefs) => {
@@ -577,27 +583,50 @@ export const App: React.FC = () => {
 
   const openSession = useCallback(
     async (sess: SessionSummary) => {
-      try {
-        const detail = await api.getSession(sess.id);
+      const seq = ++openReqSeqRef.current;
+      const applyWorkspace = (cwd: string) => {
+        const matchedWs = workspaces.find((w) => cwd === w.path || cwd.startsWith(w.path + '/'));
+        if (matchedWs) {
+          setActiveWorkspaceId(matchedWs.id);
+          const wt = worktrees.find((x) => x.path === cwd);
+          setActiveWorktreePath(wt?.path);
+        }
+      };
+
+      const cached = sessionCacheRef.current.get(sess.id);
+      if (cached) {
         skipSnapshotRef.current = true;
         setStreamingText('');
         setStreamingThinking('');
         setThinkingActive(false);
         setTurnThinkingSec({});
         setActiveTools([]);
-        setActiveSession(detail);
+        setActiveSession(cached);
         setScreen('chat');
         setComposerRefs([]);
-        const matchedWs = workspaces.find(
-          (w) => detail.cwd === w.path || detail.cwd.startsWith(w.path + '/'),
-        );
-        if (matchedWs) {
-          setActiveWorkspaceId(matchedWs.id);
-          const wt = worktrees.find((x) => x.path === detail.cwd);
-          setActiveWorktreePath(wt?.path);
+        applyWorkspace(cached.cwd);
+      }
+
+      try {
+        const detail = await api.getSession(sess.id);
+        if (seq !== openReqSeqRef.current) return;
+        if (!cached) {
+          skipSnapshotRef.current = true;
+          setStreamingText('');
+          setStreamingThinking('');
+          setThinkingActive(false);
+          setTurnThinkingSec({});
+          setActiveTools([]);
+          setScreen('chat');
+          setComposerRefs([]);
         }
+        setActiveSession(detail);
+        applyWorkspace(detail.cwd);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Session konnte nicht geöffnet werden', 'error');
+        if (seq !== openReqSeqRef.current) return;
+        if (!cached) {
+          showToast(err instanceof Error ? err.message : 'Session konnte nicht geöffnet werden', 'error');
+        }
       }
     },
     [workspaces, worktrees, showToast],
@@ -800,7 +829,11 @@ export const App: React.FC = () => {
     void api
       .takeoverSession(id)
       .then((taken) => {
+        skipSnapshotRef.current = true;
         setActiveSession(taken);
+        if (!taken.readOnly) {
+          setWsReconnectSeq((n) => n + 1);
+        }
         showToast(taken.readOnly ? 'CLI hält den Lock noch' : 'Session übernommen');
       })
       .catch((err) =>
@@ -896,6 +929,7 @@ export const App: React.FC = () => {
           <main className={styles.mainCol}>
             {screen === 'hero' || !activeSession ? (
               <HeroScreen
+                theme={resolvedTheme}
                 workspace={activeWorkspace}
                 hostLabel={hostLabel}
                 isGitRepo={isGitRepo}
@@ -1042,14 +1076,13 @@ export const App: React.FC = () => {
             }
           }}
           onConnectLocal={() => {
-            if (!isTauriDesktop()) {
-              setModal(null);
-              return;
-            }
-            void tauriConnectLocal()
-              .then((ep) => {
-                setConnection(ep);
-                setHostLabel(ep.hostLabel);
+            void api
+              .disconnectSSH()
+              .catch(() => {})
+              .finally(() => {
+                const local = setConnection(getLocalConnection());
+                sessionCacheRef.current.clear();
+                setHostLabel(local.hostLabel);
                 setActiveSession(null);
                 setActiveWorkspaceId(null);
                 setActiveWorktreePath(undefined);
@@ -1057,21 +1090,15 @@ export const App: React.FC = () => {
                 setModal(null);
                 showToast('Lokaler upi-daemon aktiv');
                 void bootstrap();
-              })
-              .catch((err) =>
-                showToast(err instanceof Error ? err.message : 'Wechsel auf Lokal fehlgeschlagen', 'error'),
-              );
+              });
           }}
           onConnectSSHHost={(alias) => {
-            if (!isTauriDesktop()) {
-              setModal(null);
-              showToast(`SSH-Auto-Tunnel für „${alias}“ erfordert die Desktop-App upi-desktop`, 'warning');
-              return;
-            }
             showToast(`Starte SSH-Tunnel zu ${alias}…`);
-            void tauriConnectSSH(alias)
+            void api
+              .connectSSH(alias)
               .then((ep) => {
                 setConnection(ep);
+                sessionCacheRef.current.clear();
                 setHostLabel(ep.hostLabel);
                 setActiveSession(null);
                 setActiveWorkspaceId(null);
@@ -1093,7 +1120,7 @@ export const App: React.FC = () => {
           <div className={styles.connectCard}>
             <div style={{ fontSize: 14.5, fontWeight: 500 }}>Mit upi-daemon verbinden</div>
             <div style={{ fontSize: 12, color: 'var(--ink-tertiary)', lineHeight: '18px' }}>
-              Bearer-Token aus <span className="mono">~/.micropi/app/daemon.json</span> eingeben (im Tauri-Client automatisch).
+              Bearer-Token aus <span className="mono">~/.micropi/app/daemon.json</span> eingeben (bei Start über <span className="mono">upi-desktop</span> automatisch).
             </div>
             <input
               type="text"

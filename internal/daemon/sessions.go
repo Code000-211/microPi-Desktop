@@ -46,25 +46,35 @@ type wsSubscriber struct {
 	ch chan []byte
 }
 
-// managedSession owns either a live writable coding.Session or a read-only JSONL viewer
-// (when the upi CLI holds the advisory lock on the session file).
+// managedSession owns either a live writable coding.Session (hydrated asynchronously
+// after an instant JSONL preview) or a read-only JSONL viewer when the upi CLI holds
+// the advisory lock on the session file.
 type managedSession struct {
 	id       string
 	path     string
 	cwd      string
 	readOnly bool
 
-	services *coding.AgentSessionServices
-	sess     *coding.Session
-	ui       *WebUIContext
+	ui *WebUIContext
 
 	mu          sync.Mutex
+	services    *coding.AgentSessionServices
+	sess        *coding.Session
 	running     bool
 	subscribers map[*wsSubscriber]struct{}
 	unsubAgent  func()
 	unsubJobs   func()
 	stopWatch   context.CancelFunc
 	closed      bool
+
+	previewName     string
+	previewMessages []agent.AgentMessage
+	previewThinking string
+	previewModel    map[string]any
+
+	hydrateDone   chan struct{}
+	hydrateCancel context.CancelFunc
+	hydrateErr    error
 }
 
 func newManagedSession(id, path, cwd string, readOnly bool) *managedSession {
@@ -74,6 +84,7 @@ func newManagedSession(id, path, cwd string, readOnly bool) *managedSession {
 		cwd:         cwd,
 		readOnly:    readOnly,
 		subscribers: make(map[*wsSubscriber]struct{}),
+		hydrateDone: make(chan struct{}),
 	}
 	ms.ui = NewWebUIContext(ms.broadcast)
 	return ms
@@ -112,11 +123,11 @@ func (m *managedSession) removeSubscriber(sub *wsSubscriber) {
 	m.mu.Unlock()
 }
 
-func (m *managedSession) startPumps() {
-	if m.sess == nil {
+func (m *managedSession) startPumps(sess *coding.Session) {
+	if sess == nil {
 		return
 	}
-	m.unsubAgent = m.sess.Subscribe(func(ev agent.AgentEvent) {
+	unsubAgent := sess.Subscribe(func(ev agent.AgentEvent) {
 		switch ev.(type) {
 		case agent.AgentStartEvent:
 			m.mu.Lock()
@@ -131,9 +142,13 @@ func (m *managedSession) startPumps() {
 			m.broadcast("agent_event", encoded)
 		}
 	})
-	m.unsubJobs = m.sess.SubscribeJobs(func(eventType string, job coding.JobSnapshot) {
+	unsubJobs := sess.SubscribeJobs(func(eventType string, job coding.JobSnapshot) {
 		m.broadcast("job_event", map[string]any{"event": eventType, "job": job})
 	})
+	m.mu.Lock()
+	m.unsubAgent = unsubAgent
+	m.unsubJobs = unsubJobs
+	m.mu.Unlock()
 }
 
 func encodeAgentEvent(ev agent.AgentEvent) map[string]any {
@@ -262,7 +277,16 @@ func (m *managedSession) startReadOnlyTail() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		_ = watcher.Close()
+		return
+	}
 	m.stopWatch = cancel
+	m.mu.Unlock()
+
 	target := filepath.Clean(m.path)
 	go func() {
 		defer func() { _ = watcher.Close() }()
@@ -283,6 +307,97 @@ func (m *managedSession) startReadOnlyTail() {
 	}()
 }
 
+func (m *managedSession) liveSession() *coding.Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sess
+}
+
+func (m *managedSession) waitHydrated(ctx context.Context) (*coding.Session, error) {
+	if m.readOnly {
+		return nil, nil
+	}
+	select {
+	case <-m.hydrateDone:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hydrateErr != nil {
+		return nil, m.hydrateErr
+	}
+	return m.sess, nil
+}
+
+func (m *managedSession) metaPayload(sess *coding.Session) map[string]any {
+	out := map[string]any{
+		"id":                      m.id,
+		"name":                    sess.SessionName(),
+		"hydrating":               false,
+		"stats":                   sess.GetSessionStats(),
+		"contextUsage":            sess.ContextUsage(),
+		"thinkingLevel":           sess.ThinkingLevel(),
+		"availableThinkingLevels": sess.AvailableThinkingLevels(),
+		"jobs":                    sess.JobsSnapshot(),
+		"checksEnabled":           sess.ChecksEnabled(),
+		"checksBusy":              sess.ChecksBusy(),
+	}
+	if model := sess.Model(); model != nil {
+		out["model"] = map[string]any{
+			"provider": model.ProviderID(),
+			"id":       model.ID,
+			"name":     model.DisplayName,
+		}
+	}
+	return out
+}
+
+func (m *managedSession) hydrate(ctx context.Context, agentDir string, sm *coding.SessionManager) {
+	defer close(m.hydrateDone)
+
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:            sm.CWD(),
+		AgentDir:       agentDir,
+		SessionManager: sm,
+	})
+	if err != nil {
+		m.mu.Lock()
+		m.hydrateErr = err
+		m.mu.Unlock()
+		return
+	}
+	res, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
+		Services:       svcs,
+		SessionManager: sm,
+	})
+	if err != nil {
+		svcs.Close()
+		m.mu.Lock()
+		m.hydrateErr = err
+		m.mu.Unlock()
+		return
+	}
+	_ = res.Session.BindExtensions(ctx, coding.ExtensionBindings{
+		UIContext: m.ui,
+		Mode:      extension.ModeRPC,
+	})
+
+	m.mu.Lock()
+	if m.closed || ctx.Err() != nil {
+		m.mu.Unlock()
+		_ = res.Session.Close()
+		svcs.Close()
+		return
+	}
+	m.services = svcs
+	m.sess = res.Session
+	m.mu.Unlock()
+
+	m.startPumps(res.Session)
+	m.broadcast("session_meta", m.metaPayload(res.Session))
+}
+
 func (m *managedSession) close(locker *SessionLocker) {
 	m.mu.Lock()
 	if m.closed {
@@ -290,9 +405,28 @@ func (m *managedSession) close(locker *SessionLocker) {
 		return
 	}
 	m.closed = true
+	hydrateCancel := m.hydrateCancel
+	hydrateDone := m.hydrateDone
+	m.mu.Unlock()
+
+	if hydrateCancel != nil {
+		hydrateCancel()
+	}
+	if hydrateDone != nil {
+		<-hydrateDone
+	}
+
+	m.mu.Lock()
 	unsubAgent := m.unsubAgent
 	unsubJobs := m.unsubJobs
 	stopWatch := m.stopWatch
+	sess := m.sess
+	services := m.services
+	m.unsubAgent = nil
+	m.unsubJobs = nil
+	m.stopWatch = nil
+	m.sess = nil
+	m.services = nil
 	m.mu.Unlock()
 
 	if stopWatch != nil {
@@ -307,11 +441,11 @@ func (m *managedSession) close(locker *SessionLocker) {
 	if m.ui != nil {
 		m.ui.CancelAll()
 	}
-	if m.sess != nil {
-		_ = m.sess.Close()
+	if sess != nil {
+		_ = sess.Close()
 	}
-	if m.services != nil {
-		m.services.Close()
+	if services != nil {
+		services.Close()
 	}
 	if !m.readOnly && m.path != "" && locker != nil {
 		locker.Release(m.path)
@@ -321,6 +455,11 @@ func (m *managedSession) close(locker *SessionLocker) {
 func (m *managedSession) detailPayload() map[string]any {
 	m.mu.Lock()
 	running := m.running
+	sess := m.sess
+	previewName := m.previewName
+	previewMessages := m.previewMessages
+	previewThinking := m.previewThinking
+	previewModel := m.previewModel
 	m.mu.Unlock()
 
 	out := map[string]any{
@@ -331,27 +470,59 @@ func (m *managedSession) detailPayload() map[string]any {
 		"running":  running,
 		"ui":       m.ui.Snapshot(),
 	}
-	if m.sess != nil {
-		out["name"] = m.sess.SessionName()
-		out["messages"] = m.sess.Messages()
-		out["stats"] = m.sess.GetSessionStats()
-		out["contextUsage"] = m.sess.ContextUsage()
-		out["thinkingLevel"] = m.sess.ThinkingLevel()
-		out["availableThinkingLevels"] = m.sess.AvailableThinkingLevels()
-		out["jobs"] = m.sess.JobsSnapshot()
-		out["checksEnabled"] = m.sess.ChecksEnabled()
-		out["checksBusy"] = m.sess.ChecksBusy()
-		if model := m.sess.Model(); model != nil {
+	if sess != nil {
+		out["hydrating"] = false
+		out["name"] = sess.SessionName()
+		out["messages"] = sess.Messages()
+		out["stats"] = sess.GetSessionStats()
+		out["contextUsage"] = sess.ContextUsage()
+		out["thinkingLevel"] = sess.ThinkingLevel()
+		out["availableThinkingLevels"] = sess.AvailableThinkingLevels()
+		out["jobs"] = sess.JobsSnapshot()
+		out["checksEnabled"] = sess.ChecksEnabled()
+		out["checksBusy"] = sess.ChecksBusy()
+		if model := sess.Model(); model != nil {
 			out["model"] = map[string]any{"provider": model.ProviderID(), "id": model.ID, "name": model.DisplayName}
 		}
 		return out
 	}
-	if m.path != "" {
+	if m.readOnly && m.path != "" {
+		out["hydrating"] = false
 		if sm, err := coding.LoadSessionFile(m.path); err == nil {
+			sctx := sm.BuildSessionContext()
 			out["name"] = sm.GetSessionName()
-			out["messages"] = sm.BuildSessionContext().Messages
+			if sctx.Messages != nil {
+				out["messages"] = sctx.Messages
+			} else {
+				out["messages"] = []agent.AgentMessage{}
+			}
+			if sctx.ThinkingLevel != "" {
+				out["thinkingLevel"] = sctx.ThinkingLevel
+			}
+			if sctx.Model != nil && (sctx.Model.Provider != "" || sctx.Model.ModelID != "") {
+				out["model"] = map[string]any{
+					"provider": sctx.Model.Provider,
+					"id":       sctx.Model.ModelID,
+					"name":     sctx.Model.ModelID,
+				}
+			}
+			return out
 		}
 	}
+	out["hydrating"] = !m.readOnly
+	out["name"] = previewName
+	if previewMessages != nil {
+		out["messages"] = previewMessages
+	} else {
+		out["messages"] = []agent.AgentMessage{}
+	}
+	if previewThinking != "" {
+		out["thinkingLevel"] = previewThinking
+	}
+	if previewModel != nil {
+		out["model"] = previewModel
+	}
+	out["jobs"] = []coding.JobSnapshot{}
 	return out
 }
 
@@ -574,7 +745,8 @@ func (h *SessionHub) Create(ctx context.Context, cwd string) (*managedSession, e
 		UIContext: ms.ui,
 		Mode:      extension.ModeRPC,
 	})
-	ms.startPumps()
+	ms.startPumps(res.Session)
+	close(ms.hydrateDone)
 
 	h.mu.Lock()
 	h.byID[ms.id] = ms
@@ -588,9 +760,11 @@ func (h *SessionHub) Create(ctx context.Context, cwd string) (*managedSession, e
 	return ms, nil
 }
 
-// Open resumes an existing session JSONL by path or ID. When another process (such as upi CLI)
-// holds the advisory flock, the session opens read-only with fsnotify live-tailing.
-func (h *SessionHub) Open(ctx context.Context, pathOrID string) (*managedSession, error) {
+// Open resumes an existing session JSONL by path or ID. Persisted sessions return an instant
+// JSONL preview while AgentSessionServices and extensions hydrate asynchronously in the background.
+// When another process (such as upi CLI) holds the advisory flock, the session opens read-only
+// with fsnotify live-tailing.
+func (h *SessionHub) Open(_ context.Context, pathOrID string) (*managedSession, error) {
 	h.mu.RLock()
 	if ms, ok := h.byID[pathOrID]; ok {
 		h.mu.RUnlock()
@@ -636,55 +810,69 @@ func (h *SessionHub) Open(ctx context.Context, pathOrID string) (*managedSession
 	if err != nil {
 		return nil, err
 	}
+	sctx := sm.BuildSessionContext()
+	previewName := sm.GetSessionName()
+	previewMsgs := sctx.Messages
+	if previewMsgs == nil {
+		previewMsgs = []agent.AgentMessage{}
+	}
+	var previewModel map[string]any
+	if sctx.Model != nil && (sctx.Model.Provider != "" || sctx.Model.ModelID != "") {
+		previewModel = map[string]any{
+			"provider": sctx.Model.Provider,
+			"id":       sctx.Model.ModelID,
+			"name":     sctx.Model.ModelID,
+		}
+	}
+
 	locked, err := h.locker.TryAcquire(sessionPath)
 	if err != nil {
 		return nil, err
 	}
+	cleanPath := filepath.Clean(sessionPath)
 	if !locked {
 		ms := newManagedSession(sm.ID(), sessionPath, sm.CWD(), true)
-		ms.startReadOnlyTail()
+		ms.previewName = previewName
+		ms.previewMessages = previewMsgs
+		ms.previewThinking = sctx.ThinkingLevel
+		ms.previewModel = previewModel
+		close(ms.hydrateDone)
+
 		h.mu.Lock()
-		cleanPath := filepath.Clean(sessionPath)
+		if existing, ok := h.byID[ms.id]; ok {
+			h.mu.Unlock()
+			return existing, nil
+		}
 		h.byID[ms.id] = ms
 		h.pathToID[cleanPath] = ms.id
 		h.idToPath[ms.id] = cleanPath
 		h.mu.Unlock()
+
+		ms.startReadOnlyTail()
 		return ms, nil
 	}
 
-	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
-		CWD:            sm.CWD(),
-		AgentDir:       h.agentDir,
-		SessionManager: sm,
-	})
-	if err != nil {
-		h.locker.Release(sessionPath)
-		return nil, err
-	}
-	res, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
-		Services:       svcs,
-		SessionManager: sm,
-	})
-	if err != nil {
-		h.locker.Release(sessionPath)
-		svcs.Close()
-		return nil, err
-	}
-	ms := newManagedSession(res.Session.ID(), sessionPath, res.Session.CWD(), false)
-	ms.services = svcs
-	ms.sess = res.Session
-	_ = res.Session.BindExtensions(ctx, coding.ExtensionBindings{
-		UIContext: ms.ui,
-		Mode:      extension.ModeRPC,
-	})
-	ms.startPumps()
+	hydrateCtx, hydrateCancel := context.WithCancel(context.Background())
+	ms := newManagedSession(sm.ID(), sessionPath, sm.CWD(), false)
+	ms.previewName = previewName
+	ms.previewMessages = previewMsgs
+	ms.previewThinking = sctx.ThinkingLevel
+	ms.previewModel = previewModel
+	ms.hydrateCancel = hydrateCancel
 
 	h.mu.Lock()
-	cleanPath := filepath.Clean(sessionPath)
+	if existing, ok := h.byID[ms.id]; ok {
+		h.mu.Unlock()
+		hydrateCancel()
+		close(ms.hydrateDone)
+		return existing, nil
+	}
 	h.byID[ms.id] = ms
 	h.pathToID[cleanPath] = ms.id
 	h.idToPath[ms.id] = cleanPath
 	h.mu.Unlock()
+
+	go ms.hydrate(hydrateCtx, h.agentDir, sm)
 	return ms, nil
 }
 
@@ -790,21 +978,30 @@ func (s *Server) handleSessionTakeover(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ms.detailPayload())
 }
 
-func (s *Server) requireWritableSession(w http.ResponseWriter, r *http.Request) (*managedSession, bool) {
+func (s *Server) requireWritableSession(w http.ResponseWriter, r *http.Request) (*managedSession, *coding.Session, bool) {
 	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
-		return nil, false
+		return nil, nil, false
 	}
-	if ms.readOnly || ms.sess == nil {
+	if ms.readOnly {
 		writeError(w, http.StatusLocked, "session is currently active in upi CLI (read-only)")
-		return nil, false
+		return nil, nil, false
 	}
-	return ms, true
+	sess, err := ms.waitHydrated(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return nil, nil, false
+	}
+	if sess == nil {
+		writeError(w, http.StatusLocked, "session is not writable")
+		return nil, nil, false
+	}
+	return ms, sess, true
 }
 
 func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	ms, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -816,7 +1013,7 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		if _, err := ms.sess.Send(context.Background(), req.Prompt); err != nil {
+		if _, err := sess.Send(context.Background(), req.Prompt); err != nil {
 			ms.broadcast("prompt_error", map[string]string{"error": err.Error()})
 		}
 	}()
@@ -824,7 +1021,7 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionSteer(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -835,12 +1032,12 @@ func (s *Server) handleSessionSteer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	ms.sess.QueueSteer(req.Text, nil)
+	sess.QueueSteer(req.Text, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"queued": "steer"})
 }
 
 func (s *Server) handleSessionFollowUp(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -851,21 +1048,21 @@ func (s *Server) handleSessionFollowUp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	ms.sess.QueueFollowUp(req.Text, nil)
+	sess.QueueFollowUp(req.Text, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"queued": "followUp"})
 }
 
 func (s *Server) handleSessionAbort(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
-	ms.sess.RequestAbort()
+	sess.RequestAbort()
 	writeJSON(w, http.StatusOK, map[string]any{"aborted": true})
 }
 
 func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -873,7 +1070,7 @@ func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
 		Instructions string `json:"instructions"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	res, err := ms.sess.Compact(r.Context(), req.Instructions)
+	res, err := sess.Compact(r.Context(), req.Instructions)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -882,7 +1079,7 @@ func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionModel(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -894,12 +1091,12 @@ func (s *Server) handleSessionModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	model := ms.sess.ModelRegistry().Find(req.Provider, req.ModelID)
+	model := sess.ModelRegistry().Find(req.Provider, req.ModelID)
 	if model == nil {
 		writeError(w, http.StatusNotFound, "model not found")
 		return
 	}
-	if err := ms.sess.SetModel(model); err != nil {
+	if err := sess.SetModel(model); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -907,7 +1104,7 @@ func (s *Server) handleSessionModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionThinking(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -918,15 +1115,15 @@ func (s *Server) handleSessionThinking(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if err := ms.sess.SetThinkingLevel(ai.ModelThinkingLevel(req.Level)); err != nil {
+	if err := sess.SetThinkingLevel(ai.ModelThinkingLevel(req.Level)); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"level": ms.sess.ThinkingLevel()})
+	writeJSON(w, http.StatusOK, map[string]any{"level": sess.ThinkingLevel()})
 }
 
 func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
@@ -937,11 +1134,11 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	if err := ms.sess.SetSessionName(req.Name); err != nil {
+	if err := sess.SetSessionName(req.Name); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": ms.sess.SessionName()})
+	writeJSON(w, http.StatusOK, map[string]any{"name": sess.SessionName()})
 }
 
 func (s *Server) handleSessionJobs(w http.ResponseWriter, r *http.Request) {
@@ -952,10 +1149,10 @@ func (s *Server) handleSessionJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	var jobs []coding.JobSnapshot
 	var checksEnabled, checksBusy bool
-	if ms.sess != nil {
-		jobs = ms.sess.JobsSnapshot()
-		checksEnabled = ms.sess.ChecksEnabled()
-		checksBusy = ms.sess.ChecksBusy()
+	if sess := ms.liveSession(); sess != nil {
+		jobs = sess.JobsSnapshot()
+		checksEnabled = sess.ChecksEnabled()
+		checksBusy = sess.ChecksBusy()
 	}
 	if jobs == nil {
 		jobs = []coding.JobSnapshot{}
@@ -968,11 +1165,11 @@ func (s *Server) handleSessionJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionJobKill(w http.ResponseWriter, r *http.Request) {
-	ms, ok := s.requireWritableSession(w, r)
+	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
-	killed := ms.sess.KillJob(r.PathValue("jobId"))
+	killed := sess.KillJob(r.PathValue("jobId"))
 	writeJSON(w, http.StatusOK, map[string]any{"killed": killed})
 }
 
@@ -995,6 +1192,12 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("snapshot") != "0" {
 		if err := conn.WriteJSON(wsEnvelope{Type: "snapshot", Payload: ms.detailPayload()}); err != nil {
 			return
+		}
+	} else if r.URL.Query().Get("meta") == "1" {
+		if sess := ms.liveSession(); sess != nil {
+			if err := conn.WriteJSON(wsEnvelope{Type: "session_meta", Payload: ms.metaPayload(sess)}); err != nil {
+				return
+			}
 		}
 	}
 

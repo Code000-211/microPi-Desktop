@@ -146,7 +146,7 @@
   font-size: 12px;
   cursor: pointer;
 }
-.diffRow:hover { background: var(--bg-hover); }
+.diffRow:hover { filter: brightness(1.06); }
 .diffRowAdd {
   background: var(--diff-add-bg);
   box-shadow: inset 3px 0 0 var(--diff-add-bar);

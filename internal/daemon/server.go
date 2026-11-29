@@ -33,6 +33,7 @@ type Server struct {
 	state       *StateStore
 	locker      *SessionLocker
 	hub         *SessionHub
+	sshTunnels  *SSHTunnelManager
 	httpClient  *http.Client
 	upgrader    websocket.Upgrader
 	mux         *http.ServeMux
@@ -62,6 +63,7 @@ func NewServer(opts Options) (*Server, error) {
 		state:       store,
 		locker:      locker,
 		hub:         NewSessionHub(agentDir, locker),
+		sshTunnels:  NewSSHTunnelManager(),
 		httpClient:  &http.Client{Timeout: 15 * time.Second},
 		upgrader: websocket.Upgrader{
 			CheckOrigin: isAllowedOrigin,
@@ -78,8 +80,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
-// Close cleanly shuts down all open sessions and releases all advisory session locks.
+// Close cleanly shuts down all open sessions, SSH tunnels, and advisory session locks.
 func (s *Server) Close() {
+	if s.sshTunnels != nil {
+		s.sshTunnels.Close()
+	}
 	if s.hub != nil {
 		s.hub.Close()
 	}
@@ -89,10 +94,13 @@ func (s *Server) Close() {
 }
 
 func (s *Server) registerRoutes(webFS fs.FS) {
-	// Health & runtime info
+	// Health, runtime info, notifications & SSH remote tunnel
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.mux.HandleFunc("POST /api/notify", s.handleNotify)
 	s.mux.HandleFunc("GET /api/ssh/hosts", s.handleSSHHosts)
+	s.mux.HandleFunc("POST /api/ssh/connect", s.handleSSHConnect)
+	s.mux.HandleFunc("POST /api/ssh/disconnect", s.handleSSHDisconnect)
 
 	// Workspaces, worktrees, files, diff, docsearch
 	s.mux.HandleFunc("GET /api/workspaces", s.handleWorkspacesList)
@@ -245,10 +253,7 @@ func isAllowedOrigin(r *http.Request) bool {
 
 func isAllowedOriginHeader(origin string) bool {
 	return strings.HasPrefix(origin, "http://127.0.0.1:") ||
-		strings.HasPrefix(origin, "http://localhost:") ||
-		origin == "tauri://localhost" ||
-		origin == "http://tauri.localhost" ||
-		origin == "https://tauri.localhost"
+		strings.HasPrefix(origin, "http://localhost:")
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

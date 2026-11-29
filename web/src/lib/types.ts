@@ -161,6 +161,7 @@ export interface SessionDetail {
   name?: string;
   readOnly: boolean;
   running: boolean;
+  hydrating?: boolean;
   messages?: AgentMessage[];
   stats?: SessionStats;
   contextUsage?: ContextUsage;
