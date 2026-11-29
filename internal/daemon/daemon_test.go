@@ -1174,3 +1174,266 @@ func TestBuiltInCommandsWorkflowsAndAskQuestions(t *testing.T) {
 		t.Fatalf("unexpected AskQuestionsResponse: %+v", got)
 	}
 }
+
+// TestCreateSessionWithInitialModelAndThinking verifies that POST /api/sessions applies optional
+// initial provider/modelId/thinkingLevel from the hero composer and that static favicon assets are
+// served directly rather than rewritten to index.html.
+func TestCreateSessionWithInitialModelAndThinking(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "auth.json"), []byte(`{
+  "anthropic": {"type": "api_key", "key": "sk-ant-test-key"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	_, ts := newTestServer(t, Options{
+		AgentDir: agentDir,
+		Token:    "tok",
+		WebFS: fstest.MapFS{
+			"index.html":  &fstest.MapFile{Data: []byte("<!doctype html><title>microPi</title>")},
+			"favicon.ico": &fstest.MapFile{Data: []byte("ICO_BYTES")},
+		},
+	})
+
+	// Static favicon loads without token and is not rewritten to index.html.
+	favResp := doReq(t, http.MethodGet, ts.URL+"/favicon.ico", "", nil)
+	if favResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /favicon.ico = %d, want 200", favResp.StatusCode)
+	}
+	favBody, _ := io.ReadAll(favResp.Body)
+	_ = favResp.Body.Close()
+	if string(favBody) != "ICO_BYTES" {
+		t.Fatalf("GET /favicon.ico body = %q, want ICO_BYTES", string(favBody))
+	}
+
+	// Pick an available model (and an unavailable one) from the daemon's own catalog.
+	modelsResp := doReq(t, http.MethodGet, ts.URL+"/api/models", "tok", nil)
+	if modelsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/models = %d, want 200", modelsResp.StatusCode)
+	}
+	type catModel struct {
+		Provider  string `json:"provider"`
+		ID        string `json:"id"`
+		Available bool   `json:"available"`
+		Reasoning bool   `json:"reasoning"`
+	}
+	var catalog struct {
+		Models []catModel `json:"models"`
+	}
+	decodeJSON(t, modelsResp, &catalog)
+	var picked, unavailable *catModel
+	for i := range catalog.Models {
+		m := &catalog.Models[i]
+		if m.Available && (picked == nil || (!picked.Reasoning && m.Reasoning)) {
+			picked = m
+		}
+		if !m.Available && unavailable == nil {
+			unavailable = m
+		}
+	}
+	if picked == nil {
+		t.Fatalf("expected at least one available model for configured anthropic auth")
+	}
+
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{
+		"cwd":           cwd,
+		"provider":      picked.Provider,
+		"modelId":       picked.ID,
+		"thinkingLevel": "low",
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/sessions = %d, want 201", createResp.StatusCode)
+	}
+	var created struct {
+		ID            string `json:"id"`
+		ThinkingLevel string `json:"thinkingLevel"`
+		Model         *struct {
+			Provider string `json:"provider"`
+			ID       string `json:"id"`
+		} `json:"model"`
+	}
+	decodeJSON(t, createResp, &created)
+	if created.Model == nil || created.Model.Provider != picked.Provider || created.Model.ID != picked.ID {
+		t.Fatalf("created session model = %+v, want %s/%s", created.Model, picked.Provider, picked.ID)
+	}
+	if picked.Reasoning && created.ThinkingLevel != "low" {
+		t.Fatalf("created session thinkingLevel = %q, want low", created.ThinkingLevel)
+	}
+
+	if unavailable != nil {
+		badResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{
+			"cwd":      cwd,
+			"provider": unavailable.Provider,
+			"modelId":  unavailable.ID,
+		})
+		if badResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST /api/sessions with unconfigured provider = %d, want 400", badResp.StatusCode)
+		}
+		_ = badResp.Body.Close()
+	}
+}
+
+// TestLocalModelProviderProbeSaveRefreshAndDelete verifies local LLM auto-discovery, /v1 probe
+// normalization, models.json preservation of unrelated entries, live ModelRegistry refresh on
+// already-open sessions, secret key masking, and clean deletion.
+func TestLocalModelProviderProbeSaveRefreshAndDelete(t *testing.T) {
+	mockLocal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "qwen2.5-coder:7b", "context_length": 32768},
+					{"id": "qwen3:8b"},
+				},
+			})
+		case "/api/show":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model_info":   map[string]any{"qwen3.context_length": 65536},
+				"capabilities": []string{"completion", "thinking"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockLocal.Close()
+
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-seed models.json with an unrelated override to verify preservation.
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(`{
+  "providers": {
+    "openai": {
+      "modelOverrides": {
+        "gpt-5.5": {"contextWindow": 200000}
+      }
+    }
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+	srv.localPresets = []localServerPreset{
+		{ID: "ollama", Label: "Ollama", BaseURL: mockLocal.URL + "/v1", API: "openai-completions"},
+	}
+
+	// 1. Auto-discovery detects the mock local server.
+	discResp := doReq(t, http.MethodGet, ts.URL+"/api/providers/discover", "tok", nil)
+	if discResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/providers/discover = %d, want 200", discResp.StatusCode)
+	}
+	var disc struct {
+		Servers []DiscoveredLocalServer `json:"servers"`
+	}
+	decodeJSON(t, discResp, &disc)
+	if len(disc.Servers) != 1 || disc.Servers[0].PresetID != "ollama" || disc.Servers[0].AlreadyConfigured || len(disc.Servers[0].Models) != 2 {
+		t.Fatalf("unexpected discovery result: %+v", disc.Servers)
+	}
+
+	// 2. Probing a bare URL (without /v1) normalizes to /v1 and infers reasoning on qwen3.
+	probeResp := doReq(t, http.MethodPost, ts.URL+"/api/providers/probe", "tok", map[string]string{
+		"baseUrl": mockLocal.URL,
+	})
+	if probeResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/providers/probe = %d, want 200", probeResp.StatusCode)
+	}
+	var probe probeResult
+	decodeJSON(t, probeResp, &probe)
+	if !probe.Reachable || probe.NormalizedBaseURL != mockLocal.URL+"/v1" || len(probe.Models) != 2 {
+		t.Fatalf("unexpected probe result: %+v", probe)
+	}
+	foundReasoning := false
+	for _, m := range probe.Models {
+		if m.ID == "qwen3:8b" && m.Reasoning {
+			foundReasoning = true
+		}
+	}
+	if !foundReasoning {
+		t.Fatalf("expected qwen3:8b reasoning=true in %+v", probe.Models)
+	}
+
+	// 3. Create an open session BEFORE saving the local provider.
+	cwd := t.TempDir()
+	openResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	if openResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/sessions = %d, want 201", openResp.StatusCode)
+	}
+	var openSess struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, openResp, &openSess)
+
+	// 4. Save the local provider and verify models.json + live catalog + open-session refresh.
+	putResp := doReq(t, http.MethodPut, ts.URL+"/api/providers/custom/ollama", "tok", map[string]any{
+		"baseUrl": probe.NormalizedBaseURL,
+		"api":     "openai-completions",
+		"apiKey":  "sk-secret-local-token",
+		"models":  probe.Models,
+	})
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/providers/custom/ollama = %d, want 200", putResp.StatusCode)
+	}
+	putBody, _ := io.ReadAll(putResp.Body)
+	_ = putResp.Body.Close()
+	if strings.Contains(string(putBody), "sk-secret-local-token") {
+		t.Fatalf("PUT response leaked literal apiKey: %s", putBody)
+	}
+
+	// GET /api/models lists ollama/qwen3:8b as available immediately.
+	modelsResp := doReq(t, http.MethodGet, ts.URL+"/api/models", "tok", nil)
+	var catalog struct {
+		Models []struct {
+			Provider  string `json:"provider"`
+			ID        string `json:"id"`
+			Available bool   `json:"available"`
+			Reasoning bool   `json:"reasoning"`
+		} `json:"models"`
+	}
+	decodeJSON(t, modelsResp, &catalog)
+	foundAvail := false
+	for _, m := range catalog.Models {
+		if m.Provider == "ollama" && m.ID == "qwen3:8b" && m.Available && m.Reasoning {
+			foundAvail = true
+			break
+		}
+	}
+	if !foundAvail {
+		t.Fatalf("expected ollama/qwen3:8b available+reasoning in GET /api/models")
+	}
+
+	// Already-open session can switch to ollama/qwen3:8b immediately without reopening.
+	switchResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+openSess.ID+"/model", "tok", map[string]string{
+		"provider": "ollama",
+		"modelId":  "qwen3:8b",
+	})
+	if switchResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(switchResp.Body)
+		_ = switchResp.Body.Close()
+		t.Fatalf("POST /api/sessions/{id}/model = %d (%s), want 200", switchResp.StatusCode, raw)
+	}
+	_ = switchResp.Body.Close()
+
+	// 5. Delete custom provider and confirm unrelated openai.modelOverrides stays intact.
+	delResp := doReq(t, http.MethodDelete, ts.URL+"/api/providers/custom/ollama", "tok", nil)
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/providers/custom/ollama = %d, want 200", delResp.StatusCode)
+	}
+	_ = delResp.Body.Close()
+
+	afterJSON, err := readJSONObject(filepath.Join(agentDir, "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provs, _ := afterJSON["providers"].(map[string]any)
+	if _, stillThere := provs["ollama"]; stillThere {
+		t.Fatalf("expected ollama removed from models.json, got %+v", provs)
+	}
+	if _, keptOpenAI := provs["openai"]; !keptOpenAI {
+		t.Fatalf("expected unrelated openai override preserved in models.json, got %+v", provs)
+	}
+}

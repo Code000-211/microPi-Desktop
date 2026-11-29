@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/coding"
@@ -26,18 +27,20 @@ type Options struct {
 
 // Server serves the microPi-Desktop REST + WebSocket API and embedded web frontend.
 type Server struct {
-	agentDir    string
-	token       string
-	sshConfig   string
-	npmRegistry string
-	state       *StateStore
-	locker      *SessionLocker
-	hub         *SessionHub
-	sshTunnels  *SSHTunnelManager
-	httpClient  *http.Client
-	upgrader    websocket.Upgrader
-	mux         *http.ServeMux
-	handler     http.Handler
+	agentDir     string
+	token        string
+	sshConfig    string
+	npmRegistry  string
+	state        *StateStore
+	locker       *SessionLocker
+	hub          *SessionHub
+	sshTunnels   *SSHTunnelManager
+	httpClient   *http.Client
+	upgrader     websocket.Upgrader
+	mux          *http.ServeMux
+	handler      http.Handler
+	providersMu  sync.Mutex
+	localPresets []localServerPreset
 }
 
 // NewServer initializes state, advisory locking, the session hub, and routes.
@@ -137,13 +140,18 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("POST /api/sessions/{id}/workflow/action", s.handleSessionWorkflowAction)
 	s.mux.HandleFunc("GET /ws/sessions/{id}", s.handleSessionWS)
 
-	// Settings, prompts, auth status, models, keybindings
+	// Settings, prompts, auth status, models, custom/local providers, keybindings
 	s.mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
 	s.mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
 	s.mux.HandleFunc("GET /api/prompts", s.handlePromptsGet)
 	s.mux.HandleFunc("PUT /api/prompts", s.handlePromptsPut)
 	s.mux.HandleFunc("GET /api/auth/providers", s.handleAuthProvidersGet)
 	s.mux.HandleFunc("GET /api/models", s.handleModelsGet)
+	s.mux.HandleFunc("GET /api/providers/custom", s.handleCustomProvidersList)
+	s.mux.HandleFunc("PUT /api/providers/custom/{id}", s.handleCustomProviderPut)
+	s.mux.HandleFunc("DELETE /api/providers/custom/{id}", s.handleCustomProviderDelete)
+	s.mux.HandleFunc("POST /api/providers/probe", s.handleProviderProbe)
+	s.mux.HandleFunc("GET /api/providers/discover", s.handleProvidersDiscover)
 	s.mux.HandleFunc("GET /api/keybindings", s.handleKeybindingsGet)
 	s.mux.HandleFunc("PUT /api/keybindings", s.handleKeybindingsPut)
 

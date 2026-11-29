@@ -644,7 +644,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding: 2px 8px 8px;
 }
 
@@ -656,16 +657,70 @@
   position: relative;
 }
 
+.barGroupRight {
+  margin-left: auto;
+}
+
 .branchChipText {
-  max-width: 160px;
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.modelPickerWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.modelChip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-selector);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 210px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+.modelChip:hover:not(:disabled),
+.modelChip[data-open="true"] {
+  background: var(--bg-hover);
+  border-color: var(--border-l4);
+}
+.modelChip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.modelChipLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelChipChev {
+  flex: none;
+  color: var(--ink-tertiary);
+  transition: transform 140ms ease;
+}
+.modelChip[data-open="true"] .modelChipChev {
+  transform: rotate(180deg);
+}
+
 .sendBtn {
   width: 28px;
   height: 28px;
+  flex: none;
   border-radius: 50%;
   border: 0;
   background: var(--accent);
@@ -690,18 +745,43 @@
 
 .popover {
   position: absolute;
-  bottom: 36px;
+  bottom: 34px;
   right: 0;
-  width: 280px;
-  max-height: 280px;
-  overflow-y: auto;
+  width: 300px;
+  max-width: calc(100vw - 48px);
   border-radius: 14px;
   padding: 6px;
   background: var(--bg-glass);
   -webkit-backdrop-filter: blur(36px) saturate(150%);
   backdrop-filter: blur(36px) saturate(150%);
   box-shadow: var(--elevation-prominent);
-  z-index: 30;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.popoverSearch {
+  padding: 2px 2px 4px;
+  flex: none;
+}
+
+.popoverList {
+  max-height: 248px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.popoverEmpty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-tertiary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 
 .popoverItem {
@@ -719,8 +799,63 @@
   font-size: 12px;
   color: var(--ink-primary);
 }
-.popoverItem:hover { background: var(--bg-hover); }
-.popoverItem[data-active="true"] { background: var(--bg-active); font-weight: 500; }
+.popoverItem:hover,
+.popoverItem[data-focused="true"] {
+  background: var(--bg-hover);
+}
+.popoverItem[data-active="true"] {
+  background: var(--bg-active);
+  font-weight: 500;
+}
+
+.popoverModelMain {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.popoverDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.popoverModelName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popoverFooter {
+  border-top: 0.5px solid var(--border-l2);
+  padding-top: 4px;
+  margin-top: 2px;
+  flex: none;
+}
+
+.popoverFooterBtn {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.popoverFooterBtn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
 
 /* Bottom centered stats + extension SetStatus dock */
 .statsDock {

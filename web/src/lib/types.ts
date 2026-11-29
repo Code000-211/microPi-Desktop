@@ -362,6 +362,41 @@ export interface ProviderAuthStatus {
   kind?: string;
 }
 
+export interface CustomModelConfig {
+  id: string;
+  name: string;
+  reasoning: boolean;
+  contextWindow: number;
+  maxTokens: number;
+}
+
+export interface CustomProviderSummary {
+  id: string;
+  baseUrl: string;
+  api: string;
+  hasApiKey: boolean;
+  apiKeyHint?: string;
+  isLocal: boolean;
+  models: CustomModelConfig[];
+}
+
+export interface ProviderProbeResult {
+  reachable: boolean;
+  normalizedBaseUrl: string;
+  detectedApi: string;
+  models: CustomModelConfig[];
+  error?: string;
+}
+
+export interface DiscoveredLocalServer {
+  presetId: string;
+  label: string;
+  baseUrl: string;
+  api: string;
+  alreadyConfigured: boolean;
+  models: CustomModelConfig[];
+}
+
 export interface SSHHost {
   alias: string;
   hostName?: string;

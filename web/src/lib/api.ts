@@ -1,7 +1,10 @@
 import type {
   ConfiguredPackage,
+  CustomModelConfig,
+  CustomProviderSummary,
   DaemonInfo,
   DiffFile,
+  DiscoveredLocalServer,
   FileNode,
   HubMessage,
   JobSnapshot,
@@ -11,6 +14,7 @@ import type {
   ProjectSearchHit,
   PromptsPayload,
   ProviderAuthStatus,
+  ProviderProbeResult,
   SessionDetail,
   SessionSummary,
   SlashCommandInfo,
@@ -224,7 +228,16 @@ export const api = {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
     return request<{ sessions: SessionSummary[] }>('GET', `/api/sessions${q}`);
   },
-  createSession: (cwd: string) => request<SessionDetail>('POST', '/api/sessions', { cwd }),
+  createSession: (
+    cwd: string,
+    opts?: { provider?: string; modelId?: string; thinkingLevel?: string },
+  ) =>
+    request<SessionDetail>('POST', '/api/sessions', {
+      cwd,
+      ...(opts?.provider ? { provider: opts.provider } : {}),
+      ...(opts?.modelId ? { modelId: opts.modelId } : {}),
+      ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
+    }),
   getSession: (id: string) =>
     request<SessionDetail>('GET', `/api/sessions/${encodeURIComponent(id)}`),
   takeoverSession: (id: string) =>
@@ -330,6 +343,31 @@ export const api = {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
     return request<{ models: ModelSummary[] }>('GET', `/api/models${q}`);
   },
+  listCustomProviders: () =>
+    request<{ path: string; providers: CustomProviderSummary[] }>('GET', '/api/providers/custom'),
+  saveCustomProvider: (
+    id: string,
+    payload: {
+      baseUrl: string;
+      api?: string;
+      apiKey?: string;
+      models: CustomModelConfig[];
+    },
+  ) =>
+    request<{ provider: CustomProviderSummary | null; providers: CustomProviderSummary[] }>(
+      'PUT',
+      `/api/providers/custom/${encodeURIComponent(id)}`,
+      payload,
+    ),
+  deleteCustomProvider: (id: string) =>
+    request<{ removed: boolean; providers: CustomProviderSummary[] }>(
+      'DELETE',
+      `/api/providers/custom/${encodeURIComponent(id)}`,
+    ),
+  probeProvider: (payload: { baseUrl: string; api?: string; apiKey?: string }) =>
+    request<ProviderProbeResult>('POST', '/api/providers/probe', payload),
+  discoverLocalProviders: () =>
+    request<{ servers: DiscoveredLocalServer[] }>('GET', '/api/providers/discover'),
   getKeybindings: () =>
     request<{ path: string; keybindings: Record<string, unknown> }>('GET', '/api/keybindings'),
   putKeybindings: (keybindings: Record<string, unknown>) =>

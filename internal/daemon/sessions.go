@@ -350,11 +350,15 @@ func (m *managedSession) metaPayload(sess *coding.Session) map[string]any {
 		"checksEnabled":           sess.ChecksEnabled(),
 		"checksBusy":              sess.ChecksBusy(),
 	}
-	if model := sess.Model(); model != nil {
+	if model := sess.Model(); model != nil && model.ID != "" && !(model.ID == "unknown" && model.ProviderID() == "unknown") {
+		name := model.DisplayName
+		if name == "" {
+			name = model.ID
+		}
 		out["model"] = map[string]any{
 			"provider": model.ProviderID(),
 			"id":       model.ID,
-			"name":     model.DisplayName,
+			"name":     name,
 		}
 	}
 	return out
@@ -495,8 +499,12 @@ func (m *managedSession) detailPayload() map[string]any {
 		out["workflow"] = sess.WorkflowSnapshot()
 		out["checksEnabled"] = sess.ChecksEnabled()
 		out["checksBusy"] = sess.ChecksBusy()
-		if model := sess.Model(); model != nil {
-			out["model"] = map[string]any{"provider": model.ProviderID(), "id": model.ID, "name": model.DisplayName}
+		if model := sess.Model(); model != nil && model.ID != "" && !(model.ID == "unknown" && model.ProviderID() == "unknown") {
+			name := model.DisplayName
+			if name == "" {
+				name = model.ID
+			}
+			out["model"] = map[string]any{"provider": model.ProviderID(), "id": model.ID, "name": name}
 		}
 		return out
 	}
@@ -716,8 +724,15 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 	return out, nil
 }
 
+// CreateSessionOptions configures optional initial model and thinking settings for a new session.
+type CreateSessionOptions struct {
+	Provider      string
+	ModelID       string
+	ThinkingLevel string
+}
+
 // Create starts a brand-new persisted coding.Session in cwd.
-func (h *SessionHub) Create(ctx context.Context, cwd string) (*managedSession, error) {
+func (h *SessionHub) Create(ctx context.Context, cwd string, opts CreateSessionOptions) (*managedSession, error) {
 	if cwd == "" {
 		return nil, errors.New("cwd is required")
 	}
@@ -752,6 +767,28 @@ func (h *SessionHub) Create(ctx context.Context, cwd string) (*managedSession, e
 		}
 		svcs.Close()
 		return nil, err
+	}
+	if opts.Provider != "" && opts.ModelID != "" {
+		model := res.Session.ModelRegistry().Find(opts.Provider, opts.ModelID)
+		if model == nil {
+			_ = res.Session.Close()
+			if path != "" {
+				h.locker.Release(path)
+			}
+			svcs.Close()
+			return nil, fmt.Errorf("model %s/%s not found", opts.Provider, opts.ModelID)
+		}
+		if err := res.Session.SetModel(model); err != nil {
+			_ = res.Session.Close()
+			if path != "" {
+				h.locker.Release(path)
+			}
+			svcs.Close()
+			return nil, err
+		}
+	}
+	if opts.ThinkingLevel != "" {
+		_ = res.Session.SetThinkingLevel(ai.ModelThinkingLevel(opts.ThinkingLevel))
 	}
 	ms := newManagedSession(res.Session.ID(), path, res.Session.CWD(), false)
 	ms.services = svcs
@@ -920,6 +957,24 @@ func (h *SessionHub) Get(id string) (*managedSession, bool) {
 	return ms, ok
 }
 
+// RefreshModels reloads models.json in every currently open hydrated session so newly
+// added or updated local providers can be selected immediately without reopening chats.
+func (h *SessionHub) RefreshModels(ctx context.Context) {
+	h.mu.RLock()
+	sessions := make([]*coding.Session, 0, len(h.byID))
+	for _, ms := range h.byID {
+		if sess := ms.liveSession(); sess != nil {
+			sessions = append(sessions, sess)
+		}
+	}
+	h.mu.RUnlock()
+	for _, sess := range sessions {
+		if reg := sess.ModelRegistry(); reg != nil {
+			reg.Refresh(ctx, ai.ModelsRefreshOptions{})
+		}
+	}
+}
+
 // Close shuts down every open session and releases all locks.
 func (h *SessionHub) Close() {
 	h.mu.Lock()
@@ -952,8 +1007,11 @@ func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSessionsCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		CWD        string `json:"cwd"`
-		ResumePath string `json:"resumePath"`
+		CWD           string `json:"cwd"`
+		ResumePath    string `json:"resumePath"`
+		Provider      string `json:"provider"`
+		ModelID       string `json:"modelId"`
+		ThinkingLevel string `json:"thinkingLevel"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
@@ -966,7 +1024,11 @@ func (s *Server) handleSessionsCreate(w http.ResponseWriter, r *http.Request) {
 	if req.ResumePath != "" {
 		ms, err = s.hub.Open(r.Context(), req.ResumePath)
 	} else {
-		ms, err = s.hub.Create(r.Context(), req.CWD)
+		ms, err = s.hub.Create(r.Context(), req.CWD, CreateSessionOptions{
+			Provider:      strings.TrimSpace(req.Provider),
+			ModelID:       strings.TrimSpace(req.ModelID),
+			ThinkingLevel: strings.TrimSpace(req.ThinkingLevel),
+		})
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -1,7 +1,10 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
-import type { Workspace } from '../lib/types';
+import type { ModelSummary, Workspace } from '../lib/types';
 import { ArrowUpIcon, PlusIcon } from './Icons';
+import { ModelPicker, type SelectedModelRef } from './ModelPicker';
 import styles from './Chat.module.css';
+
+const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high'];
 
 interface HeroScreenProps {
   theme: 'dark' | 'light';
@@ -10,9 +13,17 @@ interface HeroScreenProps {
   isGitRepo: boolean;
   useWorktree: boolean;
   busy: boolean;
+  models: ModelSummary[];
+  modelsLoading: boolean;
+  selectedModel: SelectedModelRef | null;
+  thinkingLevel: string;
   onToggleWorktree: () => void;
   onOpenHostModal: () => void;
   onOpenPromptSettings: () => void;
+  onSelectModel: (provider: string, id: string) => void;
+  onSelectThinking: (level: string) => void;
+  onReloadModels: () => void;
+  onManageProviders: () => void;
   onStartSession: (prompt: string) => void;
 }
 
@@ -25,14 +36,28 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
   isGitRepo,
   useWorktree,
   busy,
+  models,
+  modelsLoading,
+  selectedModel,
+  thinkingLevel,
   onToggleWorktree,
   onOpenHostModal,
   onOpenPromptSettings,
+  onSelectModel,
+  onSelectThinking,
+  onReloadModels,
+  onManageProviders,
   onStartSession,
 }) => {
   const [draft, setDraft] = useState('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animRef = useRef<number>(0);
+
+  const cycleThinking = () => {
+    const idx = THINKING_LEVELS.indexOf(thinkingLevel);
+    const next = THINKING_LEVELS[(idx + 1) % THINKING_LEVELS.length];
+    onSelectThinking(next);
+  };
 
   const drawGrid = (cx?: number, cy?: number, t?: number) => {
     const canvas = canvasRef.current;
@@ -181,16 +206,35 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
               <button type="button" className="dsh-chip" onClick={onOpenPromptSettings}>
                 System-Prompt
               </button>
+              <button
+                type="button"
+                className="dsh-chip"
+                onClick={cycleThinking}
+                title="Thinking-Tiefe wechseln"
+              >
+                <span>Thinking: {thinkingLevel || 'medium'}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              className={styles.sendBtn}
-              disabled={!draft.trim() || busy}
-              title="Session starten (Enter)"
-              onClick={submit}
-            >
-              <ArrowUpIcon />
-            </button>
+            <div className={`${styles.barGroup} ${styles.barGroupRight}`}>
+              <ModelPicker
+                model={selectedModel}
+                models={models}
+                loading={modelsLoading}
+                disabled={busy}
+                onSelect={onSelectModel}
+                onReload={onReloadModels}
+                onManageProviders={onManageProviders}
+              />
+              <button
+                type="button"
+                className={styles.sendBtn}
+                disabled={!draft.trim() || busy}
+                title="Session starten (Enter)"
+                onClick={submit}
+              >
+                <ArrowUpIcon />
+              </button>
+            </div>
           </div>
         </div>
       </div>

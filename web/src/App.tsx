@@ -32,6 +32,7 @@ import type {
 import { ChatView, type ActiveToolState, type ExternalDraftUpdate } from './components/ChatView';
 import { HeroScreen } from './components/HeroScreen';
 import { HostWorktreeModal } from './components/HostWorktreeModal';
+import type { SelectedModelRef } from './components/ModelPicker';
 import { RightPanel } from './components/RightPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
@@ -77,6 +78,9 @@ export const App: React.FC = () => {
   const [branch, setBranch] = useState('');
   const [isGitRepo, setIsGitRepo] = useState(false);
   const [models, setModels] = useState<ModelSummary[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [heroModel, setHeroModel] = useState<SelectedModelRef | null>(null);
+  const [heroThinking, setHeroThinking] = useState('medium');
   const [sshHosts, setSshHosts] = useState<SSHHost[]>([]);
 
   const [prefs, setPrefs] = useState<UIPrefs>({
@@ -199,6 +203,18 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const loadModels = useCallback(async (cwd?: string) => {
+    setModelsLoading(true);
+    try {
+      const res = await api.getModels(cwd);
+      setModels(res.models ?? []);
+    } catch {
+      // Keep previous model list if refresh fails
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
   const bootstrap = useCallback(async () => {
     try {
       const [info, wsRes, sessRes, setRes, kbRes, sshRes] = await Promise.all([
@@ -217,16 +233,29 @@ export const App: React.FC = () => {
       setSshHosts(sshRes.hosts ?? []);
       setBindings(mergeKeybindings(kbRes.keybindings));
       setCollapseThinkingDefault(Boolean(setRes.settings?.hideThinkingBlock));
+      const dp =
+        typeof setRes.settings?.defaultProvider === 'string'
+          ? setRes.settings.defaultProvider.trim()
+          : '';
+      const dm =
+        typeof setRes.settings?.defaultModel === 'string' ? setRes.settings.defaultModel.trim() : '';
+      if (dp && dm) {
+        setHeroModel((prev) => prev ?? { provider: dp, id: dm });
+      }
+      const dt =
+        typeof setRes.settings?.defaultThinkingLevel === 'string'
+          ? setRes.settings.defaultThinkingLevel.trim()
+          : '';
+      if (dt) {
+        setHeroThinking(dt);
+      }
       if (setRes.prefs) {
         setPrefs((prev) => ({ ...prev, ...setRes.prefs }));
       }
       if (wsRes.workspaces?.length && !activeWorkspaceId) {
         setActiveWorkspaceId(wsRes.workspaces[0].id);
       }
-      api
-        .getModels()
-        .then((res) => setModels(res.models ?? []))
-        .catch(() => {});
+      void loadModels(wsRes.workspaces?.[0]?.path);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthNeeded(true);
@@ -234,7 +263,7 @@ export const App: React.FC = () => {
         showToast(err instanceof Error ? err.message : 'Verbindung zu upi-daemon fehlgeschlagen', 'error');
       }
     }
-  }, [activeWorkspaceId, showToast]);
+  }, [activeWorkspaceId, loadModels, showToast]);
 
   useEffect(() => {
     void bootstrap();
@@ -243,6 +272,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     void refreshDiff(activeWorkspace?.id, activeWorktreePath);
   }, [activeWorkspace?.id, activeWorktreePath, refreshDiff]);
+
+  useEffect(() => {
+    if (activeWorkspace?.path) {
+      void loadModels(activeWorkspace.path);
+    }
+  }, [activeWorkspace?.path, loadModels]);
 
   // Keep latest callbacks in a ref so the session WebSocket only reconnects when activeSessionId changes.
   const wsDepsRef = useRef({ notifyDesktop, refreshDiff, refreshSessions, showToast });
@@ -665,7 +700,11 @@ export const App: React.FC = () => {
           setActiveWorktreePath(wt.path);
           cwd = wt.path;
         }
-        const created = await api.createSession(cwd);
+        const created = await api.createSession(cwd, {
+          provider: heroModel?.provider,
+          modelId: heroModel?.id,
+          thinkingLevel: heroThinking,
+        });
         skipSnapshotRef.current = true;
         setStreamingText('');
         setStreamingThinking('');
@@ -682,7 +721,16 @@ export const App: React.FC = () => {
         setStartingSession(false);
       }
     },
-    [activeWorkspace, activeWorktreePath, heroUseWorktree, isGitRepo, refreshSessions, showToast],
+    [
+      activeWorkspace,
+      activeWorktreePath,
+      heroModel,
+      heroThinking,
+      heroUseWorktree,
+      isGitRepo,
+      refreshSessions,
+      showToast,
+    ],
   );
 
   const handleUIResponse = useCallback((resp: UIResponse) => {
@@ -949,6 +997,31 @@ export const App: React.FC = () => {
     setExternalDraft({ seq: draftSeqRef.current, mode: 'set', text: cmd });
   }, []);
 
+  const handleSelectHeroModel = useCallback((provider: string, id: string) => {
+    setHeroModel({ provider, id });
+  }, []);
+
+  const handleReloadModels = useCallback(() => {
+    void loadModels(activeWorkspace?.path);
+  }, [activeWorkspace?.path, loadModels]);
+
+  const handleOpenModelSettings = useCallback(() => {
+    setSettingsTab('models');
+    setModal('settings');
+  }, []);
+
+  const effectiveHeroModel = useMemo<SelectedModelRef | null>(() => {
+    if (heroModel) {
+      const m = models.find((x) => x.provider === heroModel.provider && x.id === heroModel.id);
+      return m ? { provider: m.provider, id: m.id, name: m.name } : heroModel;
+    }
+    const firstAvail = models.find((m) => m.available);
+    if (firstAvail) {
+      return { provider: firstAvail.provider, id: firstAvail.id, name: firstAvail.name };
+    }
+    return null;
+  }, [heroModel, models]);
+
   const runningJobs = (activeSession?.jobs ?? EMPTY_JOBS).filter((j) => j.status === 'running').length;
   const rightOpen = prefs.rightPanelOpen !== false && screen === 'chat';
 
@@ -998,9 +1071,17 @@ export const App: React.FC = () => {
                 isGitRepo={isGitRepo}
                 useWorktree={heroUseWorktree}
                 busy={startingSession}
+                models={models}
+                modelsLoading={modelsLoading}
+                selectedModel={effectiveHeroModel}
+                thinkingLevel={heroThinking}
                 onToggleWorktree={handleToggleHeroWorktree}
                 onOpenHostModal={handleOpenHostModal}
                 onOpenPromptSettings={handleOpenPromptSettings}
+                onSelectModel={handleSelectHeroModel}
+                onSelectThinking={setHeroThinking}
+                onReloadModels={handleReloadModels}
+                onManageProviders={handleOpenModelSettings}
                 onStartSession={handleStartSession}
               />
             ) : (
@@ -1010,6 +1091,7 @@ export const App: React.FC = () => {
                 branch={branch}
                 diffFiles={diffFiles}
                 models={models}
+                modelsLoading={modelsLoading}
                 commands={sessionCommands}
                 streamingText={streamingText}
                 streamingThinking={streamingThinking}
@@ -1027,6 +1109,8 @@ export const App: React.FC = () => {
                 onTakeover={handleTakeover}
                 onSelectModel={handleSelectModel}
                 onSelectThinking={handleSelectThinking}
+                onReloadModels={handleReloadModels}
+                onManageProviders={handleOpenModelSettings}
                 onOpenRight={handleOpenRight}
                 onOpenHostModal={handleOpenHostModal}
                 onUIResponse={handleUIResponse}
@@ -1088,6 +1172,8 @@ export const App: React.FC = () => {
             setScreen('chat');
             void updatePrefs({ rightPanelOpen: true });
           }}
+          onModelsChanged={handleReloadModels}
+          onDefaultModelChanged={handleSelectHeroModel}
           onToast={showToast}
         />
       )}
@@ -1156,6 +1242,7 @@ export const App: React.FC = () => {
                 setActiveSession(null);
                 setActiveWorkspaceId(null);
                 setActiveWorktreePath(undefined);
+                setHeroModel(null);
                 setScreen('hero');
                 setModal(null);
                 showToast('Lokaler upi-daemon aktiv');
@@ -1173,6 +1260,7 @@ export const App: React.FC = () => {
                 setActiveSession(null);
                 setActiveWorkspaceId(null);
                 setActiveWorktreePath(undefined);
+                setHeroModel(null);
                 setScreen('hero');
                 setModal(null);
                 showToast(`Verbunden mit ssh: ${alias}`);

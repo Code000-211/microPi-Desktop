@@ -23,6 +23,7 @@ import {
   StopIcon,
   TerminalIcon,
 } from './Icons';
+import { ModelPicker } from './ModelPicker';
 import styles from './Chat.module.css';
 
 export interface ActiveToolState {
@@ -45,6 +46,7 @@ interface ChatViewProps {
   branch: string;
   diffFiles: DiffFile[];
   models: ModelSummary[];
+  modelsLoading: boolean;
   commands: SlashCommandInfo[];
   streamingText: string;
   streamingThinking: string;
@@ -62,6 +64,8 @@ interface ChatViewProps {
   onTakeover: () => void;
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
+  onReloadModels: () => void;
+  onManageProviders: () => void;
   onOpenRight: (tab: RightTab, filePath?: string) => void;
   onOpenHostModal: () => void;
   onUIResponse: (resp: UIResponse) => void;
@@ -519,6 +523,7 @@ interface ChatComposerProps {
   availableThinkingLevels?: string[];
   model?: { provider: string; id: string; name?: string };
   models: ModelSummary[];
+  modelsLoading: boolean;
   commands: SlashCommandInfo[];
   workflow?: WorkflowSnapshot;
   composerRefs: string[];
@@ -530,6 +535,8 @@ interface ChatComposerProps {
   onAbort: () => void;
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
+  onReloadModels: () => void;
+  onManageProviders: () => void;
   onOpenHostModal: () => void;
   onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
 }
@@ -543,6 +550,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   availableThinkingLevels,
   model,
   models,
+  modelsLoading,
   commands,
   workflow,
   composerRefs,
@@ -554,20 +562,18 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   onAbort,
   onSelectModel,
   onSelectThinking,
+  onReloadModels,
+  onManageProviders,
   onOpenHostModal,
   onWorkflowAction,
 }) => {
   const [draft, setDraft] = useState('');
-  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState('');
   const [slashForceOpen, setSlashForceOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
   const syncTimerRef = useRef<number>(0);
 
   useEffect(() => {
     setDraft('');
-    setModelPopoverOpen(false);
-    setModelFilter('');
     setSlashForceOpen(false);
     setSlashIdx(0);
   }, [sessionId]);
@@ -627,23 +633,6 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   }, [allCommands, slashQuery]);
 
   const slashOpen = !readOnly && slashQuery !== null && slashMatches.length > 0;
-
-  const filteredModels = useMemo(() => {
-    if (!modelPopoverOpen) return [];
-    const q = modelFilter.trim().toLowerCase();
-    const list = q
-      ? models.filter(
-          (m) =>
-            m.id.toLowerCase().includes(q) ||
-            m.name.toLowerCase().includes(q) ||
-            m.provider.toLowerCase().includes(q),
-        )
-      : models;
-    return [...list]
-      .sort((a, b) => Number(b.available) - Number(a.available))
-      .slice(0, 60);
-  }, [models, modelFilter, modelPopoverOpen]);
-
   const thinkingLevels = availableThinkingLevels?.length
     ? availableThinkingLevels
     : ['off', 'minimal', 'low', 'medium', 'high'];
@@ -842,54 +831,17 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           </button>
         </div>
 
-        <div className={styles.barGroup}>
-          <button
-            type="button"
-            className="dsh-chip"
+        <div className={`${styles.barGroup} ${styles.barGroupRight}`}>
+          <ModelPicker
+            model={model}
+            models={models}
+            loading={modelsLoading}
             disabled={readOnly}
-            onClick={() => setModelPopoverOpen((v) => !v)}
-          >
-            <span>{model?.name || model?.id || 'Modell wählen'}</span>
-          </button>
-
-          {modelPopoverOpen && (
-            <div className={`${styles.popover} dsh-scroll`}>
-              <div style={{ padding: '2px 4px 6px' }}>
-                <input
-                  type="text"
-                  className="dsh-input"
-                  style={{ width: '100%' }}
-                  placeholder="Modell suchen…"
-                  value={modelFilter}
-                  autoFocus
-                  onChange={(e) => setModelFilter(e.target.value)}
-                />
-              </div>
-              {filteredModels.map((m) => {
-                const active = model?.provider === m.provider && model?.id === m.id;
-                return (
-                  <button
-                    key={`${m.provider}/${m.id}`}
-                    type="button"
-                    className={styles.popoverItem}
-                    data-active={String(active)}
-                    onClick={() => {
-                      setModelPopoverOpen(false);
-                      setModelFilter('');
-                      onSelectModel(m.provider, m.id);
-                    }}
-                  >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {m.name}
-                    </span>
-                    <span className="mono" style={{ fontSize: 10.5, color: m.available ? 'var(--green)' : 'var(--ink-caption)' }}>
-                      {m.provider}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+            resetKey={sessionId}
+            onSelect={onSelectModel}
+            onReload={onReloadModels}
+            onManageProviders={onManageProviders}
+          />
 
           {running && !draft.trim() ? (
             <button
@@ -923,6 +875,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   branch,
   diffFiles,
   models,
+  modelsLoading,
   commands,
   streamingText,
   streamingThinking,
@@ -940,6 +893,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onTakeover,
   onSelectModel,
   onSelectThinking,
+  onReloadModels,
+  onManageProviders,
   onOpenRight,
   onOpenHostModal,
   onUIResponse,
@@ -1238,6 +1193,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             availableThinkingLevels={session.availableThinkingLevels}
             model={session.model}
             models={models}
+            modelsLoading={modelsLoading}
             commands={commands}
             workflow={session.workflow}
             composerRefs={composerRefs}
@@ -1249,6 +1205,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             onAbort={onAbort}
             onSelectModel={onSelectModel}
             onSelectThinking={onSelectThinking}
+            onReloadModels={onReloadModels}
+            onManageProviders={onManageProviders}
             onOpenHostModal={onOpenHostModal}
             onWorkflowAction={onWorkflowAction}
           />

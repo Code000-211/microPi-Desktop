@@ -177,29 +177,43 @@
   gap: 2px;
 }
 
-.projRow, .sessRow {
+.projHeader {
+  position: relative;
   height: 30px;
   border-radius: 10px;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  transition: background-color 110ms ease;
+}
+.projHeader:hover {
+  background: var(--bg-hover);
+}
+
+.projToggle {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 9px;
+  gap: 6px;
   display: flex;
   align-items: center;
   font-size: 13px;
   line-height: 18px;
   background: transparent;
   border: 0;
-  width: 100%;
+  border-radius: 10px;
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.projRow {
-  padding: 0 9px;
-  gap: 6px;
   color: var(--ink-secondary);
+  transition: color 110ms ease;
 }
-.projRow:hover {
-  background: var(--bg-hover);
+.projHeader:hover .projToggle {
   color: var(--ink-primary);
+}
+.projHeader[data-has-action="true"]:hover .projToggle,
+.projHeader[data-has-action="true"]:focus-within .projToggle {
+  padding-right: 30px;
 }
 
 .projIconWrap {
@@ -211,9 +225,23 @@
   flex: none;
   color: var(--ink-tertiary);
 }
-.projRow .chevHover { display: none; }
-.projRow:hover .folderIdle { display: none; }
-.projRow:hover .chevHover { display: inline-flex; }
+.projHeader .chevHover {
+  display: none;
+  transition: transform 140ms ease;
+}
+.projHeader:hover .folderIdle,
+.projHeader:focus-within .folderIdle,
+.projHeader[data-collapsed="true"] .folderIdle {
+  display: none;
+}
+.projHeader:hover .chevHover,
+.projHeader:focus-within .chevHover,
+.projHeader[data-collapsed="true"] .chevHover {
+  display: inline-flex;
+}
+.projHeader[data-collapsed="true"] .chevHover {
+  transform: rotate(-90deg);
+}
 
 .projName {
   flex: 1;
@@ -225,10 +253,55 @@
   font-weight: 500;
 }
 
+.projCount {
+  font-size: 11px;
+  color: var(--ink-caption);
+  flex: none;
+}
+
+.projNewBtn {
+  position: absolute;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+.projHeader:hover .projNewBtn,
+.projHeader:focus-within .projNewBtn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.projNewBtn:hover {
+  background: var(--bg-active);
+  color: var(--ink-primary);
+}
+
 .sessRow {
+  height: 30px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  line-height: 18px;
+  background: transparent;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
   padding: 0 9px 0 24px;
   gap: 6px;
   color: var(--ink-secondary);
+  transition: background-color 110ms ease, color 110ms ease;
 }
 .sessRow:hover {
   background: var(--bg-hover);

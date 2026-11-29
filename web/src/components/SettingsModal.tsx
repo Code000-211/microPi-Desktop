@@ -31,6 +31,7 @@ import {
   TerminalIcon,
   ThemeIcon,
 } from './Icons';
+import { LocalProvidersSection } from './LocalProvidersSection';
 import styles from './SettingsModal.module.css';
 
 interface SettingsModalProps {
@@ -45,6 +46,8 @@ interface SettingsModalProps {
   onSaveKeybindings: (next: KeybindingMap) => void;
   onOpenHostModal: () => void;
   onOpenRepoFile: (relPath: string) => void;
+  onModelsChanged: () => void;
+  onDefaultModelChanged?: (provider: string, id: string) => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
@@ -81,6 +84,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaveKeybindings,
   onOpenHostModal,
   onOpenRepoFile,
+  onModelsChanged,
+  onDefaultModelChanged,
   onToast,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -404,21 +409,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className={styles.label}>Standard-Modell</div>
                     <select
                       className="dsh-select"
-                      style={{ maxWidth: 240 }}
+                      style={{ maxWidth: 260 }}
                       value={defaultProvider && defaultModel ? `${defaultProvider}/${defaultModel}` : ''}
                       onChange={(e) => {
                         const [p, ...rest] = e.target.value.split('/');
                         if (p && rest.length) {
-                          void patchGlobal({ defaultProvider: p, defaultModel: rest.join('/') });
+                          const id = rest.join('/');
+                          void patchGlobal({ defaultProvider: p, defaultModel: id });
+                          onDefaultModelChanged?.(p, id);
                         }
                       }}
                     >
                       <option value="">Automatisch (microPi)</option>
-                      {models.map((m) => (
-                        <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
-                          {m.name} ({m.provider})
-                        </option>
-                      ))}
+                      {[...models]
+                        .sort((a, b) => Number(b.available) - Number(a.available))
+                        .map((m) => (
+                          <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
+                            {m.available ? '● ' : ''}{m.name} ({m.provider})
+                          </option>
+                        ))}
                     </select>
                   </div>
                   <div className={styles.row}>
@@ -437,6 +446,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              <LocalProvidersSection
+                hasDefaultModel={Boolean(defaultProvider && defaultModel)}
+                onSetDefaultModel={async (p, id) => {
+                  await patchGlobal({ defaultProvider: p, defaultModel: id });
+                  onDefaultModelChanged?.(p, id);
+                }}
+                onModelsChanged={onModelsChanged}
+                onToast={onToast}
+              />
 
               <div>
                 <div className={styles.groupTitle}>Konfigurierte Provider (~/.micropi/agent/auth.json)</div>
@@ -971,11 +990,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                       >
                         <option value="">Von Session erben (inherit)</option>
-                        {models.map((m) => (
-                          <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
-                            {m.name} ({m.provider})
-                          </option>
-                        ))}
+                        {[...models]
+                          .sort((a, b) => Number(b.available) - Number(a.available))
+                          .map((m) => (
+                            <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
+                              {m.available ? '● ' : ''}{m.name} ({m.provider})
+                            </option>
+                          ))}
                       </select>
                     </div>
                   ))}
@@ -1014,11 +1035,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <option value="fast">Tier: fast</option>
                               <option value="balanced">Tier: balanced</option>
                               <option value="strong">Tier: strong</option>
-                              {models.map((m) => (
-                                <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
-                                  {m.name}
-                                </option>
-                              ))}
+                              {[...models]
+                                .sort((a, b) => Number(b.available) - Number(a.available))
+                                .map((m) => (
+                                  <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
+                                    {m.available ? '● ' : ''}{m.name} ({m.provider})
+                                  </option>
+                                ))}
                             </select>
                             <select
                               className="dsh-select"
