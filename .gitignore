@@ -3,6 +3,8 @@
 /bin/
 web/node_modules/
 web/dist/
+internal/webdist/dist/*
+!internal/webdist/dist/.gitkeep
 desktop/src-tauri/target/
 *.log
 .DS_Store

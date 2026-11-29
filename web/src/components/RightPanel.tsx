@@ -1,0 +1,583 @@
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { api } from '../lib/api';
+import type { DiffFile, FileNode, JobSnapshot, ProjectSearchHit, RightTab } from '../lib/types';
+import { CloseIcon, FileIcon, FolderIcon, SearchIcon } from './Icons';
+import styles from './RightPanel.module.css';
+
+const CodeEditor = lazy(() => import('./CodeEditor'));
+const TerminalTab = lazy(() => import('./TerminalTab'));
+
+interface RightPanelProps {
+  workspaceId: string | null;
+  cwd: string;
+  worktreePath?: string;
+  activeTab: RightTab;
+  theme: 'dark' | 'light';
+  diffFiles: DiffFile[];
+  jobs: JobSnapshot[];
+  checksEnabled: boolean;
+  checksBusy: boolean;
+  selectedFile: string | null;
+  onSelectTab: (tab: RightTab) => void;
+  onClose: () => void;
+  onRefreshDiff: () => void;
+  onInsertRef: (ref: string) => void;
+  onKillJob: (jobId: string) => void;
+  onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
+}
+
+interface ParsedDiffLine {
+  kind: 'hunk' | 'add' | 'del' | 'ctx';
+  lineNo?: number;
+  text: string;
+}
+
+function parsePatch(patch: string): ParsedDiffLine[] {
+  const out: ParsedDiffLine[] = [];
+  let newLine = 0;
+  let oldLine = 0;
+  for (const raw of patch.split('\n')) {
+    if (!raw && out.length > 0) continue;
+    if (raw.startsWith('@@')) {
+      const m = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+      if (m) {
+        oldLine = parseInt(m[1], 10);
+        newLine = parseInt(m[2], 10);
+      }
+      out.push({ kind: 'hunk', text: raw });
+    } else if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('index ')) {
+      continue;
+    } else if (raw.startsWith('+')) {
+      out.push({ kind: 'add', lineNo: newLine, text: raw });
+      newLine++;
+    } else if (raw.startsWith('-')) {
+      out.push({ kind: 'del', lineNo: oldLine, text: raw });
+      oldLine++;
+    } else {
+      out.push({ kind: 'ctx', lineNo: newLine, text: raw });
+      oldLine++;
+      newLine++;
+    }
+  }
+  return out;
+}
+
+export const RightPanel: React.FC<RightPanelProps> = ({
+  workspaceId,
+  cwd,
+  worktreePath,
+  activeTab,
+  theme,
+  diffFiles,
+  jobs,
+  checksEnabled,
+  checksBusy,
+  selectedFile,
+  onSelectTab,
+  onClose,
+  onRefreshDiff,
+  onInsertRef,
+  onKillJob,
+  onToast,
+}) => {
+  const [activeDiffPath, setActiveDiffPath] = useState<string | null>(null);
+  const [commitMsg, setCommitMsg] = useState('');
+  const [committing, setCommitting] = useState(false);
+
+  // Files & docsearch state
+  const [treePath, setTreePath] = useState('');
+  const [entries, setEntries] = useState<FileNode[]>([]);
+  const [searchQ, setSearchQ] = useState('');
+  const [searchHits, setSearchHits] = useState<ProjectSearchHit[] | null>(null);
+  const [openFilePath, setOpenFilePath] = useState<string | null>(null);
+  const [fileContent, setFileContent] = useState('');
+  const [savedContent, setSavedContent] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (selectedFile) {
+      if (activeTab === 'diff' && diffFiles.some((f) => f.path === selectedFile)) {
+        setActiveDiffPath(selectedFile);
+      } else if (activeTab === 'files') {
+        void loadFile(selectedFile);
+      }
+    }
+  }, [selectedFile, activeTab]);
+
+  useEffect(() => {
+    if (diffFiles.length > 0 && (!activeDiffPath || !diffFiles.some((f) => f.path === activeDiffPath))) {
+      setActiveDiffPath(diffFiles[0].path);
+    }
+    if (diffFiles.length === 0) {
+      setActiveDiffPath(null);
+    }
+  }, [diffFiles, activeDiffPath]);
+
+  useEffect(() => {
+    if (!workspaceId || activeTab !== 'files') return;
+    let cancelled = false;
+    api
+      .workspaceTree(workspaceId, treePath, worktreePath)
+      .then((res) => {
+        if (!cancelled) setEntries(res.entries ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, treePath, worktreePath, activeTab]);
+
+  useEffect(() => {
+    if (!workspaceId || activeTab !== 'files') return;
+    const q = searchQ.trim();
+    if (!q) {
+      setSearchHits(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api
+        .workspaceSearch(workspaceId, q, worktreePath)
+        .then((res) => setSearchHits(res.hits ?? []))
+        .catch(() => setSearchHits([]));
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [workspaceId, searchQ, worktreePath, activeTab]);
+
+  const loadFile = async (relPath: string) => {
+    if (!workspaceId) return;
+    try {
+      const res = await api.readFile(workspaceId, relPath, worktreePath);
+      setOpenFilePath(res.path);
+      setFileContent(res.content);
+      setSavedContent(res.content);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Datei konnte nicht geladen werden', 'error');
+    }
+  };
+
+  const saveFile = async () => {
+    if (!workspaceId || !openFilePath || saving) return;
+    setSaving(true);
+    try {
+      await api.writeFile(workspaceId, openFilePath, fileContent, worktreePath);
+      setSavedContent(fileContent);
+      onRefreshDiff();
+      onToast(`${openFilePath} gespeichert`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runCommit = async () => {
+    if (!workspaceId || !commitMsg.trim() || committing) return;
+    setCommitting(true);
+    try {
+      await api.gitCommit(workspaceId, commitMsg.trim(), undefined, worktreePath);
+      setCommitMsg('');
+      onRefreshDiff();
+      onToast('Commit erstellt');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Commit fehlgeschlagen', 'error');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const currentDiff = useMemo(
+    () => diffFiles.find((f) => f.path === activeDiffPath) ?? null,
+    [diffFiles, activeDiffPath],
+  );
+  const parsedLines = useMemo(
+    () => (currentDiff ? parsePatch(currentDiff.patch) : []),
+    [currentDiff],
+  );
+
+  const runningJobs = jobs.filter((j) => j.status === 'running').length;
+  const dirty = openFilePath !== null && fileContent !== savedContent;
+  const diffTabLabel = currentDiff
+    ? currentDiff.path.split('/').pop() || 'Diff'
+    : `Diff${diffFiles.length ? ` (${diffFiles.length})` : ''}`;
+
+  const toolbarLabel =
+    activeTab === 'diff'
+      ? currentDiff?.path || 'Keine Änderungen'
+      : activeTab === 'files'
+        ? openFilePath || (treePath ? `/${treePath}` : '/')
+        : activeTab === 'jobs'
+          ? checksEnabled
+            ? checksBusy
+              ? 'Compiler-Checks laufen…'
+              : 'Compiler-Checks aktiv'
+            : 'Hintergrund-Jobs'
+          : cwd || '~';
+
+  return (
+    <aside className={styles.panel}>
+      {/* 34px dock tab strip (pure tabs, zero split pane) */}
+      <div className={styles.tabStrip}>
+        <div className={styles.tabRow}>
+          <button
+            type="button"
+            className={styles.dockTab}
+            data-active={String(activeTab === 'diff')}
+            onClick={() => onSelectTab('diff')}
+          >
+            {diffTabLabel}
+          </button>
+          <span className={styles.tabSep} />
+          <button
+            type="button"
+            className={styles.dockTab}
+            data-active={String(activeTab === 'files')}
+            onClick={() => onSelectTab('files')}
+          >
+            Dateien
+          </button>
+          <span className={styles.tabSep} />
+          <button
+            type="button"
+            className={styles.dockTab}
+            data-active={String(activeTab === 'jobs')}
+            onClick={() => onSelectTab('jobs')}
+          >
+            {runningJobs > 0 && (
+              <span
+                className="dot-live"
+                style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)' }}
+              />
+            )}
+            <span>Jobs{jobs.length > 0 ? ` (${jobs.length})` : ''}</span>
+          </button>
+          <span className={styles.tabSep} />
+          <button
+            type="button"
+            className={styles.dockTab}
+            data-active={String(activeTab === 'terminal')}
+            onClick={() => onSelectTab('terminal')}
+          >
+            Terminal
+          </button>
+        </div>
+        <button type="button" className="dsh-icon-btn" title="Panel schließen" onClick={onClose}>
+          <CloseIcon size={13} />
+        </button>
+      </div>
+
+      {/* 34px contextual toolbar (aligned with 68px chat header hairline) */}
+      <div className={styles.toolbar}>
+        <span className={styles.toolbarPath} title={toolbarLabel}>
+          {toolbarLabel}
+          {dirty ? ' •' : ''}
+        </span>
+        <div className={styles.toolbarActions}>
+          {activeTab === 'diff' && currentDiff && (
+            <button
+              type="button"
+              className="dsh-chip"
+              style={{ height: 22, fontSize: 11.5 }}
+              onClick={() => {
+                onSelectTab('files');
+                void loadFile(currentDiff.path);
+              }}
+            >
+              Edit
+            </button>
+          )}
+          {activeTab === 'diff' && (
+            <button
+              type="button"
+              className="dsh-chip"
+              style={{ height: 22, fontSize: 11.5 }}
+              onClick={onRefreshDiff}
+            >
+              Neu laden
+            </button>
+          )}
+          {activeTab === 'files' && openFilePath && (
+            <>
+              <button
+                type="button"
+                className="dsh-chip"
+                style={{ height: 22, fontSize: 11.5 }}
+                onClick={() => setOpenFilePath(null)}
+              >
+                Baum
+              </button>
+              <button
+                type="button"
+                className="dsh-primary-btn"
+                style={{ height: 22, fontSize: 11.5, padding: '0 9px' }}
+                disabled={!dirty || saving}
+                onClick={() => void saveFile()}
+              >
+                {saving ? '…' : 'Speichern'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* TAB BODY */}
+      <div className={styles.body}>
+        {activeTab === 'diff' && (
+          <>
+            {diffFiles.length > 0 && (
+              <div className={styles.diffFilePills}>
+                {diffFiles.map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    className={styles.diffFilePill}
+                    data-active={String(f.path === activeDiffPath)}
+                    onClick={() => setActiveDiffPath(f.path)}
+                    title={f.path}
+                  >
+                    <span>{f.path.split('/').pop()}</span>
+                    <span style={{ color: 'var(--green)' }}>+{f.added}</span>
+                    {f.removed > 0 && <span style={{ color: 'var(--red)' }}>-{f.removed}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className={`${styles.scrollBody} dsh-scroll`}>
+              {!currentDiff ? (
+                <div className={styles.emptyPane}>
+                  {workspaceId ? 'Arbeitsverzeichnis ist sauber.' : 'Kein Workspace aktiv.'}
+                </div>
+              ) : (
+                <div className={styles.diffLines}>
+                  {parsedLines.map((line, idx) => {
+                    if (line.kind === 'hunk') {
+                      return (
+                        <div key={idx} className={styles.diffRowHunk}>
+                          {line.text}
+                        </div>
+                      );
+                    }
+                    const cls =
+                      line.kind === 'add'
+                        ? `${styles.diffRow} ${styles.diffRowAdd}`
+                        : line.kind === 'del'
+                          ? `${styles.diffRow} ${styles.diffRowDel}`
+                          : styles.diffRow;
+                    return (
+                      <div
+                        key={idx}
+                        className={cls}
+                        title="Klick fügt Datei:Zeile in den Composer ein"
+                        onClick={() => {
+                          if (line.lineNo) {
+                            onInsertRef(`${currentDiff.path}:${line.lineNo}`);
+                          }
+                        }}
+                      >
+                        <span className={styles.diffLineNo}>{line.lineNo ?? ''}</span>
+                        <span className={styles.diffText}>{line.text}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {workspaceId && diffFiles.length > 0 && (
+              <div className={styles.commitBar}>
+                <input
+                  type="text"
+                  className="dsh-input"
+                  style={{ flex: 1 }}
+                  placeholder="Commit-Nachricht…"
+                  value={commitMsg}
+                  onChange={(e) => setCommitMsg(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void runCommit();
+                  }}
+                />
+                <button
+                  type="button"
+                  className="dsh-primary-btn"
+                  disabled={!commitMsg.trim() || committing}
+                  onClick={() => void runCommit()}
+                >
+                  Commit
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {activeTab === 'files' && (
+          <>
+            {!openFilePath ? (
+              <>
+                <div className={styles.searchBar}>
+                  <SearchIcon size={13} />
+                  <input
+                    type="text"
+                    className="dsh-input"
+                    style={{ flex: 1, border: 0, background: 'transparent', padding: 0 }}
+                    placeholder="Mit docsearch im Projekt suchen…"
+                    value={searchQ}
+                    onChange={(e) => setSearchQ(e.target.value)}
+                  />
+                  {treePath && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 22, fontSize: 11 }}
+                      onClick={() => {
+                        const parts = treePath.split('/').filter(Boolean);
+                        parts.pop();
+                        setTreePath(parts.join('/'));
+                      }}
+                    >
+                      ..
+                    </button>
+                  )}
+                </div>
+
+                <div className={`${styles.scrollBody} dsh-scroll`}>
+                  {!workspaceId ? (
+                    <div className={styles.emptyPane}>Kein Workspace aktiv.</div>
+                  ) : searchHits !== null ? (
+                    searchHits.length === 0 ? (
+                      <div className={styles.emptyPane}>Keine docsearch-Treffer.</div>
+                    ) : (
+                      searchHits.map((hit, i) => (
+                        <button
+                          key={`${hit.path}:${hit.lineStart}:${i}`}
+                          type="button"
+                          className={styles.fileRow}
+                          style={{ height: 'auto', padding: '7px 10px', alignItems: 'flex-start', flexDirection: 'column', gap: 2 }}
+                          onClick={() => void loadFile(hit.path)}
+                        >
+                          <span className="mono" style={{ fontSize: 11.5, color: 'var(--accent)' }}>
+                            {hit.path}:{hit.lineStart}
+                          </span>
+                          {hit.text && (
+                            <span style={{ fontSize: 11, color: 'var(--ink-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                              {hit.text.trim().slice(0, 100)}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )
+                  ) : (
+                    entries.map((entry) => (
+                      <button
+                        key={entry.path}
+                        type="button"
+                        className={styles.fileRow}
+                        onClick={() => {
+                          if (entry.isDir) setTreePath(entry.path);
+                          else void loadFile(entry.path);
+                        }}
+                      >
+                        <span style={{ color: 'var(--ink-tertiary)', display: 'inline-flex' }}>
+                          {entry.isDir ? <FolderIcon /> : <FileIcon />}
+                        </span>
+                        <span className="mono" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {entry.name}
+                        </span>
+                        {entry.status && <span className={styles.fileStatus}>{entry.status}</span>}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className={styles.editorHost}>
+                <Suspense fallback={<div className={styles.emptyPane}>Editor wird geladen…</div>}>
+                  <CodeEditor
+                    path={openFilePath}
+                    value={fileContent}
+                    theme={theme}
+                    onChange={setFileContent}
+                    onSave={() => void saveFile()}
+                  />
+                </Suspense>
+              </div>
+            )}
+          </>
+        )}
+
+        {activeTab === 'jobs' && (
+          <div className={`${styles.scrollBody} dsh-scroll`}>
+            <div className={styles.jobsList}>
+              {jobs.length === 0 ? (
+                <div className={styles.emptyPane}>Keine Hintergrund-Jobs in dieser Session.</div>
+              ) : (
+                jobs.map((job) => (
+                  <div key={job.id} className={styles.jobCard}>
+                    <div className={styles.jobTop}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <span
+                          className={job.status === 'running' ? 'dot-live' : undefined}
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            flex: 'none',
+                            background:
+                              job.status === 'running'
+                                ? 'var(--accent)'
+                                : job.exitCode === 0
+                                  ? 'var(--green)'
+                                  : 'var(--red)',
+                          }}
+                        />
+                        <span className="mono" style={{ fontSize: 11.5, fontWeight: 500 }}>
+                          {job.id}
+                        </span>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 11.5,
+                            color: 'var(--ink-secondary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={job.command}
+                        >
+                          {job.command}
+                        </span>
+                      </div>
+                      {job.status === 'running' ? (
+                        <button
+                          type="button"
+                          className="dsh-chip"
+                          style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                          onClick={() => onKillJob(job.id)}
+                        >
+                          Stop
+                        </button>
+                      ) : (
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                          {job.status}
+                          {job.exitCode !== undefined ? ` (${job.exitCode})` : ''}
+                        </span>
+                      )}
+                    </div>
+                    {job.tail && <pre className={`${styles.jobTail} dsh-scroll`}>{job.tail}</pre>}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'terminal' && (
+          <div className={styles.terminalHost}>
+            <Suspense fallback={<div className={styles.emptyPane}>Terminal wird gestartet…</div>}>
+              <TerminalTab cwd={worktreePath || cwd} theme={theme} />
+            </Suspense>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

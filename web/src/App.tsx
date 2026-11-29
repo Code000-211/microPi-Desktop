@@ -1,0 +1,873 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, api, getConnection, setConnection, wsUrl } from './lib/api';
+import {
+  DEFAULT_KEYBINDINGS,
+  matchBinding,
+  mergeKeybindings,
+  type KeybindingMap,
+} from './lib/keybindings';
+import type {
+  AgentMessage,
+  DaemonInfo,
+  DiffFile,
+  JobSnapshot,
+  ModelSummary,
+  RightTab,
+  Screen,
+  SessionDetail,
+  SessionSummary,
+  SettingsTab,
+  SSHHost,
+  UIPrefs,
+  UIRequest,
+  UIResponse,
+  UISnapshot,
+  UIWidgetState,
+  Workspace,
+  WorktreeLink,
+  WSEnvelope,
+} from './lib/types';
+import { ChatView, type ActiveToolState } from './components/ChatView';
+import { HeroScreen } from './components/HeroScreen';
+import { HostWorktreeModal } from './components/HostWorktreeModal';
+import { RightPanel } from './components/RightPanel';
+import { SettingsModal } from './components/SettingsModal';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import styles from './components/AppShell.module.css';
+
+function resolveTheme(pref?: UIPrefs['theme']): 'dark' | 'light' {
+  if (pref === 'light') return 'light';
+  if (pref === 'dark') return 'dark';
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function defaultUISnapshot(): UISnapshot {
+  return {
+    workingVisible: true,
+    statuses: {},
+    widgets: {},
+    pending: [],
+  };
+}
+
+export const App: React.FC = () => {
+  const [daemonInfo, setDaemonInfo] = useState<DaemonInfo | null>(null);
+  const [authNeeded, setAuthNeeded] = useState(false);
+  const [tokenInput, setTokenInput] = useState(getConnection().token);
+  const [baseInput, setBaseInput] = useState(getConnection().baseUrl);
+  const [hostLabel, setHostLabel] = useState(getConnection().hostLabel);
+
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [worktrees, setWorktrees] = useState<WorktreeLink[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
+  const [activeWorktreePath, setActiveWorktreePath] = useState<string | undefined>(undefined);
+  const [heroUseWorktree, setHeroUseWorktree] = useState(false);
+
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSession, setActiveSession] = useState<SessionDetail | null>(null);
+  const [screen, setScreen] = useState<Screen>('hero');
+
+  const [diffFiles, setDiffFiles] = useState<DiffFile[]>([]);
+  const [branch, setBranch] = useState('');
+  const [models, setModels] = useState<ModelSummary[]>([]);
+  const [sshHosts, setSshHosts] = useState<SSHHost[]>([]);
+
+  const [prefs, setPrefs] = useState<UIPrefs>({
+    theme: 'dark',
+    fontSize: 13.5,
+    notifications: true,
+    sidebarHidden: false,
+    rightPanelOpen: true,
+  });
+  const [collapseThinkingDefault, setCollapseThinkingDefault] = useState(false);
+  const [bindings, setBindings] = useState<KeybindingMap>(DEFAULT_KEYBINDINGS);
+
+  const [rightTab, setRightTab] = useState<RightTab>('diff');
+  const [selectedRightFile, setSelectedRightFile] = useState<string | null>(null);
+  const [modal, setModal] = useState<null | 'settings' | 'host'>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+
+  // Live streaming & composer state
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingThinking, setStreamingThinking] = useState('');
+  const [activeTools, setActiveTools] = useState<ActiveToolState[]>([]);
+  const [composerRefs, setComposerRefs] = useState<string[]>([]);
+  const [composerDraft, setComposerDraft] = useState('');
+  const [startingSession, setStartingSession] = useState(false);
+
+  const [toastState, setToastState] = useState<{
+    visible: boolean;
+    msg: string;
+    kind: 'info' | 'warning' | 'error';
+  }>({ visible: false, msg: '', kind: 'info' });
+  const toastTimerRef = useRef<number>(0);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  const showToast = useCallback((msg: string, kind: 'info' | 'warning' | 'error' = 'info') => {
+    window.clearTimeout(toastTimerRef.current);
+    setToastState({ visible: true, msg, kind });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastState((p) => ({ ...p, visible: false }));
+    }, 2600);
+  }, []);
+
+  const notifyDesktop = useCallback(
+    (title: string, body: string) => {
+      if (prefs.notifications === false || !document.hidden) return;
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    },
+    [prefs.notifications],
+  );
+
+  const resolvedTheme = useMemo(() => resolveTheme(prefs.theme), [prefs.theme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+  }, [resolvedTheme]);
+
+  useEffect(() => {
+    const size = prefs.fontSize && prefs.fontSize >= 11 && prefs.fontSize <= 18 ? prefs.fontSize : 13.5;
+    document.documentElement.style.setProperty('--font-size-chat', `${size}px`);
+  }, [prefs.fontSize]);
+
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+    [workspaces, activeWorkspaceId],
+  );
+
+  const refreshDiff = useCallback(
+    async (wsId?: string | null, wtPath?: string) => {
+      const targetWs = wsId ?? activeWorkspace?.id;
+      if (!targetWs) {
+        setDiffFiles([]);
+        setBranch('');
+        return;
+      }
+      try {
+        const res = await api.workspaceDiff(targetWs, wtPath ?? activeWorktreePath);
+        setDiffFiles(res.files ?? []);
+        setBranch(res.branch ?? '');
+      } catch {
+        setDiffFiles([]);
+      }
+    },
+    [activeWorkspace?.id, activeWorktreePath],
+  );
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const res = await api.listSessions();
+      setSessions(res.sessions ?? []);
+    } catch {
+      // Ignore transient errors during refresh
+    }
+  }, []);
+
+  const bootstrap = useCallback(async () => {
+    try {
+      const [info, wsRes, sessRes, setRes, kbRes, sshRes] = await Promise.all([
+        api.info(),
+        api.listWorkspaces(),
+        api.listSessions(),
+        api.getSettings('global'),
+        api.getKeybindings(),
+        api.sshHosts(),
+      ]);
+      setAuthNeeded(false);
+      setDaemonInfo(info);
+      setWorkspaces(wsRes.workspaces ?? []);
+      setWorktrees(wsRes.worktrees ?? []);
+      setSessions(sessRes.sessions ?? []);
+      setSshHosts(sshRes.hosts ?? []);
+      setBindings(mergeKeybindings(kbRes.keybindings));
+      setCollapseThinkingDefault(Boolean(setRes.settings?.hideThinkingBlock));
+      if (setRes.prefs) {
+        setPrefs((prev) => ({ ...prev, ...setRes.prefs }));
+      }
+      if (wsRes.workspaces?.length && !activeWorkspaceId) {
+        setActiveWorkspaceId(wsRes.workspaces[0].id);
+      }
+      api
+        .getModels()
+        .then((res) => setModels(res.models ?? []))
+        .catch(() => {});
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthNeeded(true);
+      } else {
+        showToast(err instanceof Error ? err.message : 'Verbindung zu upi-daemon fehlgeschlagen', 'error');
+      }
+    }
+  }, [activeWorkspaceId, showToast]);
+
+  useEffect(() => {
+    void bootstrap();
+  }, []);
+
+  useEffect(() => {
+    void refreshDiff(activeWorkspace?.id, activeWorktreePath);
+  }, [activeWorkspace?.id, activeWorktreePath, refreshDiff]);
+
+  // Connect live WebSocket whenever activeSession.id changes
+  const activeSessionId = activeSession?.id ?? null;
+  useEffect(() => {
+    if (!activeSessionId) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      return;
+    }
+
+    const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}`));
+    wsRef.current = ws;
+
+    ws.onmessage = (ev) => {
+      let env: WSEnvelope;
+      try {
+        env = JSON.parse(String(ev.data)) as WSEnvelope;
+      } catch {
+        return;
+      }
+
+      switch (env.type) {
+        case 'snapshot': {
+          const detail = env.payload as SessionDetail;
+          setActiveSession(detail);
+          setStreamingText('');
+          setStreamingThinking('');
+          setActiveTools([]);
+          break;
+        }
+        case 'agent_event': {
+          const ae = env.payload as Record<string, unknown>;
+          const kind = String(ae.type ?? '');
+          if (kind === 'agent_start') {
+            setStreamingText('');
+            setStreamingThinking('');
+            setActiveTools([]);
+            setActiveSession((prev) => (prev ? { ...prev, running: true } : prev));
+          } else if (kind === 'message_update') {
+            const delta = ae.assistantMessageEvent as Record<string, unknown> | undefined;
+            const dType = String(delta?.type ?? '');
+            if (dType === 'text_delta' && typeof delta?.delta === 'string') {
+              setStreamingText((prev) => prev + delta.delta);
+            } else if (dType === 'thinking_delta' && typeof delta?.delta === 'string') {
+              setStreamingThinking((prev) => prev + delta.delta);
+            }
+          } else if (kind === 'message_end') {
+            const msg = ae.message as AgentMessage | undefined;
+            setStreamingText('');
+            setStreamingThinking('');
+            if (msg) {
+              setActiveSession((prev) =>
+                prev ? { ...prev, messages: [...(prev.messages ?? []), msg] } : prev,
+              );
+            }
+          } else if (kind === 'tool_execution_start') {
+            const id = String(ae.toolCallId ?? '');
+            const toolName = String(ae.toolName ?? 'tool');
+            const toolLabel = typeof ae.toolLabel === 'string' && ae.toolLabel ? ae.toolLabel : undefined;
+            const argsText = ae.args ? JSON.stringify(ae.args, null, 2) : undefined;
+            setActiveTools((prev) => [...prev.filter((t) => t.toolCallId !== id), { toolCallId: id, toolName, toolLabel, argsText }]);
+          } else if (kind === 'tool_execution_update') {
+            const id = String(ae.toolCallId ?? '');
+            setActiveTools((prev) =>
+              prev.map((t) =>
+                t.toolCallId === id
+                  ? { ...t, partialText: typeof ae.partialResult === 'string' ? ae.partialResult : JSON.stringify(ae.partialResult) }
+                  : t,
+              ),
+            );
+          } else if (kind === 'tool_execution_end') {
+            const id = String(ae.toolCallId ?? '');
+            const toolName = String(ae.toolName ?? '');
+            setActiveTools((prev) => prev.filter((t) => t.toolCallId !== id));
+            if (toolName === 'edit' || toolName === 'write' || toolName === 'bash') {
+              void refreshDiff();
+            }
+          } else if (kind === 'agent_end' || kind === 'agent_settled') {
+            setStreamingText('');
+            setStreamingThinking('');
+            setActiveTools([]);
+            api
+              .getSession(activeSessionId)
+              .then((fresh) => setActiveSession(fresh))
+              .catch(() => setActiveSession((prev) => (prev ? { ...prev, running: false } : prev)));
+            void refreshDiff();
+            void refreshSessions();
+            notifyDesktop('microPi', 'Agent-Turn abgeschlossen');
+          } else if (kind === 'session_info_changed') {
+            const name = String(ae.name ?? '');
+            setActiveSession((prev) => (prev ? { ...prev, name } : prev));
+            void refreshSessions();
+          } else if (kind === 'thinking_level_changed') {
+            const level = String(ae.level ?? '');
+            setActiveSession((prev) => (prev ? { ...prev, thinkingLevel: level } : prev));
+          }
+          break;
+        }
+        case 'job_event': {
+          const payload = env.payload as { event: string; job: JobSnapshot };
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const existing = prev.jobs ?? [];
+            const next = [...existing.filter((j) => j.id !== payload.job.id), payload.job];
+            return { ...prev, jobs: next };
+          });
+          if (payload.event === 'end') {
+            notifyDesktop('microPi Job', `${payload.job.id} beendet (${payload.job.status})`);
+          }
+          break;
+        }
+        case 'readonly_updated': {
+          api
+            .getSession(activeSessionId)
+            .then((fresh) => setActiveSession(fresh))
+            .catch(() => {});
+          break;
+        }
+        case 'prompt_error': {
+          const errMsg = String((env.payload as { error?: string })?.error ?? 'Prompt fehlgeschlagen');
+          showToast(errMsg, 'error');
+          setActiveSession((prev) => (prev ? { ...prev, running: false } : prev));
+          break;
+        }
+        case 'ui_request': {
+          const req = env.payload as UIRequest;
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            return {
+              ...prev,
+              ui: { ...ui, pending: [...ui.pending.filter((p) => p.id !== req.id), req] },
+            };
+          });
+          break;
+        }
+        case 'ui_resolved': {
+          const id = String((env.payload as { id?: string })?.id ?? '');
+          setActiveSession((prev) => {
+            if (!prev || !prev.ui) return prev;
+            return { ...prev, ui: { ...prev.ui, pending: prev.ui.pending.filter((p) => p.id !== id) } };
+          });
+          break;
+        }
+        case 'ui_widget': {
+          const w = env.payload as { key: string; lines: string[] | null; placement?: string };
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            const widgets = { ...ui.widgets };
+            if (!w.lines) delete widgets[w.key];
+            else widgets[w.key] = { key: w.key, lines: w.lines, placement: w.placement ?? 'aboveEditor' } as UIWidgetState;
+            return { ...prev, ui: { ...ui, widgets } };
+          });
+          break;
+        }
+        case 'ui_status': {
+          const st = env.payload as { key: string; text: string | null };
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            const statuses = { ...ui.statuses };
+            if (!st.text) delete statuses[st.key];
+            else statuses[st.key] = st.text;
+            return { ...prev, ui: { ...ui, statuses } };
+          });
+          break;
+        }
+        case 'ui_working': {
+          const wk = env.payload as { message: string | null; visible: boolean };
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            return { ...prev, ui: { ...ui, workingMessage: wk.message, workingVisible: wk.visible } };
+          });
+          break;
+        }
+        case 'ui_title': {
+          const title = String((env.payload as { title?: string })?.title ?? '');
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            return { ...prev, ui: { ...ui, title } };
+          });
+          break;
+        }
+        case 'ui_notify': {
+          const n = env.payload as { message?: string; kind?: 'info' | 'warning' | 'error' };
+          if (n.message) showToast(n.message, n.kind ?? 'info');
+          break;
+        }
+        case 'ui_editor_text': {
+          const ed = env.payload as { mode?: string; text?: string };
+          if (ed.mode === 'set') setComposerDraft(ed.text ?? '');
+          else if (ed.mode === 'paste') setComposerDraft((prev) => prev + (ed.text ?? ''));
+          break;
+        }
+      }
+    };
+
+    return () => {
+      ws.close();
+      if (wsRef.current === ws) wsRef.current = null;
+    };
+  }, [activeSessionId, notifyDesktop, refreshDiff, refreshSessions, showToast]);
+
+  const updatePrefs = useCallback(
+    async (patch: UIPrefs) => {
+      setPrefs((prev) => ({ ...prev, ...patch }));
+      try {
+        const res = await api.patchSettings({ prefs: patch }, 'global');
+        if (res.prefs) setPrefs((prev) => ({ ...prev, ...res.prefs }));
+      } catch {
+        // Optimistic UI already updated
+      }
+    },
+    [],
+  );
+
+  const openSession = useCallback(
+    async (sess: SessionSummary) => {
+      try {
+        const detail = await api.getSession(sess.id);
+        setActiveSession(detail);
+        setScreen('chat');
+        setComposerRefs([]);
+        const matchedWs = workspaces.find(
+          (w) => detail.cwd === w.path || detail.cwd.startsWith(w.path + '/'),
+        );
+        if (matchedWs) {
+          setActiveWorkspaceId(matchedWs.id);
+          const wt = worktrees.find((x) => x.path === detail.cwd);
+          setActiveWorktreePath(wt?.path);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Session konnte nicht geöffnet werden', 'error');
+      }
+    },
+    [workspaces, worktrees, showToast],
+  );
+
+  const startSessionFromHero = useCallback(
+    async (promptText: string) => {
+      if (!activeWorkspace) {
+        setModal('host');
+        showToast('Bitte zuerst einen Workspace hinzufügen', 'warning');
+        return;
+      }
+      setStartingSession(true);
+      try {
+        let cwd = activeWorktreePath || activeWorkspace.path;
+        if (heroUseWorktree) {
+          const wt = await api.createWorktree(activeWorkspace.id, '');
+          setWorktrees((prev) => [...prev, wt]);
+          setActiveWorktreePath(wt.path);
+          cwd = wt.path;
+        }
+        const created = await api.createSession(cwd);
+        setActiveSession(created);
+        setScreen('chat');
+        await api.sendPrompt(created.id, promptText);
+        void refreshSessions();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Session-Start fehlgeschlagen', 'error');
+      } finally {
+        setStartingSession(false);
+      }
+    },
+    [activeWorkspace, activeWorktreePath, heroUseWorktree, refreshSessions, showToast],
+  );
+
+  const handleUIResponse = useCallback((resp: UIResponse) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'ui_response', payload: resp }));
+    }
+    setActiveSession((prev) => {
+      if (!prev || !prev.ui) return prev;
+      return {
+        ...prev,
+        ui: { ...prev.ui, pending: prev.ui.pending.filter((p) => p.id !== resp.id) },
+      };
+    });
+  }, []);
+
+  const handleComposerChange = useCallback((text: string) => {
+    setComposerDraft(text);
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'editor_text_sync', payload: { text } }));
+    }
+  }, []);
+
+  // Configurable global shortcuts (read from keybindings.json — zero hardcoded checks)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (matchBinding(e, bindings, 'abort')) {
+        if (modal) {
+          e.preventDefault();
+          setModal(null);
+          return;
+        }
+        const pending = activeSession?.ui?.pending;
+        if (pending && pending.length > 0) {
+          e.preventDefault();
+          handleUIResponse({ id: pending[0].id, cancelled: true });
+          return;
+        }
+        if (activeSession?.running && !activeSession.readOnly) {
+          e.preventDefault();
+          void api.abortSession(activeSession.id);
+          return;
+        }
+      }
+      if (matchBinding(e, bindings, 'toggleSidebar')) {
+        e.preventDefault();
+        void updatePrefs({ sidebarHidden: !prefs.sidebarHidden });
+      } else if (matchBinding(e, bindings, 'toggleRightPanel')) {
+        e.preventDefault();
+        void updatePrefs({ rightPanelOpen: !(prefs.rightPanelOpen !== false) });
+      } else if (matchBinding(e, bindings, 'newSession')) {
+        e.preventDefault();
+        setModal(null);
+        setScreen('hero');
+      } else if (matchBinding(e, bindings, 'openHostModal')) {
+        e.preventDefault();
+        setModal('host');
+      } else if (matchBinding(e, bindings, 'openSettings')) {
+        e.preventDefault();
+        setModal('settings');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [bindings, modal, activeSession, prefs.sidebarHidden, prefs.rightPanelOpen, handleUIResponse, updatePrefs]);
+
+  const runningJobs = (activeSession?.jobs ?? []).filter((j) => j.status === 'running').length;
+  const rightOpen = prefs.rightPanelOpen !== false && screen === 'chat';
+
+  return (
+    <div className={styles.stage} data-sidebar-hidden={String(Boolean(prefs.sidebarHidden))}>
+      <TopBar
+        sidebarHidden={Boolean(prefs.sidebarHidden)}
+        rightOpen={rightOpen}
+        workspaceName={activeWorkspace?.name ?? ''}
+        branch={branch}
+        hostLabel={hostLabel}
+        isRemote={hostLabel !== 'Lokal'}
+        runningJobs={runningJobs}
+        bindings={bindings}
+        onToggleSidebar={() => void updatePrefs({ sidebarHidden: !prefs.sidebarHidden })}
+        onNewSession={() => {
+          setModal(null);
+          setScreen('hero');
+        }}
+        onOpenHostModal={() => setModal('host')}
+        onOpenJobs={() => {
+          setRightTab('jobs');
+          void updatePrefs({ rightPanelOpen: true });
+        }}
+        onToggleRight={() => void updatePrefs({ rightPanelOpen: !(prefs.rightPanelOpen !== false) })}
+        onOpenSettings={() => {
+          setSettingsTab('general');
+          setModal('settings');
+        }}
+      />
+
+      <div className={styles.body}>
+        <Sidebar
+          workspaces={workspaces}
+          worktrees={worktrees}
+          sessions={sessions}
+          activeSessionId={activeSession?.id ?? null}
+          activeWorkspaceId={activeWorkspace?.id ?? null}
+          hostLabel={hostLabel}
+          agentDir={daemonInfo?.agentDir ?? '~/.micropi/agent'}
+          isRemote={hostLabel !== 'Lokal'}
+          onNewSession={() => {
+            setModal(null);
+            setScreen('hero');
+          }}
+          onSelectWorkspace={(ws) => {
+            setActiveWorkspaceId(ws.id);
+            setActiveWorktreePath(undefined);
+            setScreen('hero');
+          }}
+          onSelectSession={(s) => void openSession(s)}
+          onOpenHostModal={() => setModal('host')}
+          onOpenSettings={() => {
+            setSettingsTab('general');
+            setModal('settings');
+          }}
+        />
+
+        <div className={styles.workspaceShell}>
+          <main className={styles.mainCol}>
+            {screen === 'hero' || !activeSession ? (
+              <HeroScreen
+                theme={resolvedTheme}
+                workspace={activeWorkspace}
+                hostLabel={hostLabel}
+                useWorktree={heroUseWorktree}
+                busy={startingSession}
+                onToggleWorktree={() => setHeroUseWorktree((v) => !v)}
+                onOpenHostModal={() => setModal('host')}
+                onOpenPromptSettings={() => {
+                  setSettingsTab('prompt');
+                  setModal('settings');
+                }}
+                onStartSession={(prompt) => void startSessionFromHero(prompt)}
+              />
+            ) : (
+              <ChatView
+                session={activeSession}
+                workspaceName={activeWorkspace?.name ?? ''}
+                branch={branch}
+                diffFiles={diffFiles}
+                models={models}
+                streamingText={streamingText}
+                streamingThinking={streamingThinking}
+                activeTools={activeTools}
+                composerRefs={composerRefs}
+                composerDraft={composerDraft}
+                collapseThinkingDefault={collapseThinkingDefault}
+                onComposerDraftChange={handleComposerChange}
+                onRemoveRef={(ref) => setComposerRefs((prev) => prev.filter((r) => r !== ref))}
+                onSend={(text) => {
+                  setComposerDraft('');
+                  setComposerRefs([]);
+                  void api.sendPrompt(activeSession.id, text).catch((err) => {
+                    showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
+                  });
+                }}
+                onSteer={(text) => {
+                  setComposerDraft('');
+                  setComposerRefs([]);
+                  void api.steerSession(activeSession.id, text).then(() => {
+                    showToast('Steer eingereiht');
+                  });
+                }}
+                onAbort={() => {
+                  void api.abortSession(activeSession.id);
+                  showToast('Lauf abgebrochen');
+                }}
+                onTakeover={() => {
+                  void api
+                    .takeoverSession(activeSession.id)
+                    .then((taken) => {
+                      setActiveSession(taken);
+                      showToast(taken.readOnly ? 'CLI hält den Lock noch' : 'Session übernommen');
+                    })
+                    .catch((err) =>
+                      showToast(err instanceof Error ? err.message : 'Übernahme fehlgeschlagen', 'error'),
+                    );
+                }}
+                onSelectModel={(provider, id) => {
+                  void api
+                    .setSessionModel(activeSession.id, provider, id)
+                    .then((m) => {
+                      setActiveSession((prev) => (prev ? { ...prev, model: m } : prev));
+                      showToast(`Modell: ${m.name}`);
+                    })
+                    .catch((err) =>
+                      showToast(err instanceof Error ? err.message : 'Modellwechsel fehlgeschlagen', 'error'),
+                    );
+                }}
+                onSelectThinking={(level) => {
+                  void api
+                    .setSessionThinking(activeSession.id, level)
+                    .then((res) => {
+                      setActiveSession((prev) => (prev ? { ...prev, thinkingLevel: res.level } : prev));
+                    })
+                    .catch((err) =>
+                      showToast(err instanceof Error ? err.message : 'Thinking-Wechsel fehlgeschlagen', 'error'),
+                    );
+                }}
+                onOpenRight={(tab, filePath) => {
+                  setRightTab(tab);
+                  if (filePath) setSelectedRightFile(filePath);
+                  void updatePrefs({ rightPanelOpen: true });
+                }}
+                onOpenHostModal={() => setModal('host')}
+                onUIResponse={handleUIResponse}
+              />
+            )}
+          </main>
+
+          {rightOpen && (
+            <RightPanel
+              workspaceId={activeWorkspace?.id ?? null}
+              cwd={activeSession?.cwd || activeWorkspace?.path || ''}
+              worktreePath={activeWorktreePath}
+              activeTab={rightTab}
+              theme={resolvedTheme}
+              diffFiles={diffFiles}
+              jobs={activeSession?.jobs ?? []}
+              checksEnabled={Boolean(activeSession?.checksEnabled)}
+              checksBusy={Boolean(activeSession?.checksBusy)}
+              selectedFile={selectedRightFile}
+              onSelectTab={(t) => setRightTab(t)}
+              onClose={() => void updatePrefs({ rightPanelOpen: false })}
+              onRefreshDiff={() => void refreshDiff()}
+              onInsertRef={(ref) => {
+                setComposerRefs((prev) => (prev.includes(ref) ? prev : [...prev, ref]));
+                showToast(`${ref} in Composer eingefügt`);
+              }}
+              onKillJob={(jobId) => {
+                if (!activeSession) return;
+                void api.killSessionJob(activeSession.id, jobId).then(() => {
+                  showToast(`Job ${jobId} gestoppt`);
+                });
+              }}
+              onToast={showToast}
+            />
+          )}
+        </div>
+      </div>
+
+      {modal === 'settings' && (
+        <SettingsModal
+          initialTab={settingsTab}
+          workspace={activeWorkspace}
+          prefs={prefs}
+          models={models}
+          sshHosts={sshHosts}
+          bindings={bindings}
+          onClose={() => setModal(null)}
+          onUpdatePrefs={(p) => void updatePrefs(p)}
+          onSaveKeybindings={(next) => {
+            setBindings(next);
+            void api
+              .putKeybindings(next)
+              .then(() => showToast('Tastenkürzel gespeichert'))
+              .catch(() => showToast('Speichern fehlgeschlagen', 'error'));
+          }}
+          onOpenHostModal={() => setModal('host')}
+          onOpenRepoFile={(relPath) => {
+            setSelectedRightFile(relPath);
+            setRightTab('files');
+            setScreen('chat');
+            void updatePrefs({ rightPanelOpen: true });
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {modal === 'host' && (
+        <HostWorktreeModal
+          workspaces={workspaces}
+          worktrees={worktrees}
+          activeWorkspace={activeWorkspace}
+          activeWorktreePath={activeWorktreePath}
+          sshHosts={sshHosts}
+          activeHostLabel={hostLabel}
+          onClose={() => setModal(null)}
+          onAddWorkspace={async (path, name) => {
+            try {
+              const ws = await api.addWorkspace(path, name);
+              setWorkspaces((prev) => [...prev.filter((w) => w.id !== ws.id), ws]);
+              setActiveWorkspaceId(ws.id);
+              setActiveWorktreePath(undefined);
+              showToast(`Workspace „${ws.name}“ hinzugefügt`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Workspace ungültig', 'error');
+            }
+          }}
+          onSelectWorkspace={(ws) => {
+            setActiveWorkspaceId(ws.id);
+            setActiveWorktreePath(undefined);
+          }}
+          onRemoveWorkspace={async (id) => {
+            await api.removeWorkspace(id);
+            setWorkspaces((prev) => prev.filter((w) => w.id !== id));
+            setWorktrees((prev) => prev.filter((wt) => wt.workspaceId !== id));
+            if (activeWorkspaceId === id) setActiveWorkspaceId(null);
+            showToast('Workspace entfernt');
+          }}
+          onCreateWorktree={async (wsId, branchName) => {
+            try {
+              const wt = await api.createWorktree(wsId, branchName);
+              setWorktrees((prev) => [...prev, wt]);
+              setActiveWorktreePath(wt.path);
+              showToast(`Worktree ${wt.branch} angelegt`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Worktree-Erstellung fehlgeschlagen', 'error');
+            }
+          }}
+          onSelectWorktree={(wtPath) => setActiveWorktreePath(wtPath)}
+          onRemoveWorktree={async (wsId, wtPath) => {
+            try {
+              await api.removeWorktree(wsId, wtPath, true);
+              setWorktrees((prev) => prev.filter((w) => w.path !== wtPath));
+              if (activeWorktreePath === wtPath) setActiveWorktreePath(undefined);
+              showToast('Worktree gelöscht');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
+            }
+          }}
+          onConnectSSHHost={(alias) => {
+            setModal(null);
+            showToast(`SSH-Auto-Tunnel für „${alias}“ wird von upi-desktop (Tauri M3) aufgebaut`);
+          }}
+        />
+      )}
+
+      {authNeeded && (
+        <div className={styles.connectOverlay}>
+          <div className={styles.connectCard}>
+            <div style={{ fontSize: 14.5, fontWeight: 500 }}>Mit upi-daemon verbinden</div>
+            <div style={{ fontSize: 12, color: 'var(--ink-tertiary)', lineHeight: '18px' }}>
+              Bearer-Token aus <span className="mono">~/.micropi/app/daemon.json</span> eingeben (im Tauri-Client automatisch).
+            </div>
+            <input
+              type="text"
+              className="dsh-input mono"
+              placeholder="Base-URL (leer = aktueller Host)"
+              value={baseInput}
+              onChange={(e) => setBaseInput(e.target.value)}
+            />
+            <input
+              type="password"
+              className="dsh-input mono"
+              placeholder="Bearer-Token"
+              value={tokenInput}
+              autoFocus
+              onChange={(e) => setTokenInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const next = setConnection({ baseUrl: baseInput, token: tokenInput });
+                  setHostLabel(next.hostLabel);
+                  void bootstrap();
+                }
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="dsh-primary-btn"
+                onClick={() => {
+                  const next = setConnection({ baseUrl: baseInput, token: tokenInput });
+                  setHostLabel(next.hostLabel);
+                  void bootstrap();
+                }}
+              >
+                Verbinden
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div
+        className={styles.toast}
+        data-visible={String(toastState.visible)}
+        data-kind={toastState.kind}
+      >
+        {toastState.msg}
+      </div>
+    </div>
+  );
+};

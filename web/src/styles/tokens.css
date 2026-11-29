@@ -1,0 +1,304 @@
+/* DSH design tokens (Light & Dark) — 100% WebKitGTK-safe standard CSS. */
+:root {
+  --bg-base: rgb(255, 255, 255);
+  --bg-sidebar: rgb(247, 248, 250);
+  --bg-layer-1: rgb(255, 255, 255);
+  --bg-layer-2: rgb(247, 248, 250);
+  --bg-card-settings: rgb(255, 255, 255);
+  --bg-code: rgb(249, 250, 251);
+  --bg-bubble: rgb(237, 243, 254);
+  --bg-input: rgb(255, 255, 255);
+  --bg-elevated-btn: rgba(255, 255, 255, 0.85);
+  --bg-elevated-btn-hover: rgb(241, 243, 245);
+  --bg-selector: rgb(243, 245, 248);
+  --bg-hover: rgba(38, 49, 72, 0.055);
+  --bg-active: rgb(235, 238, 242);
+  --bg-card-tile: rgb(246, 247, 249);
+  --bg-glass: rgba(252, 253, 254, 0.88);
+  --bg-mask: rgba(15, 17, 21, 0.24);
+
+  --wash-top: rgba(122, 155, 240, 0.13);
+  --wash-top-clear: rgba(122, 155, 240, 0);
+  --wash-bot-clear: rgba(143, 137, 184, 0);
+  --wash-bot: rgba(143, 137, 184, 0.10);
+
+  --border-l1: rgba(0, 0, 0, 0.05);
+  --border-l2: rgba(0, 0, 0, 0.08);
+  --border-l3: rgba(0, 0, 0, 0.11);
+  --border-l4: rgba(0, 0, 0, 0.15);
+
+  --ink-primary: rgb(15, 17, 21);
+  --ink-secondary: rgb(97, 102, 107);
+  --ink-tertiary: rgb(129, 133, 140);
+  --ink-caption: rgb(173, 178, 184);
+  --ink-on-color: rgb(255, 255, 255);
+
+  --accent: rgb(65, 118, 230);
+  --accent-hover: rgb(86, 134, 254);
+  --accent-soft: rgba(65, 118, 230, 0.10);
+  --green: rgb(28, 168, 84);
+  --amber: rgb(212, 126, 32);
+  --red: rgb(224, 36, 36);
+
+  --diff-add-bg: rgba(34, 197, 94, 0.08);
+  --diff-add-bar: rgb(34, 197, 94);
+  --diff-del-bg: rgba(236, 19, 19, 0.07);
+  --diff-del-bar: rgb(236, 19, 19);
+
+  --elevation-composer:
+    0 0 0 0.5px var(--border-l2),
+    0 6px 20px 0 rgba(15, 23, 42, 0.05),
+    0 0 28px 0 rgba(65, 118, 230, 0.04);
+  --elevation-prominent:
+    0 0 0 0.5px var(--border-l3),
+    0 18px 48px 0 rgba(15, 23, 42, 0.14),
+    0 4px 12px 0 rgba(15, 23, 42, 0.05);
+  --elevation-canvas:
+    0 0 0 0.5px var(--border-l2),
+    -2px 0 12px 0 rgba(15, 23, 42, 0.03);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
+  --font-size-chat: 13.5px;
+}
+
+:root[data-theme="dark"] {
+  --bg-base: rgb(21, 21, 23);
+  --bg-sidebar: rgb(26, 27, 30);
+  --bg-layer-1: rgb(31, 32, 35);
+  --bg-layer-2: rgb(30, 31, 35);
+  --bg-card-settings: rgb(37, 38, 42);
+  --bg-code: rgb(25, 26, 29);
+  --bg-bubble: rgb(42, 44, 50);
+  --bg-input: rgb(38, 39, 43);
+  --bg-elevated-btn: rgba(53, 55, 61, 0.72);
+  --bg-elevated-btn-hover: rgb(62, 65, 72);
+  --bg-selector: rgb(52, 54, 59);
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-card-tile: rgba(255, 255, 255, 0.045);
+  --bg-glass: rgba(34, 35, 39, 0.90);
+  --bg-mask: rgba(0, 0, 0, 0.44);
+
+  --wash-top: rgba(114, 152, 245, 0.13);
+  --wash-top-clear: rgba(114, 152, 245, 0);
+  --wash-bot-clear: rgba(143, 137, 184, 0);
+  --wash-bot: rgba(143, 137, 184, 0.10);
+
+  --border-l1: rgba(255, 255, 255, 0.05);
+  --border-l2: rgba(255, 255, 255, 0.085);
+  --border-l3: rgba(255, 255, 255, 0.125);
+  --border-l4: rgba(255, 255, 255, 0.17);
+
+  --ink-primary: rgb(245, 247, 250);
+  --ink-secondary: rgb(176, 181, 189);
+  --ink-tertiary: rgb(138, 144, 154);
+  --ink-caption: rgb(100, 105, 114);
+  --ink-on-color: rgb(255, 255, 255);
+
+  --accent: rgb(122, 170, 255);
+  --accent-hover: rgb(94, 145, 255);
+  --accent-soft: rgba(122, 170, 255, 0.13);
+  --green: rgb(78, 209, 126);
+  --amber: rgb(247, 173, 49);
+  --red: rgb(242, 90, 90);
+
+  --diff-add-bg: rgba(34, 197, 94, 0.10);
+  --diff-add-bar: rgb(78, 209, 126);
+  --diff-del-bg: rgba(242, 90, 90, 0.10);
+  --diff-del-bar: rgb(242, 90, 90);
+
+  --elevation-composer:
+    0 0 0 0.5px var(--border-l3),
+    0 8px 26px 0 rgba(0, 0, 0, 0.34),
+    0 0 28px 0 rgba(114, 152, 245, 0.06);
+  --elevation-prominent:
+    0 0 0 0.5px var(--border-l3),
+    0 20px 54px 0 rgba(0, 0, 0, 0.54),
+    0 0 24px 0 rgba(0, 0, 0, 0.24);
+  --elevation-canvas:
+    0 0 0 0.5px var(--border-l2),
+    -2px 0 18px 0 rgba(0, 0, 0, 0.28);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--ink-primary);
+  background: var(--bg-sidebar);
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.dsh-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.dsh-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dsh-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-l3);
+  border-radius: 999px;
+}
+
+@keyframes sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.shimmer {
+  background: linear-gradient(90deg, var(--ink-tertiary) 30%, var(--ink-primary) 50%, var(--ink-tertiary) 70%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sweep 2.2s linear infinite;
+}
+
+@keyframes breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.dot-live {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+/* Shared compact controls matching approved DSH v6/v7 mockup */
+.dsh-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.dsh-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+.dsh-icon-btn[data-active="true"] {
+  background: var(--bg-active);
+  color: var(--ink-primary);
+}
+
+.dsh-chip {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.dsh-chip:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+.dsh-chip[data-on="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.dsh-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dsh-switch {
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  border: 0;
+  padding: 2px;
+  cursor: pointer;
+  background: var(--border-l4);
+  transition: background-color 140ms ease;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.dsh-switch[data-on="true"] {
+  background: var(--accent);
+}
+.dsh-switch-knob {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transform: translateX(0);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.dsh-switch[data-on="true"] .dsh-switch-knob {
+  transform: translateX(13px);
+}
+
+.dsh-select, .dsh-input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0.5px solid var(--border-l3);
+  background: var(--bg-layer-2);
+  color: var(--ink-primary);
+  font-size: 12px;
+  outline: none;
+}
+.dsh-select { cursor: pointer; }
+.dsh-select:hover, .dsh-input:focus { border-color: var(--border-l4); }
+.dsh-input:focus { border-color: var(--accent); }
+
+.dsh-primary-btn {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--accent);
+  color: var(--ink-on-color);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background-color 100ms ease;
+}
+.dsh-primary-btn:hover { background: var(--accent-hover); }
+.dsh-primary-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* Chroma syntax classes for server-highlighted previews */
+.chroma .k, .chroma .kd, .chroma .kn, .chroma .kp, .chroma .kr, .chroma .kt { color: var(--accent); }
+.chroma .s, .chroma .s1, .chroma .s2, .chroma .sb, .chroma .sc { color: var(--green); }
+.chroma .c, .chroma .c1, .chroma .cm, .chroma .cs { color: var(--ink-tertiary); font-style: italic; }
+.chroma .mi, .chroma .mf, .chroma .mh, .chroma .mo { color: var(--amber); }
+.chroma .nf, .chroma .fm, .chroma .nx { color: var(--ink-primary); }

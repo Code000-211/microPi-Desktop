@@ -1,0 +1,316 @@
+import type {
+  ConfiguredPackage,
+  DaemonInfo,
+  DiffFile,
+  FileNode,
+  JobSnapshot,
+  ModelSummary,
+  PackageUpdate,
+  PiCatalogHit,
+  ProjectSearchHit,
+  PromptsPayload,
+  ProviderAuthStatus,
+  SessionDetail,
+  SessionSummary,
+  SSHHost,
+  UIPrefs,
+  Workspace,
+  WorktreeLink,
+} from './types';
+
+const TOKEN_STORAGE_KEY = 'upi_daemon_token';
+const BASE_STORAGE_KEY = 'upi_daemon_base';
+
+export interface DaemonConnection {
+  baseUrl: string;
+  token: string;
+  hostLabel: string;
+}
+
+function initialConnection(): DaemonConnection {
+  if (typeof window !== 'undefined' && window.__UPI_DAEMON__) {
+    return {
+      baseUrl: window.__UPI_DAEMON__.baseUrl.replace(/\/$/, ''),
+      token: window.__UPI_DAEMON__.token,
+      hostLabel: window.__UPI_DAEMON__.hostLabel ?? 'Lokal',
+    };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const urlToken = params.get('token');
+  const urlBase = params.get('base');
+  if (urlToken) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, urlToken);
+    params.delete('token');
+    const clean = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (clean ? '?' + clean : ''));
+  }
+  if (urlBase) {
+    localStorage.setItem(BASE_STORAGE_KEY, urlBase.replace(/\/$/, ''));
+  }
+  return {
+    baseUrl: (urlBase ?? localStorage.getItem(BASE_STORAGE_KEY) ?? '').replace(/\/$/, ''),
+    token: urlToken ?? localStorage.getItem(TOKEN_STORAGE_KEY) ?? '',
+    hostLabel: 'Lokal',
+  };
+}
+
+let conn: DaemonConnection = initialConnection();
+
+export function getConnection(): DaemonConnection {
+  return conn;
+}
+
+export function setConnection(next: Partial<DaemonConnection>): DaemonConnection {
+  conn = {
+    baseUrl: next.baseUrl !== undefined ? next.baseUrl.replace(/\/$/, '') : conn.baseUrl,
+    token: next.token !== undefined ? next.token : conn.token,
+    hostLabel: next.hostLabel !== undefined ? next.hostLabel : conn.hostLabel,
+  };
+  if (conn.token) localStorage.setItem(TOKEN_STORAGE_KEY, conn.token);
+  if (conn.baseUrl) localStorage.setItem(BASE_STORAGE_KEY, conn.baseUrl);
+  else localStorage.removeItem(BASE_STORAGE_KEY);
+  return conn;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (conn.token) headers['Authorization'] = `Bearer ${conn.token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${conn.baseUrl}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let parsed: unknown = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { error: text };
+    }
+  }
+  if (!res.ok) {
+    const msg =
+      typeof parsed === 'object' && parsed !== null && 'error' in parsed
+        ? String((parsed as { error: unknown }).error)
+        : `HTTP ${res.status}`;
+    throw new ApiError(res.status, msg);
+  }
+  return parsed as T;
+}
+
+export function wsUrl(path: string, params: Record<string, string> = {}): string {
+  const q = new URLSearchParams(params);
+  if (conn.token) q.set('token', conn.token);
+  if (conn.baseUrl) {
+    const u = new URL(conn.baseUrl);
+    const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${u.host}${path}?${q.toString()}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${path}?${q.toString()}`;
+}
+
+export const api = {
+  health: () => request<{ ok: boolean }>('GET', '/api/health'),
+  info: () => request<DaemonInfo>('GET', '/api/info'),
+  sshHosts: () => request<{ hosts: SSHHost[] }>('GET', '/api/ssh/hosts'),
+
+  listWorkspaces: () =>
+    request<{ workspaces: Workspace[]; worktrees: WorktreeLink[] }>('GET', '/api/workspaces'),
+  addWorkspace: (path: string, name?: string) =>
+    request<Workspace>('POST', '/api/workspaces', { path, name }),
+  removeWorkspace: (id: string) =>
+    request<{ removed: boolean }>('DELETE', `/api/workspaces/${encodeURIComponent(id)}`),
+  createWorktree: (workspaceId: string, branch: string, baseBranch?: string) =>
+    request<WorktreeLink>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/worktrees`,
+      { branch, baseBranch },
+    ),
+  removeWorktree: (workspaceId: string, path: string, force = false) =>
+    request<{ removed: boolean }>(
+      'DELETE',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/worktrees`,
+      { path, force },
+    ),
+
+  workspaceTree: (workspaceId: string, relPath = '', worktree?: string) => {
+    const q = new URLSearchParams();
+    if (relPath) q.set('path', relPath);
+    if (worktree) q.set('worktree', worktree);
+    return request<{ path: string; entries: FileNode[] }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/tree?${q.toString()}`,
+    );
+  },
+  readFile: (workspaceId: string, relPath: string, worktree?: string, highlight = false) => {
+    const q = new URLSearchParams({ path: relPath });
+    if (worktree) q.set('worktree', worktree);
+    if (highlight) q.set('highlight', '1');
+    return request<{ path: string; content: string; size: number; highlightedHtml?: string }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/file?${q.toString()}`,
+    );
+  },
+  writeFile: (workspaceId: string, relPath: string, content: string, worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ saved: boolean; path: string }>(
+      'PUT',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/file${q}`,
+      { path: relPath, content },
+    );
+  },
+  workspaceDiff: (workspaceId: string, worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ branch: string; files: DiffFile[] }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/diff${q}`,
+    );
+  },
+  gitCommit: (workspaceId: string, message: string, paths?: string[], worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ output: string }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/commit${q}`,
+      { message, paths },
+    );
+  },
+  workspaceSearch: (workspaceId: string, query: string, worktree?: string) => {
+    const q = new URLSearchParams({ q: query });
+    if (worktree) q.set('worktree', worktree);
+    return request<{ hits: ProjectSearchHit[]; ready: boolean }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/search?${q.toString()}`,
+    );
+  },
+
+  listSessions: (cwd?: string) => {
+    const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
+    return request<{ sessions: SessionSummary[] }>('GET', `/api/sessions${q}`);
+  },
+  createSession: (cwd: string) => request<SessionDetail>('POST', '/api/sessions', { cwd }),
+  getSession: (id: string) =>
+    request<SessionDetail>('GET', `/api/sessions/${encodeURIComponent(id)}`),
+  takeoverSession: (id: string) =>
+    request<SessionDetail>('POST', `/api/sessions/${encodeURIComponent(id)}/takeover`),
+  sendPrompt: (id: string, prompt: string) =>
+    request<{ accepted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, {
+      prompt,
+    }),
+  steerSession: (id: string, text: string) =>
+    request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/steer`, { text }),
+  followUpSession: (id: string, text: string) =>
+    request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/followup`, {
+      text,
+    }),
+  abortSession: (id: string) =>
+    request<{ aborted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/abort`),
+  compactSession: (id: string, instructions = '') =>
+    request<unknown>('POST', `/api/sessions/${encodeURIComponent(id)}/compact`, { instructions }),
+  setSessionModel: (id: string, provider: string, modelId: string) =>
+    request<{ provider: string; id: string; name: string }>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/model`,
+      { provider, modelId },
+    ),
+  setSessionThinking: (id: string, level: string) =>
+    request<{ level: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/thinking`, {
+      level,
+    }),
+  renameSession: (id: string, name: string) =>
+    request<{ name: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/rename`, { name }),
+  getSessionJobs: (id: string) =>
+    request<{ jobs: JobSnapshot[]; checksEnabled: boolean; checksBusy: boolean }>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(id)}/jobs`,
+    ),
+  killSessionJob: (id: string, jobId: string) =>
+    request<{ killed: boolean }>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/kill`,
+    ),
+
+  getSettings: (scope: 'global' | 'project' = 'global', cwd?: string) => {
+    const q = new URLSearchParams({ scope });
+    if (cwd) q.set('cwd', cwd);
+    return request<{ scope: string; path: string; settings: Record<string, unknown>; prefs: UIPrefs }>(
+      'GET',
+      `/api/settings?${q.toString()}`,
+    );
+  },
+  patchSettings: (
+    patch: { settings?: Record<string, unknown>; prefs?: UIPrefs },
+    scope: 'global' | 'project' = 'global',
+    cwd?: string,
+  ) => {
+    const q = new URLSearchParams({ scope });
+    if (cwd) q.set('cwd', cwd);
+    return request<{ scope: string; settings?: Record<string, unknown>; prefs: UIPrefs }>(
+      'PATCH',
+      `/api/settings?${q.toString()}`,
+      patch,
+    );
+  },
+  getPrompts: (scope: 'global' | 'project' = 'global', cwd?: string) => {
+    const q = new URLSearchParams({ scope });
+    if (cwd) q.set('cwd', cwd);
+    return request<PromptsPayload>('GET', `/api/prompts?${q.toString()}`);
+  },
+  putPrompts: (
+    payload: { system?: string; append?: string },
+    scope: 'global' | 'project' = 'global',
+    cwd?: string,
+  ) => {
+    const q = new URLSearchParams({ scope });
+    if (cwd) q.set('cwd', cwd);
+    return request<{ saved: boolean }>('PUT', `/api/prompts?${q.toString()}`, payload);
+  },
+  getAuthProviders: () => request<{ providers: ProviderAuthStatus[] }>('GET', '/api/auth/providers'),
+  getModels: (cwd?: string) => {
+    const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
+    return request<{ models: ModelSummary[] }>('GET', `/api/models${q}`);
+  },
+  getKeybindings: () =>
+    request<{ path: string; keybindings: Record<string, unknown> }>('GET', '/api/keybindings'),
+  putKeybindings: (keybindings: Record<string, unknown>) =>
+    request<{ saved: boolean }>('PUT', '/api/keybindings', keybindings),
+
+  searchPackages: (q: string, kind = 'all') => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (kind && kind !== 'all') params.set('kind', kind);
+    return request<{ packages: PiCatalogHit[] }>('GET', `/api/packages/search?${params.toString()}`);
+  },
+  installedPackages: (cwd?: string) => {
+    const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
+    return request<{ packages: ConfiguredPackage[] }>('GET', `/api/packages/installed${q}`);
+  },
+  installPackage: (source: string, local: boolean, cwd?: string) =>
+    request<{ installed: string; packages: ConfiguredPackage[] }>('POST', '/api/packages/install', {
+      source,
+      local,
+      cwd,
+    }),
+  removePackage: (source: string, local: boolean, cwd?: string) =>
+    request<{ removed: boolean; packages: ConfiguredPackage[] }>('POST', '/api/packages/remove', {
+      source,
+      local,
+      cwd,
+    }),
+  updatePackage: (source: string, cwd?: string) =>
+    request<{ packages: ConfiguredPackage[] }>('POST', '/api/packages/update', { source, cwd }),
+  checkPackageUpdates: (cwd?: string) => {
+    const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
+    return request<{ updates: PackageUpdate[] }>('POST', `/api/packages/check-updates${q}`);
+  },
+};

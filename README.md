@@ -8,12 +8,15 @@ Lightweight Linux desktop workbench for `microPi` (`upi`), built on two small bi
 ## Development
 
 ```bash
-# Build static Go daemon
-make daemon
+# Build frontend (web/ -> internal/webdist/dist) and static Go daemon
+make all
 
-# Run daemon unit & race tests
-make test
+# Run Go fmt, vet, TypeScript typecheck, and daemon race tests
+make check
 
 # Run daemon locally (creates ~/.micropi/app/daemon.json with loopback port + bearer token)
-./bin/upi-daemon
+./bin/upi-daemon --listen 127.0.0.1:4177 --print-discovery
+
+# Optional: hot-reload frontend dev server (proxies /api and /ws to 127.0.0.1:4177)
+pnpm --dir web dev
 ```
