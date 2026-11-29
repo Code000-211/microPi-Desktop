@@ -975,7 +975,72 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
 
   const handleMarkdownClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      const target = (e.target as HTMLElement).closest<HTMLElement>('[data-file-ref]');
+      const origin = e.target as HTMLElement;
+
+      const copyBtn = origin.closest<HTMLButtonElement>('[data-code-copy]');
+      if (copyBtn) {
+        e.preventDefault();
+        const block = copyBtn.closest<HTMLElement>('.upi-code-block');
+        const lines = block
+          ? Array.from(block.querySelectorAll<HTMLElement>('.upi-code-line')).map(
+              (el) => el.textContent ?? '',
+            )
+          : [];
+        const text =
+          lines.length > 0
+            ? lines.join('\n')
+            : block?.querySelector('code')?.textContent ?? '';
+        const markCopied = () => {
+          copyBtn.dataset.copied = 'true';
+          const labelEl = copyBtn.querySelector<HTMLElement>('[data-copy-label]');
+          if (labelEl) labelEl.textContent = 'Kopiert';
+          const prevTimer = Number(copyBtn.dataset.copyTimer ?? '0');
+          if (prevTimer) window.clearTimeout(prevTimer);
+          const timer = window.setTimeout(() => {
+            delete copyBtn.dataset.copied;
+            if (labelEl) labelEl.textContent = 'Kopieren';
+          }, 1800);
+          copyBtn.dataset.copyTimer = String(timer);
+        };
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(text).then(markCopied, () => {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            markCopied();
+          });
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          markCopied();
+        }
+        return;
+      }
+
+      const wrapBtn = origin.closest<HTMLButtonElement>('[data-code-wrap]');
+      if (wrapBtn) {
+        e.preventDefault();
+        const block = wrapBtn.closest<HTMLElement>('.upi-code-block');
+        if (block) {
+          const next = block.dataset.wrap !== 'true';
+          block.dataset.wrap = String(next);
+          wrapBtn.dataset.active = String(next);
+        }
+        return;
+      }
+
+      const target = origin.closest<HTMLElement>('[data-file-ref]');
       if (!target) return;
       e.preventDefault();
       const file = target.dataset.fileRef;

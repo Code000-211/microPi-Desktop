@@ -33,6 +33,7 @@ export default defineConfig({
             '@codemirror/lang-markdown',
           ],
           xterm: ['@xterm/xterm', '@xterm/addon-fit'],
+          highlight: ['highlight.js/lib/core'],
         },
       },
     },

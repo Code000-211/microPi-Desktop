@@ -45,6 +45,16 @@
   --diff-del-bg: rgba(236, 19, 19, 0.07);
   --diff-del-bar: rgb(236, 19, 19);
 
+  --syn-keyword: #cf222e;
+  --syn-string: #0a6c3b;
+  --syn-number: #0550ae;
+  --syn-comment: #6e7781;
+  --syn-function: #8250df;
+  --syn-type: #953800;
+  --syn-attr: #116329;
+  --syn-variable: #b35900;
+  --syn-meta: #57606a;
+
   --elevation-composer:
     0 0 0 0.5px var(--border-l2),
     0 6px 20px 0 rgba(15, 23, 42, 0.05),
@@ -107,6 +117,16 @@
   --diff-add-bar: rgb(78, 209, 126);
   --diff-del-bg: rgba(242, 90, 90, 0.10);
   --diff-del-bar: rgb(242, 90, 90);
+
+  --syn-keyword: #c678dd;
+  --syn-string: #98c379;
+  --syn-number: #d19a66;
+  --syn-comment: #7a828e;
+  --syn-function: #61afef;
+  --syn-type: #e5c07b;
+  --syn-attr: #56b6c2;
+  --syn-variable: #e06c75;
+  --syn-meta: #8b949e;
 
   --elevation-composer:
     0 0 0 0.5px var(--border-l3),
@@ -297,8 +317,85 @@ button, input, select, textarea {
 .dsh-primary-btn:disabled { opacity: 0.45; cursor: default; }
 
 /* Chroma syntax classes for server-highlighted previews */
-.chroma .k, .chroma .kd, .chroma .kn, .chroma .kp, .chroma .kr, .chroma .kt { color: var(--accent); }
-.chroma .s, .chroma .s1, .chroma .s2, .chroma .sb, .chroma .sc { color: var(--green); }
-.chroma .c, .chroma .c1, .chroma .cm, .chroma .cs { color: var(--ink-tertiary); font-style: italic; }
-.chroma .mi, .chroma .mf, .chroma .mh, .chroma .mo { color: var(--amber); }
-.chroma .nf, .chroma .fm, .chroma .nx { color: var(--ink-primary); }
+.chroma .k, .chroma .kd, .chroma .kn, .chroma .kp, .chroma .kr, .chroma .kt { color: var(--syn-keyword); }
+.chroma .s, .chroma .s1, .chroma .s2, .chroma .sb, .chroma .sc { color: var(--syn-string); }
+.chroma .c, .chroma .c1, .chroma .cm, .chroma .cs { color: var(--syn-comment); font-style: italic; }
+.chroma .mi, .chroma .mf, .chroma .mh, .chroma .mo { color: var(--syn-number); }
+.chroma .nf, .chroma .fm, .chroma .nx { color: var(--syn-function); }
+
+/* highlight.js syntax classes (Chat code blocks & Diff viewer) */
+.hljs {
+  color: var(--ink-primary);
+}
+.hljs-comment,
+.hljs-quote {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst,
+.hljs-template-tag,
+.hljs-deletion .hljs-keyword {
+  color: var(--syn-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-doctag,
+.hljs-template-variable,
+.hljs-meta .hljs-string {
+  color: var(--syn-string);
+}
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: var(--syn-number);
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-section,
+.hljs-selector-id {
+  color: var(--syn-function);
+}
+.hljs-type,
+.hljs-title.class_,
+.hljs-title.class_.inherited__,
+.hljs-built_in,
+.hljs-class .hljs-title {
+  color: var(--syn-type);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-name,
+.hljs-tag,
+.hljs-selector-class,
+.hljs-selector-attr,
+.hljs-selector-pseudo,
+.hljs-property {
+  color: var(--syn-attr);
+}
+.hljs-variable,
+.hljs-params,
+.hljs-variable.language_ {
+  color: var(--syn-variable);
+}
+.hljs-meta,
+.hljs-meta .hljs-keyword,
+.hljs-operator,
+.hljs-punctuation {
+  color: var(--syn-meta);
+}
+.hljs-addition {
+  color: var(--green);
+}
+.hljs-deletion {
+  color: var(--red);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
+}

@@ -309,6 +309,54 @@
 }
 .markdown p { margin: 0 0 10px; }
 .markdown p:last-child { margin-bottom: 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-primary);
+}
+.markdown h1:first-child, .markdown h2:first-child, .markdown h3:first-child { margin-top: 0; }
+.markdown h1 { font-size: 1.25em; }
+.markdown h2 { font-size: 1.12em; }
+.markdown h3 { font-size: 1.03em; }
+.markdown h4 { font-size: 0.96em; color: var(--ink-secondary); }
+.markdown blockquote {
+  margin: 8px 0 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 2.5px solid var(--border-l4);
+  color: var(--ink-secondary);
+}
+.markdown hr {
+  border: 0;
+  border-top: 0.5px solid var(--border-l2);
+  margin: 14px 0;
+}
+.markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.markdown th, .markdown td {
+  padding: 6px 10px;
+  border: 0.5px solid var(--border-l2);
+  text-align: left;
+  vertical-align: top;
+}
+.markdown th {
+  background: var(--bg-layer-2);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.markdown code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-code);
+  border: 0.5px solid var(--border-l1);
+}
 .markdown pre {
   margin: 8px 0;
   padding: 10px 12px;
@@ -320,20 +368,172 @@
   font-size: 12px;
   line-height: 18px;
 }
-.markdown code {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: 1px 4px;
-  border-radius: 4px;
-  background: var(--bg-code);
-}
 .markdown pre code {
   padding: 0;
   background: transparent;
+  border: 0;
+}
+.markdown :global(.upi-code-block) {
+  margin: 10px 0;
+  border-radius: 10px;
+  background: var(--bg-code);
+  border: 0.5px solid var(--border-l2);
+  overflow: hidden;
+}
+.markdown :global(.upi-code-block):last-child {
+  margin-bottom: 0;
+}
+.markdown :global(.upi-code-head) {
+  height: 32px;
+  padding: 0 8px 0 12px;
+  border-bottom: 0.5px solid var(--border-l1);
+  background: var(--bg-layer-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  user-select: none;
+}
+.markdown :global(.upi-code-meta) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+}
+.markdown :global(.upi-code-lang) {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  flex: none;
+}
+.markdown :global(.upi-code-sep) {
+  color: var(--ink-caption);
+  flex: none;
+}
+.markdown :global(.upi-code-file) {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.markdown :global(.upi-code-file):hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.markdown :global(.upi-code-count) {
+  font-size: 10.5px;
+  color: var(--ink-caption);
+  flex: none;
+}
+.markdown :global(.upi-code-actions) {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.markdown :global(.upi-code-btn) {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.markdown :global(.upi-code-btn):hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+.markdown :global(.upi-code-btn)[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.markdown :global(.upi-code-btn)[data-copied="true"] {
+  color: var(--green);
+}
+.markdown :global(.upi-code-pre) {
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 19px;
+  tab-size: 2;
+}
+.markdown :global(.upi-code-pre) code {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+  counter-reset: upi-code-line;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.markdown :global(.upi-code-block)[data-wrap="true"] :global(.upi-code-pre) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.markdown :global(.upi-code-block)[data-wrap="true"] :global(.upi-code-pre) code {
+  width: 100%;
+}
+.markdown :global(.upi-code-line) {
+  display: block;
+  position: relative;
+  min-height: 19px;
+  padding: 0 14px;
+}
+.markdown :global(.upi-code-block)[data-line-numbers="true"] :global(.upi-code-line) {
+  padding-left: 44px;
+  counter-increment: upi-code-line;
+}
+.markdown :global(.upi-code-block)[data-line-numbers="true"] :global(.upi-code-line)::before {
+  content: counter(upi-code-line);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  text-align: right;
+  color: var(--ink-caption);
+  font-size: 11px;
+  user-select: none;
+  pointer-events: none;
+}
+.markdown :global(.upi-code-line)[data-diff="add"] {
+  background: var(--diff-add-bg);
+  box-shadow: inset 2px 0 0 0 var(--diff-add-bar);
+}
+.markdown :global(.upi-code-line)[data-diff="del"] {
+  background: var(--diff-del-bg);
+  box-shadow: inset 2px 0 0 0 var(--diff-del-bar);
+}
+.markdown :global(.upi-code-line)[data-diff="hunk"] {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .markdown ul, .markdown ol {
   margin: 6px 0 10px;
   padding-left: 20px;
+}
+.markdown li + li {
+  margin-top: 2px;
 }
 .markdown a {
   color: var(--accent);

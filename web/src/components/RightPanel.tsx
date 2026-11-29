@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, memo, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
+import { escapeHtml, highlightLineByPath } from '../lib/highlight';
 import type {
   DiffFile,
   FileNode,
@@ -45,6 +46,7 @@ interface ParsedDiffLine {
   kind: 'hunk' | 'add' | 'del' | 'ctx';
   lineNo?: number;
   text: string;
+  html?: string;
 }
 
 interface HubTreeRow {
@@ -82,10 +84,16 @@ function buildHubTree(jobs: JobSnapshot[]): { agents: HubTreeRow[]; bashJobs: Jo
   return { agents, bashJobs };
 }
 
-function parsePatch(patch: string): ParsedDiffLine[] {
+function parsePatch(patch: string, filePath?: string): ParsedDiffLine[] {
   const out: ParsedDiffLine[] = [];
   let newLine = 0;
   let oldLine = 0;
+  const formatLine = (raw: string): string => {
+    if (!raw) return '';
+    const prefix = escapeHtml(raw.slice(0, 1));
+    const rest = raw.slice(1);
+    return prefix + highlightLineByPath(filePath, rest);
+  };
   for (const raw of patch.split('\n')) {
     if (!raw && out.length > 0) continue;
     if (raw.startsWith('@@')) {
@@ -98,13 +106,13 @@ function parsePatch(patch: string): ParsedDiffLine[] {
     } else if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('index ')) {
       continue;
     } else if (raw.startsWith('+')) {
-      out.push({ kind: 'add', lineNo: newLine, text: raw });
+      out.push({ kind: 'add', lineNo: newLine, text: raw, html: formatLine(raw) });
       newLine++;
     } else if (raw.startsWith('-')) {
-      out.push({ kind: 'del', lineNo: oldLine, text: raw });
+      out.push({ kind: 'del', lineNo: oldLine, text: raw, html: formatLine(raw) });
       oldLine++;
     } else {
-      out.push({ kind: 'ctx', lineNo: newLine, text: raw });
+      out.push({ kind: 'ctx', lineNo: newLine, text: raw, html: formatLine(raw) });
       oldLine++;
       newLine++;
     }
@@ -294,7 +302,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     [diffFiles, activeDiffPath],
   );
   const parsedLines = useMemo(
-    () => (currentDiff ? parsePatch(currentDiff.patch) : []),
+    () => (currentDiff ? parsePatch(currentDiff.patch, currentDiff.path) : []),
     [currentDiff],
   );
   const { agents, bashJobs } = useMemo(() => buildHubTree(jobs), [jobs]);
@@ -507,7 +515,14 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         }}
                       >
                         <span className={styles.diffLineNo}>{line.lineNo ?? ''}</span>
-                        <span className={styles.diffText}>{line.text}</span>
+                        {line.html !== undefined ? (
+                          <span
+                            className={styles.diffText}
+                            dangerouslySetInnerHTML={{ __html: line.html }}
+                          />
+                        ) : (
+                          <span className={styles.diffText}>{line.text}</span>
+                        )}
                       </div>
                     );
                   })}
