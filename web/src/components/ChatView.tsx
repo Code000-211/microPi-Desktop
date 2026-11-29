@@ -422,7 +422,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           </div>
           {branch && (
-            <button type="button" className={styles.branchLink} onClick={onOpenHostModal}>
+            <button
+              type="button"
+              className={styles.branchLink}
+              title={branch}
+              onClick={onOpenHostModal}
+            >
               {branch}
             </button>
           )}
@@ -657,9 +662,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     type="button"
                     className="dsh-chip"
                     data-on={String(branch.startsWith('wt/'))}
+                    title={branch}
                     onClick={onOpenHostModal}
                   >
-                    <span>{branch.startsWith('wt/') ? 'Worktree' : branch}</span>
+                    <span className={styles.branchChipText}>
+                      {branch.startsWith('wt/') ? 'Worktree' : branch}
+                    </span>
                   </button>
                 )}
                 <button

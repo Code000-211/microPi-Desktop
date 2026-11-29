@@ -7,6 +7,7 @@ interface HeroScreenProps {
   theme: 'dark' | 'light';
   workspace: Workspace | null;
   hostLabel: string;
+  isGitRepo: boolean;
   useWorktree: boolean;
   busy: boolean;
   onToggleWorktree: () => void;
@@ -21,6 +22,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = ({
   theme,
   workspace,
   hostLabel,
+  isGitRepo,
   useWorktree,
   busy,
   onToggleWorktree,
@@ -130,14 +132,16 @@ export const HeroScreen: React.FC<HeroScreenProps> = ({
               {workspace ? `${workspace.name} · ${hostLabel}` : `Workspace wählen · ${hostLabel}`}
             </span>
           </button>
-          <button
-            type="button"
-            className="dsh-chip"
-            data-on={String(useWorktree)}
-            onClick={onToggleWorktree}
-          >
-            <span>{useWorktree ? 'Neuer Worktree' : 'Direkt im Repo'}</span>
-          </button>
+          {isGitRepo && (
+            <button
+              type="button"
+              className="dsh-chip"
+              data-on={String(useWorktree)}
+              onClick={onToggleWorktree}
+            >
+              <span>{useWorktree ? 'Neuer Worktree' : 'Direkt im Repo'}</span>
+            </button>
+          )}
         </div>
 
         <div className={styles.composerCard} data-composer-card>

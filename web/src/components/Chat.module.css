@@ -102,6 +102,10 @@
   border: 0;
   background: transparent;
   padding: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11.5px;
   font-family: var(--font-mono);
   color: var(--ink-tertiary);
@@ -492,7 +496,15 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   position: relative;
+}
+
+.branchChipText {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sendBtn {

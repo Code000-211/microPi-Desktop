@@ -362,13 +362,28 @@ func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	if !isGitRepo(r.Context(), root) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"isGit":  false,
+			"branch": "",
+			"files":  []DiffFile{},
+		})
+		return
+	}
 	statusMap := gitStatusMap(r.Context(), root)
-	patchOut, _ := runGit(r.Context(), root, "diff", "--no-color", "--unified=3", "HEAD")
-	if patchOut == "" {
+	patchOut, diffErr := runGit(r.Context(), root, "diff", "--no-color", "--unified=3", "HEAD")
+	if diffErr != nil {
 		// Fallback when repository has no commits yet.
-		patchOut, _ = runGit(r.Context(), root, "diff", "--no-color", "--unified=3")
+		if fallback, fbErr := runGit(r.Context(), root, "diff", "--no-color", "--unified=3"); fbErr == nil {
+			patchOut = fallback
+		} else {
+			patchOut = ""
+		}
 	}
 	files := splitUnifiedDiff(patchOut, statusMap)
+	if files == nil {
+		files = []DiffFile{}
+	}
 
 	// Append untracked files as added diffs so review catches newly created files.
 	for path, st := range statusMap {
@@ -404,9 +419,9 @@ func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	slices.SortFunc(files, func(a, b DiffFile) int { return strings.Compare(a.Path, b.Path) })
-	branch, _ := runGit(r.Context(), root, "rev-parse", "--abbrev-ref", "HEAD")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"branch": strings.TrimSpace(branch),
+		"isGit":  true,
+		"branch": gitBranch(r.Context(), root),
 		"files":  files,
 	})
 }
@@ -473,6 +488,21 @@ func runGit(ctx context.Context, cwd string, args ...string) (string, error) {
 	cmd.Dir = cwd
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+func isGitRepo(ctx context.Context, root string) bool {
+	out, err := runGit(ctx, root, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(out) == "true"
+}
+
+func gitBranch(ctx context.Context, root string) string {
+	if out, err := runGit(ctx, root, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		return strings.TrimSpace(out)
+	}
+	if out, err := runGit(ctx, root, "symbolic-ref", "--short", "HEAD"); err == nil {
+		return strings.TrimSpace(out)
+	}
+	return ""
 }
 
 func gitStatusMap(ctx context.Context, root string) map[string]string {

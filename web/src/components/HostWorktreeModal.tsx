@@ -8,6 +8,7 @@ interface HostWorktreeModalProps {
   worktrees: WorktreeLink[];
   activeWorkspace: Workspace | null;
   activeWorktreePath?: string;
+  isGitRepo: boolean;
   sshHosts: SSHHost[];
   activeHostLabel: string;
   onClose: () => void;
@@ -26,6 +27,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
   worktrees,
   activeWorkspace,
   activeWorktreePath,
+  isGitRepo,
   sshHosts,
   activeHostLabel,
   onClose,
@@ -134,7 +136,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
 
           {/* Workspaces */}
           <div>
-            <div className={styles.groupTitle}>Workspaces</div>
+            <div className={styles.groupTitle}>Workspaces (Ordner oder Git-Repo)</div>
             <div className={styles.card}>
               {workspaces.map((ws) => (
                 <div key={ws.id} className={styles.row}>
@@ -174,7 +176,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   type="text"
                   className="dsh-input mono"
                   style={{ flex: 1 }}
-                  placeholder="/pfad/zum/git-repo"
+                  placeholder="/pfad/zum/ordner"
                   value={newPath}
                   onChange={(e) => setNewPath(e.target.value)}
                   onKeyDown={(e) => {
@@ -193,8 +195,8 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
             </div>
           </div>
 
-          {/* Git Worktrees for active workspace */}
-          {activeWorkspace && (
+          {/* Git Worktrees for active Git workspace */}
+          {activeWorkspace && isGitRepo && (
             <div>
               <div className={styles.groupTitle}>Git-Worktrees ({activeWorkspace.name})</div>
               <div className={styles.card}>

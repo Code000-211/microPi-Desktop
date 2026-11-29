@@ -77,6 +77,7 @@ export const App: React.FC = () => {
 
   const [diffFiles, setDiffFiles] = useState<DiffFile[]>([]);
   const [branch, setBranch] = useState('');
+  const [isGitRepo, setIsGitRepo] = useState(false);
   const [models, setModels] = useState<ModelSummary[]>([]);
   const [sshHosts, setSshHosts] = useState<SSHHost[]>([]);
 
@@ -153,16 +154,24 @@ export const App: React.FC = () => {
     async (wsId?: string | null, wtPath?: string) => {
       const targetWs = wsId ?? activeWorkspace?.id;
       if (!targetWs) {
+        setIsGitRepo(false);
         setDiffFiles([]);
         setBranch('');
         return;
       }
       try {
         const res = await api.workspaceDiff(targetWs, wtPath ?? activeWorktreePath);
+        const git = Boolean(res.isGit);
+        setIsGitRepo(git);
         setDiffFiles(res.files ?? []);
         setBranch(res.branch ?? '');
+        if (!git) {
+          setHeroUseWorktree(false);
+        }
       } catch {
+        setIsGitRepo(false);
         setDiffFiles([]);
+        setBranch('');
       }
     },
     [activeWorkspace?.id, activeWorktreePath],
@@ -493,7 +502,7 @@ export const App: React.FC = () => {
       setStartingSession(true);
       try {
         let cwd = activeWorktreePath || activeWorkspace.path;
-        if (heroUseWorktree) {
+        if (heroUseWorktree && isGitRepo) {
           const wt = await api.createWorktree(activeWorkspace.id, '');
           setWorktrees((prev) => [...prev, wt]);
           setActiveWorktreePath(wt.path);
@@ -510,7 +519,7 @@ export const App: React.FC = () => {
         setStartingSession(false);
       }
     },
-    [activeWorkspace, activeWorktreePath, heroUseWorktree, refreshSessions, showToast],
+    [activeWorkspace, activeWorktreePath, heroUseWorktree, isGitRepo, refreshSessions, showToast],
   );
 
   const handleUIResponse = useCallback((resp: UIResponse) => {
@@ -643,6 +652,7 @@ export const App: React.FC = () => {
                 theme={resolvedTheme}
                 workspace={activeWorkspace}
                 hostLabel={hostLabel}
+                isGitRepo={isGitRepo}
                 useWorktree={heroUseWorktree}
                 busy={startingSession}
                 onToggleWorktree={() => setHeroUseWorktree((v) => !v)}
@@ -734,6 +744,7 @@ export const App: React.FC = () => {
               workspaceId={activeWorkspace?.id ?? null}
               cwd={activeSession?.cwd || activeWorkspace?.path || ''}
               worktreePath={activeWorktreePath}
+              isGitRepo={isGitRepo}
               activeTab={rightTab}
               theme={resolvedTheme}
               diffFiles={diffFiles}
@@ -794,6 +805,7 @@ export const App: React.FC = () => {
           worktrees={worktrees}
           activeWorkspace={activeWorkspace}
           activeWorktreePath={activeWorktreePath}
+          isGitRepo={isGitRepo}
           sshHosts={sshHosts}
           activeHostLabel={hostLabel}
           onClose={() => setModal(null)}

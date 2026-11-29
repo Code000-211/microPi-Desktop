@@ -172,7 +172,7 @@ export const api = {
   },
   workspaceDiff: (workspaceId: string, worktree?: string) => {
     const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
-    return request<{ branch: string; files: DiffFile[] }>(
+    return request<{ isGit: boolean; branch: string; files: DiffFile[] }>(
       'GET',
       `/api/workspaces/${encodeURIComponent(workspaceId)}/diff${q}`,
     );

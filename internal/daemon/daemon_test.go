@@ -763,3 +763,73 @@ func TestLinuxPTYWebSocket(t *testing.T) {
 		out.Write(chunk)
 	}
 }
+
+// TestNonGitAndUnbornGitWorkspaces guards that plain folders without .git and freshly initialized
+// git repos without commits never leak git stderr into the branch or diff fields.
+func TestNonGitAndUnbornGitWorkspaces(t *testing.T) {
+	plainDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plainDir, "note.md"), []byte("# PlainFolderToken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ts := newTestServer(t, Options{Token: "tok"})
+
+	addResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": plainDir})
+	if addResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/workspaces = %d", addResp.StatusCode)
+	}
+	var ws Workspace
+	decodeJSON(t, addResp, &ws)
+
+	diffResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/diff", "tok", nil)
+	if diffResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /diff on plain dir = %d", diffResp.StatusCode)
+	}
+	var diffPayload struct {
+		IsGit  bool       `json:"isGit"`
+		Branch string     `json:"branch"`
+		Files  []DiffFile `json:"files"`
+	}
+	decodeJSON(t, diffResp, &diffPayload)
+	if diffPayload.IsGit || diffPayload.Branch != "" || len(diffPayload.Files) != 0 {
+		t.Fatalf("unexpected non-git diff response: %+v", diffPayload)
+	}
+
+	// File tree and docsearch still work normally without Git.
+	treeResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/tree", "tok", nil)
+	if treeResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /tree on plain dir = %d", treeResp.StatusCode)
+	}
+	var treePayload struct {
+		Entries []FileNode `json:"entries"`
+	}
+	decodeJSON(t, treeResp, &treePayload)
+	if len(treePayload.Entries) != 1 || treePayload.Entries[0].Name != "note.md" {
+		t.Fatalf("unexpected tree entries on plain dir: %+v", treePayload.Entries)
+	}
+
+	// Fresh git init with zero commits must report isGit=true and a clean branch name (no fatal: HEAD stderr).
+	unbornDir := t.TempDir()
+	initCmd := exec.Command("git", "init", "-b", "main")
+	initCmd.Dir = unbornDir
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, "hello.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addUnborn := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": unbornDir})
+	var wsUnborn Workspace
+	decodeJSON(t, addUnborn, &wsUnborn)
+
+	unbornDiff := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+wsUnborn.ID+"/diff", "tok", nil)
+	var unbornPayload struct {
+		IsGit  bool       `json:"isGit"`
+		Branch string     `json:"branch"`
+		Files  []DiffFile `json:"files"`
+	}
+	decodeJSON(t, unbornDiff, &unbornPayload)
+	if !unbornPayload.IsGit || unbornPayload.Branch != "main" || len(unbornPayload.Files) != 1 {
+		t.Fatalf("unexpected unborn git diff response: %+v", unbornPayload)
+	}
+}

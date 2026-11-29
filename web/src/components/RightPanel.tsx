@@ -11,6 +11,7 @@ interface RightPanelProps {
   workspaceId: string | null;
   cwd: string;
   worktreePath?: string;
+  isGitRepo: boolean;
   activeTab: RightTab;
   theme: 'dark' | 'light';
   diffFiles: DiffFile[];
@@ -66,6 +67,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   workspaceId,
   cwd,
   worktreePath,
+  isGitRepo,
   activeTab,
   theme,
   diffFiles,
@@ -202,7 +204,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
   const toolbarLabel =
     activeTab === 'diff'
-      ? currentDiff?.path || 'Keine Änderungen'
+      ? currentDiff?.path || (isGitRepo ? 'Keine Änderungen' : 'Kein Git-Repository')
       : activeTab === 'files'
         ? openFilePath || (treePath ? `/${treePath}` : '/')
         : activeTab === 'jobs'
@@ -345,7 +347,11 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             <div className={`${styles.scrollBody} dsh-scroll`}>
               {!currentDiff ? (
                 <div className={styles.emptyPane}>
-                  {workspaceId ? 'Arbeitsverzeichnis ist sauber.' : 'Kein Workspace aktiv.'}
+                  {!workspaceId
+                    ? 'Kein Workspace aktiv.'
+                    : !isGitRepo
+                      ? 'Kein Git-Repository — Dateien, docsearch und Terminal sind verfügbar.'
+                      : 'Arbeitsverzeichnis ist sauber.'}
                 </div>
               ) : (
                 <div className={styles.diffLines}>
