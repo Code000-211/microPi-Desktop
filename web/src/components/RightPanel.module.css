@@ -1,4 +1,4 @@
-/* Pure-tabs right panel (NO split pane) aligned with 68px chat header hairline */
+/* Pure-tabs right panel (NO split pane) aligned with 40px chat header hairline */
 .panel {
   width: 440px;
   flex: none;
@@ -12,8 +12,9 @@
 
 .tabStrip {
   flex: none;
-  height: 34px;
-  padding: 6px 8px 0 10px;
+  height: 40px;
+  padding: 0 8px 0 10px;
+  border-bottom: 0.5px solid var(--border-l2);
   display: flex;
   align-items: center;
   justify-content: space-between;

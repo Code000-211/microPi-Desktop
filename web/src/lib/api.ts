@@ -159,6 +159,10 @@ export const api = {
     request<{ workspaces: Workspace[]; worktrees: WorktreeLink[] }>('GET', '/api/workspaces'),
   addWorkspace: (path: string, name?: string) =>
     request<Workspace>('POST', '/api/workspaces', { path, name }),
+  updateWorkspace: (
+    id: string,
+    patch: { name?: string; pinned?: boolean; archived?: boolean },
+  ) => request<Workspace>('PATCH', `/api/workspaces/${encodeURIComponent(id)}`, patch),
   removeWorkspace: (id: string) =>
     request<{ removed: boolean }>('DELETE', `/api/workspaces/${encodeURIComponent(id)}`),
   createWorktree: (workspaceId: string, branch: string, baseBranch?: string) =>
@@ -268,6 +272,12 @@ export const api = {
     }),
   renameSession: (id: string, name: string) =>
     request<{ name: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/rename`, { name }),
+  updateSessionMeta: (id: string, patch: { pinned?: boolean; archived?: boolean }) =>
+    request<{ id: string; pinned: boolean; archived: boolean }>(
+      'PATCH',
+      `/api/sessions/${encodeURIComponent(id)}/meta`,
+      patch,
+    ),
   getSessionJobs: (id: string) =>
     request<{ jobs: JobSnapshot[]; checksEnabled: boolean; checksBusy: boolean }>(
       'GET',

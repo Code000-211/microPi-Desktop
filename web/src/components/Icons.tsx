@@ -157,3 +157,46 @@ export const ServerIcon: React.FC<IconProps> = ({ size = 14, className }) => (
     <rect x="2" y="13" width="20" height="7" rx="2" />
   </svg>
 );
+
+export const ArchiveIcon: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <path d="M4 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2" />
+    <rect x="3" y="8" width="18" height="12" rx="2" />
+    <path d="M12 11v5" />
+    <path d="M9.5 13.8 12 16.3l2.5-2.5" />
+  </svg>
+);
+
+export const PinIcon: React.FC<IconProps & { filled?: boolean }> = ({ size = 13, className, filled }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill={filled ? 'currentColor' : 'none'}
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+  >
+    <path d="M9 4h6l-1 5 3 3v1.5H7V12l3-3-1-5Z" />
+    <line x1="12" y1="13.5" x2="12" y2="21" />
+  </svg>
+);
+
+export const MoreVerticalIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <circle cx="12" cy="5.5" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <circle cx="12" cy="18.5" r="1.6" />
+  </svg>
+);
+
+export const TrashIcon: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={className}>
+    <polyline points="3 6 5 6 21 6" />
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+    <path d="M10 11v6M14 11v6" />
+    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+  </svg>
+);

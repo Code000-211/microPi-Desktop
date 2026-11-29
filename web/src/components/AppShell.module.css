@@ -29,32 +29,6 @@
   gap: 6px;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-left: 4px;
-}
-
-.brandBadge {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  background: var(--ink-primary);
-  color: var(--bg-base);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.brandTitle {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
 .hostPill {
   height: 24px;
   padding: 0 10px;
@@ -186,7 +160,8 @@
   width: 100%;
   transition: background-color 110ms ease;
 }
-.projHeader:hover {
+.projHeader:hover,
+.projHeader[data-menu-open="true"] {
   background: var(--bg-hover);
 }
 
@@ -208,12 +183,14 @@
   color: var(--ink-secondary);
   transition: color 110ms ease;
 }
-.projHeader:hover .projToggle {
+.projHeader:hover .projToggle,
+.projHeader[data-menu-open="true"] .projToggle {
   color: var(--ink-primary);
 }
 .projHeader[data-has-action="true"]:hover .projToggle,
-.projHeader[data-has-action="true"]:focus-within .projToggle {
-  padding-right: 30px;
+.projHeader[data-has-action="true"]:focus-within .projToggle,
+.projHeader[data-has-action="true"][data-menu-open="true"] .projToggle {
+  padding-right: 54px;
 }
 
 .projIconWrap {
@@ -252,16 +229,55 @@
   font-size: 12.5px;
   font-weight: 500;
 }
+.projHeader[data-has-action="true"]:hover .projName,
+.projHeader[data-has-action="true"]:focus-within .projName,
+.projHeader[data-has-action="true"][data-menu-open="true"] .projName {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+}
 
 .projCount {
   font-size: 11px;
   color: var(--ink-caption);
   flex: none;
 }
+.projHeader[data-has-action="true"]:hover .projCount,
+.projHeader[data-has-action="true"]:focus-within .projCount,
+.projHeader[data-has-action="true"][data-menu-open="true"] .projCount,
+.projHeader[data-has-action="true"]:hover .pinBadge,
+.projHeader[data-has-action="true"]:focus-within .pinBadge,
+.projHeader[data-has-action="true"][data-menu-open="true"] .pinBadge {
+  display: none;
+}
 
-.projNewBtn {
+.pinBadge {
+  color: var(--ink-tertiary);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.projActions {
   position: absolute;
   right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+.projHeader:hover .projActions,
+.projHeader:focus-within .projActions,
+.projHeader[data-menu-open="true"] .projActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rowActionBtn {
   width: 22px;
   height: 22px;
   border-radius: 6px;
@@ -272,22 +288,50 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+  padding: 0;
+  flex: none;
+  transition: background-color 110ms ease, color 110ms ease;
 }
-.projHeader:hover .projNewBtn,
-.projHeader:focus-within .projNewBtn {
-  opacity: 1;
-  pointer-events: auto;
+.rowActionBtn:hover {
+  background: var(--bg-active);
+  color: var(--ink-primary);
 }
-.projNewBtn:hover {
+.rowActionBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.rowActionBtn[data-pinned="true"] {
+  color: var(--accent);
+}
+.rowActionBtn[data-round="true"] {
+  border-radius: 50%;
+}
+.rowActionBtn[data-active="true"] {
   background: var(--bg-active);
   color: var(--ink-primary);
 }
 
-.sessRow {
+.sessRowWrap {
+  position: relative;
   height: 30px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  transition: background-color 110ms ease;
+}
+.sessRowWrap:hover,
+.sessRowWrap[data-menu-open="true"] {
+  background: var(--bg-hover);
+}
+.sessRowWrap[data-selected="true"] {
+  background: var(--bg-active);
+}
+
+.sessRow {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
   border-radius: 10px;
   display: flex;
   align-items: center;
@@ -295,21 +339,22 @@
   line-height: 18px;
   background: transparent;
   border: 0;
-  width: 100%;
   text-align: left;
   cursor: pointer;
   padding: 0 9px 0 24px;
   gap: 6px;
   color: var(--ink-secondary);
-  transition: background-color 110ms ease, color 110ms ease;
+  transition: color 110ms ease;
 }
-.sessRow:hover {
-  background: var(--bg-hover);
+.sessRowWrap:hover .sessRow,
+.sessRowWrap[data-selected="true"] .sessRow,
+.sessRowWrap[data-menu-open="true"] .sessRow {
   color: var(--ink-primary);
 }
-.sessRow[data-selected="true"] {
-  background: var(--bg-active);
-  color: var(--ink-primary);
+.sessRowWrap:hover .sessRow,
+.sessRowWrap:focus-within .sessRow,
+.sessRowWrap[data-menu-open="true"] .sessRow {
+  padding-right: 76px;
 }
 
 .sessLabel {
@@ -319,11 +364,154 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sessRowWrap:hover .sessLabel,
+.sessRowWrap:focus-within .sessLabel,
+.sessRowWrap[data-menu-open="true"] .sessLabel {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+}
 
 .sessMeta {
   font-size: 11px;
   color: var(--ink-caption);
   flex: none;
+}
+.sessRowWrap:hover .sessMeta,
+.sessRowWrap:focus-within .sessMeta,
+.sessRowWrap[data-menu-open="true"] .sessMeta,
+.sessRowWrap:hover .sessLiveDot,
+.sessRowWrap:focus-within .sessLiveDot,
+.sessRowWrap[data-menu-open="true"] .sessLiveDot {
+  display: none;
+}
+
+.sessActions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+.sessRowWrap:hover .sessActions,
+.sessRowWrap:focus-within .sessActions,
+.sessRowWrap[data-menu-open="true"] .sessActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.inlineRenameWrap {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+}
+.inlineRenameWrapSession {
+  padding-left: 20px;
+}
+.inlineRenameInput {
+  width: 100%;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-input);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.archiveSection {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--border-l1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.archiveSubLabel {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-caption);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.archivedRow .sessRow,
+.archivedRow .projToggle {
+  opacity: 0.78;
+}
+
+.contextMenu {
+  position: fixed;
+  z-index: 90;
+  min-width: 188px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--bg-glass);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+  box-shadow: var(--elevation-prominent);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.contextMenuHeader {
+  padding: 4px 8px 5px;
+  font-size: 11px;
+  color: var(--ink-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 210px;
+}
+.contextMenuItem {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 100ms ease;
+}
+.contextMenuItem:hover {
+  background: var(--bg-hover);
+}
+.contextMenuItemIcon {
+  width: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-tertiary);
+  flex: none;
+}
+.contextMenuItem:hover .contextMenuItemIcon {
+  color: var(--ink-primary);
+}
+.contextMenuDanger {
+  color: var(--red);
+}
+.contextMenuDanger .contextMenuItemIcon,
+.contextMenuDanger:hover .contextMenuItemIcon {
+  color: var(--red);
+}
+.contextMenuSep {
+  height: 0.5px;
+  background: var(--border-l2);
+  margin: 4px 4px;
 }
 
 .emptyHint {

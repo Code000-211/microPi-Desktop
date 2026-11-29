@@ -1437,3 +1437,148 @@ func TestLocalModelProviderProbeSaveRefreshAndDelete(t *testing.T) {
 		t.Fatalf("expected unrelated openai override preserved in models.json, got %+v", provs)
 	}
 }
+
+// TestWorkspacePatchAndSessionMetaPersistence verifies PATCH /api/workspaces/{id},
+// PATCH /api/sessions/{id}/meta, and immediate listing of newly created empty sessions.
+func TestWorkspacePatchAndSessionMetaPersistence(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "app", "state.json")
+	repoDir := t.TempDir()
+	_, ts := newTestServer(t, Options{StatePath: statePath, Token: "tok"})
+
+	// Register a workspace.
+	addResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{
+		"path": repoDir,
+		"name": "Alpha",
+	})
+	if addResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/workspaces = %d, want 201", addResp.StatusCode)
+	}
+	var ws Workspace
+	decodeJSON(t, addResp, &ws)
+
+	// Rename + pin workspace.
+	patchResp := doReq(t, http.MethodPatch, ts.URL+"/api/workspaces/"+ws.ID, "tok", map[string]any{
+		"name":   "Alpha Renamed",
+		"pinned": true,
+	})
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/workspaces/{id} = %d, want 200", patchResp.StatusCode)
+	}
+	var updated Workspace
+	decodeJSON(t, patchResp, &updated)
+	if updated.Name != "Alpha Renamed" || !updated.Pinned || updated.Archived {
+		t.Fatalf("unexpected workspace after rename+pin: %+v", updated)
+	}
+
+	// Archiving automatically clears pinned.
+	archResp := doReq(t, http.MethodPatch, ts.URL+"/api/workspaces/"+ws.ID, "tok", map[string]any{
+		"archived": true,
+	})
+	if archResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH archive workspace = %d, want 200", archResp.StatusCode)
+	}
+	var archivedWS Workspace
+	decodeJSON(t, archResp, &archivedWS)
+	if !archivedWS.Archived || archivedWS.Pinned {
+		t.Fatalf("expected archived=true pinned=false, got %+v", archivedWS)
+	}
+
+	// Empty name is rejected; unknown workspace returns 404.
+	badResp := doReq(t, http.MethodPatch, ts.URL+"/api/workspaces/"+ws.ID, "tok", map[string]any{"name": "   "})
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH blank name = %d, want 400", badResp.StatusCode)
+	}
+	_ = badResp.Body.Close()
+
+	missingResp := doReq(t, http.MethodPatch, ts.URL+"/api/workspaces/does-not-exist", "tok", map[string]any{"pinned": true})
+	if missingResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("PATCH unknown workspace = %d, want 404", missingResp.StatusCode)
+	}
+	_ = missingResp.Body.Close()
+
+	// Create a brand-new empty session and verify it appears immediately in GET /api/sessions.
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": repoDir})
+	if createResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(createResp.Body)
+		_ = createResp.Body.Close()
+		t.Fatalf("POST /api/sessions = %d (%s), want 201", createResp.StatusCode, raw)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, createResp, &created)
+	if created.ID == "" {
+		t.Fatalf("expected non-empty session id")
+	}
+
+	// Pin session and rename it, then verify GET /api/sessions reflects both immediately.
+	metaResp := doReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+created.ID+"/meta", "tok", map[string]any{
+		"pinned": true,
+	})
+	if metaResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH session meta pin = %d, want 200", metaResp.StatusCode)
+	}
+	var meta struct {
+		ID       string `json:"id"`
+		Pinned   bool   `json:"pinned"`
+		Archived bool   `json:"archived"`
+	}
+	decodeJSON(t, metaResp, &meta)
+	if !meta.Pinned || meta.Archived {
+		t.Fatalf("unexpected session meta after pin: %+v", meta)
+	}
+
+	renResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/rename", "tok", map[string]string{
+		"name": "Project Kickoff",
+	})
+	if renResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST session rename = %d, want 200", renResp.StatusCode)
+	}
+	_ = renResp.Body.Close()
+
+	listResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions", "tok", nil)
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sessions = %d, want 200", listResp.StatusCode)
+	}
+	var listed struct {
+		Sessions []SessionSummary `json:"sessions"`
+	}
+	decodeJSON(t, listResp, &listed)
+	found := false
+	for _, s := range listed.Sessions {
+		if s.ID == created.ID {
+			found = true
+			if !s.Active || !s.Pinned || s.Archived || s.Name != "Project Kickoff" {
+				t.Fatalf("unexpected listed session summary: %+v", s)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("newly created empty session %s not returned by GET /api/sessions: %+v", created.ID, listed.Sessions)
+	}
+
+	// Archiving clears pinned and persists across StateStore reloads.
+	metaArchResp := doReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+created.ID+"/meta", "tok", map[string]any{
+		"archived": true,
+	})
+	if metaArchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH session meta archive = %d, want 200", metaArchResp.StatusCode)
+	}
+	decodeJSON(t, metaArchResp, &meta)
+	if meta.Pinned || !meta.Archived {
+		t.Fatalf("expected pinned=false archived=true, got %+v", meta)
+	}
+
+	reloaded, err := NewStateStore(statePath)
+	if err != nil {
+		t.Fatalf("reload state store: %v", err)
+	}
+	pinnedMap, archivedMap := reloaded.SessionFlags()
+	if pinnedMap[created.ID] || !archivedMap[created.ID] {
+		t.Fatalf("expected reloaded session archived=true pinned=false")
+	}
+	reloadedWS, ok := reloaded.GetWorkspace(ws.ID)
+	if !ok || reloadedWS.Name != "Alpha Renamed" || !reloadedWS.Archived || reloadedWS.Pinned {
+		t.Fatalf("unexpected reloaded workspace: ok=%v ws=%+v", ok, reloadedWS)
+	}
+}

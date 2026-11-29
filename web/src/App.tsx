@@ -97,6 +97,7 @@ export const App: React.FC = () => {
   const [selectedRightFile, setSelectedRightFile] = useState<string | null>(null);
   const [modal, setModal] = useState<null | 'settings' | 'host'>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [settingsScope, setSettingsScope] = useState<'global' | 'project'>('global');
 
   // Live streaming & composer state
   const [streamingText, setStreamingText] = useState('');
@@ -106,6 +107,7 @@ export const App: React.FC = () => {
   const [activeTools, setActiveTools] = useState<ActiveToolState[]>([]);
   const [composerRefs, setComposerRefs] = useState<string[]>([]);
   const [externalDraft, setExternalDraft] = useState<ExternalDraftUpdate | null>(null);
+  const [composerFocusSeq, setComposerFocusSeq] = useState(0);
   const [startingSession, setStartingSession] = useState(false);
   const [wsReconnectSeq, setWsReconnectSeq] = useState(0);
 
@@ -120,6 +122,7 @@ export const App: React.FC = () => {
   const skipSnapshotRef = useRef<boolean>(false);
   const sessionCacheRef = useRef<Map<string, SessionDetail>>(new Map());
   const openReqSeqRef = useRef<number>(0);
+  const startingSessionRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!activeSession) return;
@@ -163,7 +166,11 @@ export const App: React.FC = () => {
   }, [prefs.fontSize]);
 
   const activeWorkspace = useMemo(
-    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+    () =>
+      workspaces.find((w) => w.id === activeWorkspaceId) ??
+      workspaces.find((w) => !w.archived) ??
+      workspaces[0] ??
+      null,
     [workspaces, activeWorkspaceId],
   );
 
@@ -253,9 +260,12 @@ export const App: React.FC = () => {
         setPrefs((prev) => ({ ...prev, ...setRes.prefs }));
       }
       if (wsRes.workspaces?.length && !activeWorkspaceId) {
-        setActiveWorkspaceId(wsRes.workspaces[0].id);
+        const firstActive = wsRes.workspaces.find((w) => !w.archived) ?? wsRes.workspaces[0];
+        setActiveWorkspaceId(firstActive.id);
       }
-      void loadModels(wsRes.workspaces?.[0]?.path);
+      const initialWs =
+        wsRes.workspaces?.find((w) => !w.archived) ?? wsRes.workspaces?.[0];
+      void loadModels(initialWs?.path);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthNeeded(true);
@@ -794,6 +804,7 @@ export const App: React.FC = () => {
         setModal('host');
       } else if (matchBinding(e, s.bindings, 'openSettings')) {
         e.preventDefault();
+        setSettingsScope('global');
         setModal('settings');
       }
     };
@@ -823,11 +834,13 @@ export const App: React.FC = () => {
 
   const handleOpenSettings = useCallback(() => {
     setSettingsTab('general');
+    setSettingsScope('global');
     setModal('settings');
   }, []);
 
   const handleOpenPromptSettings = useCallback(() => {
     setSettingsTab('prompt');
+    setSettingsScope('global');
     setModal('settings');
   }, []);
 
@@ -836,11 +849,142 @@ export const App: React.FC = () => {
     void updatePrefs({ rightPanelOpen: true });
   }, [updatePrefs]);
 
-  const handleSelectWorkspace = useCallback((ws: Workspace) => {
+  const handleCreateSessionForWorkspace = useCallback(
+    async (ws: Workspace) => {
+      if (startingSessionRef.current) return;
+      startingSessionRef.current = true;
+      setStartingSession(true);
+      setModal(null);
+      setActiveWorkspaceId(ws.id);
+      setActiveWorktreePath(undefined);
+      try {
+        const chosenModel =
+          heroModel &&
+          models.some(
+            (m) => m.provider === heroModel.provider && m.id === heroModel.id && m.available,
+          )
+            ? heroModel
+            : null;
+        const created = await api.createSession(ws.path, {
+          provider: chosenModel?.provider,
+          modelId: chosenModel?.id,
+          thinkingLevel: heroThinking,
+        });
+        skipSnapshotRef.current = true;
+        setStreamingText('');
+        setStreamingThinking('');
+        setThinkingActive(false);
+        setTurnThinkingSec({});
+        setActiveTools([]);
+        setComposerRefs([]);
+        setActiveSession(created);
+        setScreen('chat');
+        setComposerFocusSeq((n) => n + 1);
+        void refreshSessions();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Neue Session fehlgeschlagen', 'error');
+      } finally {
+        startingSessionRef.current = false;
+        setStartingSession(false);
+      }
+    },
+    [heroModel, heroThinking, models, refreshSessions, showToast],
+  );
+
+  const handleUpdateWorkspace = useCallback(
+    async (id: string, patch: { name?: string; pinned?: boolean; archived?: boolean }) => {
+      try {
+        const updated = await api.updateWorkspace(id, patch);
+        setWorkspaces((prev) => prev.map((w) => (w.id === id ? updated : w)));
+        if (patch.archived === true && activeWorkspaceId === id) {
+          setActiveWorkspaceId(null);
+          setActiveWorktreePath(undefined);
+        }
+        if (patch.name !== undefined) {
+          showToast(`Projekt umbenannt: „${updated.name}“`);
+        } else if (patch.archived !== undefined) {
+          showToast(patch.archived ? `„${updated.name}“ archiviert` : `„${updated.name}“ wiederhergestellt`);
+        } else if (patch.pinned !== undefined) {
+          showToast(patch.pinned ? `„${updated.name}“ angepinnt` : `„${updated.name}“ losgelöst`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Projekt-Änderung fehlgeschlagen', 'error');
+      }
+    },
+    [activeWorkspaceId, showToast],
+  );
+
+  const handleRemoveWorkspace = useCallback(
+    async (id: string) => {
+      try {
+        await api.removeWorkspace(id);
+        setWorkspaces((prev) => prev.filter((w) => w.id !== id));
+        setWorktrees((prev) => prev.filter((wt) => wt.workspaceId !== id));
+        if (activeWorkspaceId === id) {
+          setActiveWorkspaceId(null);
+          setActiveWorktreePath(undefined);
+        }
+        showToast('Workspace entfernt');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Entfernen fehlgeschlagen', 'error');
+      }
+    },
+    [activeWorkspaceId, showToast],
+  );
+
+  const handleOpenWorkspaceHost = useCallback((ws: Workspace) => {
     setActiveWorkspaceId(ws.id);
     setActiveWorktreePath(undefined);
-    setScreen('hero');
+    setModal('host');
   }, []);
+
+  const handleOpenWorkspaceSettings = useCallback((ws: Workspace, tab: 'prompt' | 'extensions') => {
+    setActiveWorkspaceId(ws.id);
+    setActiveWorktreePath(undefined);
+    setSettingsTab(tab);
+    setSettingsScope('project');
+    setModal('settings');
+  }, []);
+
+  const handleUpdateSessionMeta = useCallback(
+    async (id: string, patch: { pinned?: boolean; archived?: boolean }) => {
+      try {
+        const res = await api.updateSessionMeta(id, patch);
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === id ? { ...s, pinned: res.pinned, archived: res.archived } : s,
+          ),
+        );
+        if (patch.archived !== undefined) {
+          showToast(patch.archived ? 'Session archiviert' : 'Session wiederhergestellt');
+        } else if (patch.pinned !== undefined) {
+          showToast(patch.pinned ? 'Session angepinnt' : 'Session losgelöst');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Session-Änderung fehlgeschlagen', 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleRenameSession = useCallback(
+    async (id: string, name: string) => {
+      try {
+        const res = await api.renameSession(id, name);
+        const nextName = res.name || name;
+        setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, name: nextName } : s)));
+        setActiveSession((prev) => (prev && prev.id === id ? { ...prev, name: nextName } : prev));
+        const cached = sessionCacheRef.current.get(id);
+        if (cached) {
+          sessionCacheRef.current.set(id, { ...cached, name: nextName });
+        }
+        showToast(`Session umbenannt: „${nextName}“`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Umbenennen fehlgeschlagen', 'error');
+      }
+    },
+    [showToast],
+  );
 
   const handleSelectSession = useCallback((s: SessionSummary) => {
     void openSession(s);
@@ -1007,6 +1151,7 @@ export const App: React.FC = () => {
 
   const handleOpenModelSettings = useCallback(() => {
     setSettingsTab('models');
+    setSettingsScope('global');
     setModal('settings');
   }, []);
 
@@ -1037,7 +1182,6 @@ export const App: React.FC = () => {
         runningJobs={runningJobs}
         bindings={bindings}
         onToggleSidebar={handleToggleSidebar}
-        onNewSession={handleNewSession}
         onOpenHostModal={handleOpenHostModal}
         onOpenJobs={handleOpenJobs}
         onToggleRight={handleToggleRight}
@@ -1054,9 +1198,16 @@ export const App: React.FC = () => {
           hostLabel={hostLabel}
           agentDir={daemonInfo?.agentDir ?? '~/.micropi/agent'}
           isRemote={hostLabel !== 'Lokal'}
+          creatingSession={startingSession}
           onNewSession={handleNewSession}
-          onSelectWorkspace={handleSelectWorkspace}
+          onNewSessionInWorkspace={handleCreateSessionForWorkspace}
           onSelectSession={handleSelectSession}
+          onUpdateWorkspace={handleUpdateWorkspace}
+          onRemoveWorkspace={handleRemoveWorkspace}
+          onOpenWorkspaceHost={handleOpenWorkspaceHost}
+          onOpenWorkspaceSettings={handleOpenWorkspaceSettings}
+          onUpdateSessionMeta={handleUpdateSessionMeta}
+          onRenameSession={handleRenameSession}
           onOpenHostModal={handleOpenHostModal}
           onOpenSettings={handleOpenSettings}
         />
@@ -1100,6 +1251,7 @@ export const App: React.FC = () => {
                 activeTools={activeTools}
                 composerRefs={composerRefs}
                 externalDraft={externalDraft}
+                composerFocusSeq={composerFocusSeq}
                 collapseThinkingDefault={collapseThinkingDefault}
                 onSyncDraft={handleSyncDraft}
                 onRemoveRef={handleRemoveRef}
@@ -1151,6 +1303,7 @@ export const App: React.FC = () => {
       {modal === 'settings' && (
         <SettingsModal
           initialTab={settingsTab}
+          initialScope={settingsScope}
           workspace={activeWorkspace}
           prefs={prefs}
           models={models}
@@ -1203,13 +1356,7 @@ export const App: React.FC = () => {
             setActiveWorkspaceId(ws.id);
             setActiveWorktreePath(undefined);
           }}
-          onRemoveWorkspace={async (id) => {
-            await api.removeWorkspace(id);
-            setWorkspaces((prev) => prev.filter((w) => w.id !== id));
-            setWorktrees((prev) => prev.filter((wt) => wt.workspaceId !== id));
-            if (activeWorkspaceId === id) setActiveWorkspaceId(null);
-            showToast('Workspace entfernt');
-          }}
+          onRemoveWorkspace={handleRemoveWorkspace}
           onCreateWorktree={async (wsId, branchName) => {
             try {
               const wt = await api.createWorktree(wsId, branchName);

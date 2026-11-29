@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,8 @@ type SessionSummary struct {
 	Active       bool      `json:"active"`
 	Running      bool      `json:"running"`
 	ReadOnly     bool      `json:"readOnly"`
+	Pinned       bool      `json:"pinned,omitempty"`
+	Archived     bool      `json:"archived,omitempty"`
 }
 
 // wsEnvelope is the JSON wire shape emitted on WS /ws/sessions/:id.
@@ -51,10 +55,11 @@ type wsSubscriber struct {
 // after an instant JSONL preview) or a read-only JSONL viewer when the upi CLI holds
 // the advisory lock on the session file.
 type managedSession struct {
-	id       string
-	path     string
-	cwd      string
-	readOnly bool
+	id        string
+	path      string
+	cwd       string
+	readOnly  bool
+	createdAt time.Time
 
 	ui *WebUIContext
 
@@ -85,6 +90,7 @@ func newManagedSession(id, path, cwd string, readOnly bool) *managedSession {
 		path:        path,
 		cwd:         cwd,
 		readOnly:    readOnly,
+		createdAt:   time.Now().UTC(),
 		subscribers: make(map[*wsSubscriber]struct{}),
 		hydrateDone: make(chan struct{}),
 	}
@@ -690,18 +696,22 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 
 	h.mu.RLock()
 	activeByPath := make(map[string]*managedSession, len(h.byID))
+	activeAll := make([]*managedSession, 0, len(h.byID))
 	for _, ms := range h.byID {
+		activeAll = append(activeAll, ms)
 		if ms.path != "" {
 			activeByPath[filepath.Clean(ms.path)] = ms
 		}
 	}
 	h.mu.RUnlock()
 
-	out := make([]SessionSummary, 0, len(infos))
-	seen := make(map[string]bool, len(infos))
+	out := make([]SessionSummary, 0, len(infos)+len(activeAll))
+	seenPath := make(map[string]bool, len(infos))
+	seenID := make(map[string]bool, len(infos))
 	for _, info := range infos {
 		cleanPath := filepath.Clean(info.Path)
-		seen[cleanPath] = true
+		seenPath[cleanPath] = true
+		seenID[info.ID] = true
 		sum := SessionSummary{
 			ID:           info.ID,
 			Path:         info.Path,
@@ -717,10 +727,59 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 			sum.Active = true
 			sum.Running = ms.running
 			sum.ReadOnly = ms.readOnly
+			liveSess := ms.sess
 			ms.mu.Unlock()
+			if liveSess != nil {
+				if name := liveSess.SessionName(); name != "" {
+					sum.Name = name
+				}
+			}
 		}
 		out = append(out, sum)
 	}
+
+	cleanFilter := ""
+	if cwd != "" {
+		cleanFilter = filepath.Clean(cwd)
+	}
+	for _, ms := range activeAll {
+		if seenID[ms.id] || (ms.path != "" && seenPath[filepath.Clean(ms.path)]) {
+			continue
+		}
+		if cleanFilter != "" && filepath.Clean(ms.cwd) != cleanFilter {
+			continue
+		}
+		ms.mu.Lock()
+		running := ms.running
+		readOnly := ms.readOnly
+		liveSess := ms.sess
+		previewName := ms.previewName
+		previewCount := len(ms.previewMessages)
+		createdAt := ms.createdAt
+		ms.mu.Unlock()
+
+		sum := SessionSummary{
+			ID:           ms.id,
+			Path:         ms.path,
+			CWD:          ms.cwd,
+			Name:         previewName,
+			MessageCount: previewCount,
+			Created:      createdAt,
+			Modified:     createdAt,
+			Active:       true,
+			Running:      running,
+			ReadOnly:     readOnly,
+		}
+		if liveSess != nil {
+			sum.Name = liveSess.SessionName()
+			sum.MessageCount = len(liveSess.Messages())
+		}
+		out = append(out, sum)
+	}
+
+	slices.SortStableFunc(out, func(a, b SessionSummary) int {
+		return cmp.Compare(b.Modified.UnixMilli(), a.Modified.UnixMilli())
+	})
 	return out, nil
 }
 
@@ -993,6 +1052,12 @@ func (h *SessionHub) Close() {
 	}
 }
 
+func (h *SessionHub) invalidateList() {
+	h.mu.Lock()
+	h.listValid = false
+	h.mu.Unlock()
+}
+
 // HTTP handlers wired into Server.
 
 func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
@@ -1002,7 +1067,34 @@ func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	pinned, archived := s.state.SessionFlags()
+	for i := range list {
+		list[i].Pinned = pinned[list[i].ID]
+		list[i].Archived = archived[list[i].ID]
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
+}
+
+func (s *Server) handleSessionMetaPatch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Pinned   *bool `json:"pinned"`
+		Archived *bool `json:"archived"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	pinned, archived, err := s.state.UpdateSessionMeta(id, req.Pinned, req.Archived)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":       id,
+		"pinned":   pinned,
+		"archived": archived,
+	})
 }
 
 func (s *Server) handleSessionsCreate(w http.ResponseWriter, r *http.Request) {
@@ -1215,6 +1307,7 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.hub.invalidateList()
 	writeJSON(w, http.StatusOK, map[string]any{"name": sess.SessionName()})
 }
 

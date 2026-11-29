@@ -36,6 +36,7 @@ import styles from './SettingsModal.module.css';
 
 interface SettingsModalProps {
   initialTab: SettingsTab;
+  initialScope?: 'global' | 'project';
   workspace: Workspace | null;
   prefs: UIPrefs;
   models: ModelSummary[];
@@ -74,6 +75,7 @@ function kindIcon(kind?: string): React.ReactNode {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab,
+  initialScope = 'global',
   workspace,
   prefs,
   models,
@@ -94,14 +96,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [advOpen, setAdvOpen] = useState<Record<string, boolean>>({});
 
   // Prompt editor state
-  const [promptScope, setPromptScope] = useState<'global' | 'project'>('global');
+  const [promptScope, setPromptScope] = useState<'global' | 'project'>(
+    initialScope === 'project' && workspace ? 'project' : 'global',
+  );
   const [prompts, setPrompts] = useState<PromptsPayload | null>(null);
   const [appendText, setAppendText] = useState('');
   const [systemText, setSystemText] = useState('');
 
   // Extensions (pi.dev) state
   const [extTab, setExtTab] = useState<'discover' | 'installed'>('discover');
-  const [pkgScope, setPkgScope] = useState<'global' | 'project'>('global');
+  const [pkgScope, setPkgScope] = useState<'global' | 'project'>(
+    initialScope === 'project' && workspace ? 'project' : 'global',
+  );
   const [pkgQuery, setPkgQuery] = useState('');
   const [pkgKind, setPkgKind] = useState<'all' | 'extension' | 'skill' | 'prompt' | 'theme'>('all');
   const [catalog, setCatalog] = useState<PiCatalogHit[]>([]);
@@ -118,6 +124,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    const scope = initialScope === 'project' && workspace ? 'project' : 'global';
+    setPromptScope(scope);
+    setPkgScope(scope);
+  }, [initialScope, workspace]);
 
   useEffect(() => {
     setKbDraft(bindings);

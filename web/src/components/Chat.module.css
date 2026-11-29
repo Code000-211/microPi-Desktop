@@ -1,4 +1,4 @@
-/* Chat view, 68px hairline-aligned header, turn navigator, process rows, floating composer, hero */
+/* Chat view, 40px hairline-aligned header, turn navigator, process rows, floating composer, hero */
 .chatWrap {
   flex: 1;
   min-height: 0;
@@ -9,16 +9,9 @@
 
 .chatHeader {
   flex: none;
-  height: 68px;
-  padding: 8px 24px 0;
+  height: 40px;
+  padding: 0 24px;
   border-bottom: 0.5px solid var(--border-l2);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-
-.headerTop {
-  height: 26px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -47,55 +40,19 @@
   white-space: nowrap;
 }
 
+.headerMeta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
 .diffStatBtn {
   width: auto !important;
   padding: 0 7px !important;
   gap: 5px;
   font-size: 11.5px;
   font-family: var(--font-mono);
-}
-
-.headerBottom {
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.viewTabs {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-}
-
-.viewTab {
-  position: relative;
-  height: 24px;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-tertiary);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-}
-.viewTab:hover {
-  color: var(--ink-secondary);
-}
-.viewTab[data-active="true"] {
-  color: var(--accent);
-}
-.viewTab[data-active="true"]::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -0.5px;
-  height: 1.5px;
-  border-radius: 2px;
-  background: var(--accent);
 }
 
 .branchLink {

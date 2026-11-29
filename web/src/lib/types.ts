@@ -11,6 +11,8 @@ export interface Workspace {
   path: string;
   addedAt: string;
   lastUsed: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface WorktreeLink {
@@ -41,6 +43,8 @@ export interface SessionSummary {
   active: boolean;
   running: boolean;
   readOnly: boolean;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface SessionStats {

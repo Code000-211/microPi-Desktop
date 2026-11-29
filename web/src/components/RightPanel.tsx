@@ -329,7 +329,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
   return (
     <aside className={styles.panel}>
-      {/* 34px dock tab strip (pure tabs, zero split pane) */}
+      {/* 40px dock tab strip (aligned with 40px chat header hairline) */}
       <div className={styles.tabStrip}>
         <div className={styles.tabRow}>
           <button
@@ -393,7 +393,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
         </button>
       </div>
 
-      {/* 34px contextual toolbar (aligned with 68px chat header hairline) */}
+      {/* 34px contextual toolbar */}
       <div className={styles.toolbar}>
         <span className={styles.toolbarPath} title={toolbarLabel}>
           {toolbarLabel}

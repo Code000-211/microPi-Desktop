@@ -108,6 +108,7 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	// Workspaces, worktrees, files, diff, docsearch
 	s.mux.HandleFunc("GET /api/workspaces", s.handleWorkspacesList)
 	s.mux.HandleFunc("POST /api/workspaces", s.handleWorkspacesAdd)
+	s.mux.HandleFunc("PATCH /api/workspaces/{id}", s.handleWorkspacesPatch)
 	s.mux.HandleFunc("DELETE /api/workspaces/{id}", s.handleWorkspacesDelete)
 	s.mux.HandleFunc("POST /api/workspaces/{id}/worktrees", s.handleWorktreeCreate)
 	s.mux.HandleFunc("DELETE /api/workspaces/{id}/worktrees", s.handleWorktreeRemove)
@@ -122,6 +123,7 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("GET /api/sessions", s.handleSessionsList)
 	s.mux.HandleFunc("POST /api/sessions", s.handleSessionsCreate)
 	s.mux.HandleFunc("GET /api/sessions/{id}", s.handleSessionGet)
+	s.mux.HandleFunc("PATCH /api/sessions/{id}/meta", s.handleSessionMetaPatch)
 	s.mux.HandleFunc("POST /api/sessions/{id}/takeover", s.handleSessionTakeover)
 	s.mux.HandleFunc("POST /api/sessions/{id}/prompt", s.handleSessionPrompt)
 	s.mux.HandleFunc("POST /api/sessions/{id}/steer", s.handleSessionSteer)

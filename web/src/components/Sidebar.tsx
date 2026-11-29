@@ -1,6 +1,19 @@
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionSummary, Workspace, WorktreeLink } from '../lib/types';
-import { ChevronDownIcon, FolderIcon, GearIcon, PlusIcon } from './Icons';
+import {
+  ArchiveIcon,
+  ChevronDownIcon,
+  EditIcon,
+  FolderIcon,
+  GearIcon,
+  MoreVerticalIcon,
+  PackageIcon,
+  PinIcon,
+  PlusIcon,
+  PromptIcon,
+  ServerIcon,
+  TrashIcon,
+} from './Icons';
 import styles from './AppShell.module.css';
 
 const COLLAPSED_STORAGE_KEY = 'micropi.sidebar.collapsed';
@@ -37,12 +50,31 @@ interface SidebarProps {
   hostLabel: string;
   agentDir: string;
   isRemote: boolean;
+  creatingSession?: boolean;
   onNewSession: () => void;
-  onSelectWorkspace: (ws: Workspace) => void;
+  onNewSessionInWorkspace: (ws: Workspace) => void;
   onSelectSession: (sess: SessionSummary) => void;
+  onUpdateWorkspace: (
+    id: string,
+    patch: { name?: string; pinned?: boolean; archived?: boolean },
+  ) => void | Promise<void>;
+  onRemoveWorkspace: (id: string) => void | Promise<void>;
+  onOpenWorkspaceHost: (ws: Workspace) => void;
+  onOpenWorkspaceSettings: (ws: Workspace, tab: 'prompt' | 'extensions') => void;
+  onUpdateSessionMeta: (
+    id: string,
+    patch: { pinned?: boolean; archived?: boolean },
+  ) => void | Promise<void>;
+  onRenameSession: (id: string, name: string) => void | Promise<void>;
   onOpenHostModal: () => void;
   onOpenSettings: () => void;
 }
+
+type OpenMenu =
+  | { kind: 'workspace'; id: string; top: number; left: number }
+  | { kind: 'session'; id: string; top: number; left: number };
+
+type EditingTarget = { kind: 'workspace' | 'session'; id: string };
 
 function relativeTime(iso: string): string {
   const ts = Date.parse(iso);
@@ -60,7 +92,32 @@ function sessionLabel(s: SessionSummary): string {
   if (s.firstMessage && s.firstMessage !== '(no messages)') {
     return s.firstMessage.slice(0, 64);
   }
-  return s.id.slice(0, 8);
+  return s.messageCount === 0 ? 'Neue Session' : s.id.slice(0, 8);
+}
+
+function sortSessions(list: SessionSummary[]): SessionSummary[] {
+  return [...list].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    const tb = Date.parse(b.modified) || 0;
+    const ta = Date.parse(a.modified) || 0;
+    return tb - ta;
+  });
+}
+
+function computeMenuPos(anchor: HTMLElement, estHeight: number): { top: number; left: number } {
+  const rect = anchor.getBoundingClientRect();
+  const menuW = 204;
+  const pad = 8;
+  let left = rect.right - menuW;
+  if (left < pad) left = rect.left;
+  if (left + menuW > window.innerWidth - pad) left = window.innerWidth - menuW - pad;
+
+  let top = rect.bottom + 4;
+  if (top + estHeight > window.innerHeight - pad) {
+    top = Math.max(pad, rect.top - estHeight - 4);
+  }
+  return { top, left };
 }
 
 export const Sidebar: React.FC<SidebarProps> = memo(({
@@ -72,13 +129,26 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   hostLabel,
   agentDir,
   isRemote,
+  creatingSession,
   onNewSession,
-  onSelectWorkspace,
+  onNewSessionInWorkspace,
   onSelectSession,
+  onUpdateWorkspace,
+  onRemoveWorkspace,
+  onOpenWorkspaceHost,
+  onOpenWorkspaceSettings,
+  onUpdateSessionMeta,
+  onRenameSession,
   onOpenHostModal,
   onOpenSettings,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<OpenMenu | null>(null);
+  const [editing, setEditing] = useState<EditingTarget | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const cancelEditRef = useRef(false);
 
   const toggleGroup = useCallback((groupId: string) => {
     setCollapsedGroups((prev) => {
@@ -90,14 +160,94 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     });
   }, []);
 
+  const expandGroup = useCallback((groupId: string) => {
+    setCollapsedGroups((prev) => {
+      if (!prev.has(groupId)) return prev;
+      const next = new Set(prev);
+      next.delete(groupId);
+      saveCollapsedGroups(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (menuRef.current?.contains(target)) return;
+      if (target?.closest('[data-menu-trigger="true"]')) return;
+      setOpenMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenu]);
+
+  const startRename = useCallback((kind: 'workspace' | 'session', id: string, currentName: string) => {
+    cancelEditRef.current = false;
+    setOpenMenu(null);
+    setEditing({ kind, id });
+    setEditValue(currentName);
+  }, []);
+
+  const commitRename = useCallback(() => {
+    if (!editing) return;
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditing(null);
+      return;
+    }
+    const target = editing;
+    const trimmed = editValue.trim();
+    setEditing(null);
+    if (!trimmed) return;
+    if (target.kind === 'workspace') {
+      void onUpdateWorkspace(target.id, { name: trimmed });
+    } else {
+      void onRenameSession(target.id, trimmed);
+    }
+  }, [editing, editValue, onRenameSession, onUpdateWorkspace]);
+
+  const handleOpenMenu = useCallback(
+    (kind: 'workspace' | 'session', id: string, e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      setOpenMenu((prev) => {
+        if (prev && prev.kind === kind && prev.id === id) return null;
+        const estHeight = kind === 'workspace' ? 256 : 122;
+        const pos = computeMenuPos(e.currentTarget, estHeight);
+        return { kind, id, ...pos };
+      });
+    },
+    [],
+  );
+
   const grouped = useMemo(() => {
     const wtByPath = new Map<string, string>();
     for (const wt of worktrees) wtByPath.set(wt.path, wt.workspaceId);
 
+    const activeWorkspaces = [...workspaces]
+      .filter((w) => !w.archived)
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+    const archivedWorkspaces = workspaces.filter((w) => w.archived);
+
     const byWorkspace = new Map<string, SessionSummary[]>();
     const ungrouped: SessionSummary[] = [];
+    const archivedSessions: SessionSummary[] = [];
 
     for (const sess of sessions) {
+      if (sess.archived) {
+        archivedSessions.push(sess);
+        continue;
+      }
       let matchedWs = workspaces.find((w) => sess.cwd === w.path || sess.cwd.startsWith(w.path + '/'));
       if (!matchedWs) {
         const wsId = wtByPath.get(sess.cwd);
@@ -111,12 +261,137 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         ungrouped.push(sess);
       }
     }
-    return { byWorkspace, ungrouped };
+
+    for (const [wsId, list] of byWorkspace.entries()) {
+      byWorkspace.set(wsId, sortSessions(list));
+    }
+
+    return {
+      activeWorkspaces,
+      archivedWorkspaces,
+      byWorkspace,
+      ungrouped: sortSessions(ungrouped),
+      archivedSessions: sortSessions(archivedSessions),
+    };
   }, [workspaces, worktrees, sessions]);
 
   const shortAgentDir = agentDir ? agentDir.replace(/^\/home\/[^/]+/, '~') : '~/.micropi';
   const ungroupedCollapsed = collapsedGroups.has(UNGROUPED_KEY);
   const ungroupedRunning = grouped.ungrouped.some((s) => s.running);
+  const archiveTotal = grouped.archivedWorkspaces.length + grouped.archivedSessions.length;
+
+  const menuWorkspace =
+    openMenu?.kind === 'workspace' ? workspaces.find((w) => w.id === openMenu.id) ?? null : null;
+  const menuSession =
+    openMenu?.kind === 'session' ? sessions.find((s) => s.id === openMenu.id) ?? null : null;
+
+  const renderSessionRow = (sess: SessionSummary, opts?: { showCwdTitle?: boolean; archived?: boolean }) => {
+    const label = sessionLabel(sess);
+    const isMenuOpen = openMenu?.kind === 'session' && openMenu.id === sess.id;
+    const isEditing = editing?.kind === 'session' && editing.id === sess.id;
+    const isSelected = sess.id === activeSessionId;
+
+    return (
+      <div
+        key={sess.id}
+        className={`${styles.sessRowWrap} ${opts?.archived ? styles.archivedRow : ''}`}
+        data-selected={String(isSelected)}
+        data-menu-open={String(isMenuOpen)}
+      >
+        {isEditing ? (
+          <div className={`${styles.inlineRenameWrap} ${styles.inlineRenameWrapSession}`}>
+            <input
+              type="text"
+              className={styles.inlineRenameInput}
+              value={editValue}
+              autoFocus
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setEditValue(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelEditRef.current = true;
+                  setEditing(null);
+                }
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={styles.sessRow}
+              onClick={() => onSelectSession(sess)}
+              title={opts?.showCwdTitle ? `${sess.cwd}\n${label}` : label}
+            >
+              {sess.pinned && !opts?.archived && (
+                <span className={styles.pinBadge} title="Angepinnt">
+                  <PinIcon size={10.5} filled />
+                </span>
+              )}
+              <span className={styles.sessLabel}>{label}</span>
+              {sess.running ? (
+                <span
+                  className={`${styles.dot} ${styles.sessLiveDot} dot-live`}
+                  style={{ background: 'var(--accent)' }}
+                />
+              ) : sess.readOnly ? (
+                <span className={styles.sessMeta}>CLI</span>
+              ) : (
+                <span className={styles.sessMeta}>{relativeTime(sess.modified)}</span>
+              )}
+            </button>
+            <div className={styles.sessActions}>
+              <button
+                type="button"
+                className={styles.rowActionBtn}
+                title={sess.archived ? 'Aus Archiv holen' : 'Archivieren'}
+                aria-label={sess.archived ? 'Aus Archiv holen' : 'Archivieren'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onUpdateSessionMeta(sess.id, { archived: !sess.archived });
+                }}
+              >
+                <ArchiveIcon size={12.5} />
+              </button>
+              <button
+                type="button"
+                className={styles.rowActionBtn}
+                data-pinned={String(Boolean(sess.pinned))}
+                title={sess.pinned ? 'Loslösen' : 'Anpinnen'}
+                aria-label={sess.pinned ? 'Loslösen' : 'Anpinnen'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onUpdateSessionMeta(sess.id, { pinned: !sess.pinned });
+                }}
+              >
+                <PinIcon size={12.5} filled={Boolean(sess.pinned)} />
+              </button>
+              <button
+                type="button"
+                className={styles.rowActionBtn}
+                data-round="true"
+                data-active={String(isMenuOpen)}
+                data-menu-trigger="true"
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                title="Session-Optionen"
+                aria-label="Session-Optionen"
+                onClick={(e) => handleOpenMenu('session', sess.id, e)}
+              >
+                <MoreVerticalIcon size={13} />
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
 
   return (
     <aside className={styles.sidebar}>
@@ -126,88 +401,130 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           <span>New session</span>
         </button>
 
-        <div className={`${styles.sessionList} dsh-scroll`}>
-          {workspaces.length === 0 && grouped.ungrouped.length === 0 && (
-            <div className={styles.emptyHint}>
-              Noch kein Repository hinzugefügt.
-              <div style={{ marginTop: 8 }}>
-                <button type="button" className="dsh-chip" onClick={onOpenHostModal}>
-                  <PlusIcon size={12} />
-                  <span>Workspace hinzufügen</span>
-                </button>
+        <div
+          className={`${styles.sessionList} dsh-scroll`}
+          onScroll={() => {
+            if (openMenu) setOpenMenu(null);
+          }}
+        >
+          {grouped.activeWorkspaces.length === 0 &&
+            grouped.ungrouped.length === 0 &&
+            archiveTotal === 0 && (
+              <div className={styles.emptyHint}>
+                Noch kein Repository hinzugefügt.
+                <div style={{ marginTop: 8 }}>
+                  <button type="button" className="dsh-chip" onClick={onOpenHostModal}>
+                    <PlusIcon size={12} />
+                    <span>Workspace hinzufügen</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {workspaces.map((ws) => {
+          {grouped.activeWorkspaces.map((ws) => {
             const list = grouped.byWorkspace.get(ws.id) ?? [];
             const collapsed = collapsedGroups.has(ws.id);
             const hasRunning = list.some((s) => s.running);
             const isHighlighted =
               activeWorkspaceId === ws.id || list.some((s) => s.id === activeSessionId);
+            const isMenuOpen = openMenu?.kind === 'workspace' && openMenu.id === ws.id;
+            const isEditing = editing?.kind === 'workspace' && editing.id === ws.id;
+
             return (
               <div key={ws.id} className={styles.group}>
                 <div
                   className={styles.projHeader}
                   data-collapsed={String(collapsed)}
                   data-has-action="true"
+                  data-menu-open={String(isMenuOpen)}
                 >
-                  <button
-                    type="button"
-                    className={styles.projToggle}
-                    aria-expanded={!collapsed}
-                    onClick={() => toggleGroup(ws.id)}
-                    title={collapsed ? `${ws.path} (aufklappen)` : `${ws.path} (zuklappen)`}
-                    style={isHighlighted ? { color: 'var(--ink-primary)' } : undefined}
-                  >
-                    <span className={styles.projIconWrap}>
-                      <FolderIcon className={styles.folderIdle} />
-                      <ChevronDownIcon className={styles.chevHover} />
-                    </span>
-                    <span className={styles.projName}>{ws.name}</span>
-                    {collapsed && hasRunning && (
-                      <span
-                        className={`${styles.dot} dot-live`}
-                        style={{ background: 'var(--accent)' }}
+                  {isEditing ? (
+                    <div className={styles.inlineRenameWrap}>
+                      <input
+                        type="text"
+                        className={styles.inlineRenameInput}
+                        value={editValue}
+                        autoFocus
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setEditValue(e.target.value)}
+                        onBlur={commitRename}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitRename();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelEditRef.current = true;
+                            setEditing(null);
+                          }
+                        }}
                       />
-                    )}
-                    {collapsed && list.length > 0 && (
-                      <span className={styles.projCount}>{list.length}</span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.projNewBtn}
-                    title={`Neue Session in ${ws.name}`}
-                    aria-label={`Neue Session in ${ws.name}`}
-                    onClick={() => onSelectWorkspace(ws)}
-                  >
-                    <PlusIcon size={12} />
-                  </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className={styles.projToggle}
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleGroup(ws.id)}
+                        title={collapsed ? `${ws.path} (aufklappen)` : `${ws.path} (zuklappen)`}
+                        style={isHighlighted ? { color: 'var(--ink-primary)' } : undefined}
+                      >
+                        <span className={styles.projIconWrap}>
+                          <FolderIcon className={styles.folderIdle} />
+                          <ChevronDownIcon className={styles.chevHover} />
+                        </span>
+                        <span className={styles.projName}>{ws.name}</span>
+                        {ws.pinned && (
+                          <span className={styles.pinBadge} title="Angepinnt">
+                            <PinIcon size={10.5} filled />
+                          </span>
+                        )}
+                        {collapsed && hasRunning && (
+                          <span
+                            className={`${styles.dot} dot-live`}
+                            style={{ background: 'var(--accent)' }}
+                          />
+                        )}
+                        {collapsed && list.length > 0 && (
+                          <span className={styles.projCount}>{list.length}</span>
+                        )}
+                      </button>
+                      <div className={styles.projActions}>
+                        <button
+                          type="button"
+                          className={styles.rowActionBtn}
+                          disabled={creatingSession}
+                          title={`Neue Session in ${ws.name}`}
+                          aria-label={`Neue Session in ${ws.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            expandGroup(ws.id);
+                            onNewSessionInWorkspace(ws);
+                          }}
+                        >
+                          <PlusIcon size={12.5} />
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.rowActionBtn}
+                          data-round="true"
+                          data-active={String(isMenuOpen)}
+                          data-menu-trigger="true"
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          title={`Projekt-Optionen (${ws.name})`}
+                          aria-label={`Projekt-Optionen (${ws.name})`}
+                          onClick={(e) => handleOpenMenu('workspace', ws.id, e)}
+                        >
+                          <MoreVerticalIcon size={13} />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
-                {!collapsed &&
-                  list.slice(0, 14).map((sess) => (
-                    <button
-                      key={sess.id}
-                      type="button"
-                      className={styles.sessRow}
-                      data-selected={String(sess.id === activeSessionId)}
-                      onClick={() => onSelectSession(sess)}
-                      title={sessionLabel(sess)}
-                    >
-                      <span className={styles.sessLabel}>{sessionLabel(sess)}</span>
-                      {sess.running ? (
-                        <span
-                          className={`${styles.dot} dot-live`}
-                          style={{ background: 'var(--accent)' }}
-                        />
-                      ) : sess.readOnly ? (
-                        <span className={styles.sessMeta}>CLI</span>
-                      ) : (
-                        <span className={styles.sessMeta}>{relativeTime(sess.modified)}</span>
-                      )}
-                    </button>
-                  ))}
+                {!collapsed && list.slice(0, 20).map((sess) => renderSessionRow(sess))}
               </div>
             );
           })}
@@ -220,7 +537,11 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                   className={styles.projToggle}
                   aria-expanded={!ungroupedCollapsed}
                   onClick={() => toggleGroup(UNGROUPED_KEY)}
-                  title={ungroupedCollapsed ? 'Weitere Sessions aufklappen' : 'Weitere Sessions zuklappen'}
+                  title={
+                    ungroupedCollapsed
+                      ? 'Weitere Sessions aufklappen'
+                      : 'Weitere Sessions zuklappen'
+                  }
                 >
                   <span className={styles.projIconWrap}>
                     <FolderIcon className={styles.folderIdle} />
@@ -239,19 +560,107 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                 </button>
               </div>
               {!ungroupedCollapsed &&
-                grouped.ungrouped.slice(0, 12).map((sess) => (
-                  <button
-                    key={sess.id}
-                    type="button"
-                    className={styles.sessRow}
-                    data-selected={String(sess.id === activeSessionId)}
-                    onClick={() => onSelectSession(sess)}
-                    title={`${sess.cwd}\n${sessionLabel(sess)}`}
-                  >
-                    <span className={styles.sessLabel}>{sessionLabel(sess)}</span>
-                    <span className={styles.sessMeta}>{relativeTime(sess.modified)}</span>
-                  </button>
-                ))}
+                grouped.ungrouped
+                  .slice(0, 16)
+                  .map((sess) => renderSessionRow(sess, { showCwdTitle: true }))}
+            </div>
+          )}
+
+          {archiveTotal > 0 && (
+            <div className={styles.archiveSection}>
+              <div className={styles.projHeader} data-collapsed={String(!archiveOpen)}>
+                <button
+                  type="button"
+                  className={styles.projToggle}
+                  aria-expanded={archiveOpen}
+                  onClick={() => setArchiveOpen((v) => !v)}
+                  title={archiveOpen ? 'Archiv zuklappen' : 'Archiv aufklappen'}
+                >
+                  <span className={styles.projIconWrap}>
+                    <ArchiveIcon size={12.5} className={styles.folderIdle} />
+                    <ChevronDownIcon className={styles.chevHover} />
+                  </span>
+                  <span className={styles.projName}>Archiv</span>
+                  <span className={styles.projCount}>{archiveTotal}</span>
+                </button>
+              </div>
+
+              {archiveOpen && (
+                <>
+                  {grouped.archivedWorkspaces.length > 0 && (
+                    <>
+                      <div className={styles.archiveSubLabel}>Projekte</div>
+                      {grouped.archivedWorkspaces.map((ws) => {
+                        const list = grouped.byWorkspace.get(ws.id) ?? [];
+                        const isMenuOpen =
+                          openMenu?.kind === 'workspace' && openMenu.id === ws.id;
+                        return (
+                          <div
+                            key={ws.id}
+                            className={`${styles.projHeader} ${styles.archivedRow}`}
+                            data-has-action="true"
+                            data-menu-open={String(isMenuOpen)}
+                          >
+                            <button
+                              type="button"
+                              className={styles.projToggle}
+                              onClick={() => void onUpdateWorkspace(ws.id, { archived: false })}
+                              title={`${ws.path} — klicken zum Wiederherstellen`}
+                            >
+                              <span className={styles.projIconWrap}>
+                                <FolderIcon size={12.5} />
+                              </span>
+                              <span className={styles.projName}>{ws.name}</span>
+                              {list.length > 0 && (
+                                <span className={styles.projCount}>{list.length}</span>
+                              )}
+                            </button>
+                            <div className={styles.projActions}>
+                              <button
+                                type="button"
+                                className={styles.rowActionBtn}
+                                title="Aus Archiv holen"
+                                aria-label="Aus Archiv holen"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void onUpdateWorkspace(ws.id, { archived: false });
+                                }}
+                              >
+                                <ArchiveIcon size={12.5} />
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.rowActionBtn}
+                                data-round="true"
+                                data-active={String(isMenuOpen)}
+                                data-menu-trigger="true"
+                                aria-haspopup="menu"
+                                aria-expanded={isMenuOpen}
+                                title={`Projekt-Optionen (${ws.name})`}
+                                aria-label={`Projekt-Optionen (${ws.name})`}
+                                onClick={(e) => handleOpenMenu('workspace', ws.id, e)}
+                              >
+                                <MoreVerticalIcon size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  {grouped.archivedSessions.length > 0 && (
+                    <>
+                      {grouped.archivedWorkspaces.length > 0 && (
+                        <div className={styles.archiveSubLabel}>Sessions</div>
+                      )}
+                      {grouped.archivedSessions.map((sess) =>
+                        renderSessionRow(sess, { showCwdTitle: true, archived: true }),
+                      )}
+                    </>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -281,6 +690,186 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           </button>
         </div>
       </div>
+
+      {openMenu && menuWorkspace && (
+        <div
+          ref={menuRef}
+          role="menu"
+          className={styles.contextMenu}
+          style={{ top: openMenu.top, left: openMenu.left }}
+        >
+          <div className={styles.contextMenuHeader} title={menuWorkspace.path}>
+            {menuWorkspace.name}
+          </div>
+          {!menuWorkspace.archived && (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.contextMenuItem}
+              onClick={() => {
+                setOpenMenu(null);
+                expandGroup(menuWorkspace.id);
+                onNewSessionInWorkspace(menuWorkspace);
+              }}
+            >
+              <span className={styles.contextMenuItemIcon}>
+                <PlusIcon size={13} />
+              </span>
+              <span>Neue Session</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              void onUpdateWorkspace(menuWorkspace.id, { pinned: !menuWorkspace.pinned });
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <PinIcon size={13} filled={Boolean(menuWorkspace.pinned)} />
+            </span>
+            <span>{menuWorkspace.pinned ? 'Loslösen' : 'Anpinnen'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => startRename('workspace', menuWorkspace.id, menuWorkspace.name)}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <EditIcon size={13} />
+            </span>
+            <span>Umbenennen</span>
+          </button>
+
+          <div className={styles.contextMenuSep} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              onOpenWorkspaceHost(menuWorkspace);
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <ServerIcon size={13} />
+            </span>
+            <span>Worktrees &amp; Host…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              onOpenWorkspaceSettings(menuWorkspace, 'prompt');
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <PromptIcon size={13} />
+            </span>
+            <span>Projekt-Prompt…</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              onOpenWorkspaceSettings(menuWorkspace, 'extensions');
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <PackageIcon size={13} />
+            </span>
+            <span>Projekt-Extensions…</span>
+          </button>
+
+          <div className={styles.contextMenuSep} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              void onUpdateWorkspace(menuWorkspace.id, { archived: !menuWorkspace.archived });
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <ArchiveIcon size={13} />
+            </span>
+            <span>{menuWorkspace.archived ? 'Aus Archiv holen' : 'Archivieren'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
+            onClick={() => {
+              setOpenMenu(null);
+              void onRemoveWorkspace(menuWorkspace.id);
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <TrashIcon size={13} />
+            </span>
+            <span>Aus Liste entfernen</span>
+          </button>
+        </div>
+      )}
+
+      {openMenu && menuSession && (
+        <div
+          ref={menuRef}
+          role="menu"
+          className={styles.contextMenu}
+          style={{ top: openMenu.top, left: openMenu.left }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => startRename('session', menuSession.id, sessionLabel(menuSession))}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <EditIcon size={13} />
+            </span>
+            <span>Umbenennen</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              void onUpdateSessionMeta(menuSession.id, { pinned: !menuSession.pinned });
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <PinIcon size={13} filled={Boolean(menuSession.pinned)} />
+            </span>
+            <span>{menuSession.pinned ? 'Loslösen' : 'Anpinnen'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              setOpenMenu(null);
+              void onUpdateSessionMeta(menuSession.id, { archived: !menuSession.archived });
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <ArchiveIcon size={13} />
+            </span>
+            <span>{menuSession.archived ? 'Aus Archiv holen' : 'Archivieren'}</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 });

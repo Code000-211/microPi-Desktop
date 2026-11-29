@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { formatShortcut, type KeybindingMap } from '../lib/keybindings';
-import { GearIcon, PlusIcon, RightPanelIcon, SidebarIcon } from './Icons';
+import { GearIcon, RightPanelIcon, SidebarIcon } from './Icons';
 import styles from './AppShell.module.css';
 
 interface TopBarProps {
@@ -13,7 +13,6 @@ interface TopBarProps {
   runningJobs: number;
   bindings: KeybindingMap;
   onToggleSidebar: () => void;
-  onNewSession: () => void;
   onOpenHostModal: () => void;
   onOpenJobs: () => void;
   onToggleRight: () => void;
@@ -30,7 +29,6 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   runningJobs,
   bindings,
   onToggleSidebar,
-  onNewSession,
   onOpenHostModal,
   onOpenJobs,
   onToggleRight,
@@ -47,18 +45,6 @@ export const TopBar: React.FC<TopBarProps> = memo(({
       >
         <SidebarIcon />
       </button>
-      <button
-        type="button"
-        className="dsh-icon-btn"
-        title={`Neue Session (${formatShortcut(bindings.newSession)})`}
-        onClick={onNewSession}
-      >
-        <PlusIcon />
-      </button>
-      <div className={styles.brand}>
-        <span className={styles.brandBadge}>µ</span>
-        <span className={styles.brandTitle}>microPi</span>
-      </div>
     </div>
 
     <button

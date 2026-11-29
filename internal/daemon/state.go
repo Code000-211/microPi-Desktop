@@ -20,6 +20,15 @@ type Workspace struct {
 	Path     string    `json:"path"`
 	AddedAt  time.Time `json:"addedAt"`
 	LastUsed time.Time `json:"lastUsed"`
+	Pinned   bool      `json:"pinned,omitempty"`
+	Archived bool      `json:"archived,omitempty"`
+}
+
+// WorkspacePatch carries partial updates for a registered workspace.
+type WorkspacePatch struct {
+	Name     *string `json:"name,omitempty"`
+	Pinned   *bool   `json:"pinned,omitempty"`
+	Archived *bool   `json:"archived,omitempty"`
 }
 
 // WorktreeLink maps a created git worktree directory back to its parent workspace.
@@ -42,10 +51,12 @@ type UIPrefs struct {
 
 // AppState is the persisted sidecar state stored under ~/.micropi/app/state.json.
 type AppState struct {
-	Workspaces []Workspace    `json:"workspaces"`
-	Worktrees  []WorktreeLink `json:"worktrees"`
-	LastHost   string         `json:"lastHost,omitempty"`
-	Prefs      UIPrefs        `json:"prefs"`
+	Workspaces       []Workspace    `json:"workspaces"`
+	Worktrees        []WorktreeLink `json:"worktrees"`
+	PinnedSessions   []string       `json:"pinnedSessions,omitempty"`
+	ArchivedSessions []string       `json:"archivedSessions,omitempty"`
+	LastHost         string         `json:"lastHost,omitempty"`
+	Prefs            UIPrefs        `json:"prefs"`
 }
 
 // StateStore reads and atomically persists AppState.
@@ -93,6 +104,8 @@ func (s *StateStore) Snapshot() AppState {
 	cp := s.data
 	cp.Workspaces = slices.Clone(s.data.Workspaces)
 	cp.Worktrees = slices.Clone(s.data.Worktrees)
+	cp.PinnedSessions = slices.Clone(s.data.PinnedSessions)
+	cp.ArchivedSessions = slices.Clone(s.data.ArchivedSessions)
 	return cp
 }
 
@@ -120,6 +133,7 @@ func (s *StateStore) AddWorkspace(dir, name string) (Workspace, error) {
 	for i := range s.data.Workspaces {
 		if s.data.Workspaces[i].Path == abs {
 			s.data.Workspaces[i].LastUsed = now
+			s.data.Workspaces[i].Archived = false
 			if name != "" {
 				s.data.Workspaces[i].Name = name
 			}
@@ -136,6 +150,39 @@ func (s *StateStore) AddWorkspace(dir, name string) (Workspace, error) {
 	}
 	s.data.Workspaces = append(s.data.Workspaces, ws)
 	return ws, s.saveLocked()
+}
+
+// UpdateWorkspace applies name, pin, or archive changes to a registered workspace.
+func (s *StateStore) UpdateWorkspace(id string, patch WorkspacePatch) (Workspace, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Workspaces {
+		if s.data.Workspaces[i].ID != id {
+			continue
+		}
+		if patch.Name != nil {
+			trimmed := strings.TrimSpace(*patch.Name)
+			if trimmed == "" {
+				return Workspace{}, true, errors.New("workspace name cannot be empty")
+			}
+			s.data.Workspaces[i].Name = trimmed
+		}
+		if patch.Pinned != nil {
+			s.data.Workspaces[i].Pinned = *patch.Pinned
+			if *patch.Pinned {
+				s.data.Workspaces[i].Archived = false
+			}
+		}
+		if patch.Archived != nil {
+			s.data.Workspaces[i].Archived = *patch.Archived
+			if *patch.Archived {
+				s.data.Workspaces[i].Pinned = false
+			}
+		}
+		ws := s.data.Workspaces[i]
+		return ws, true, s.saveLocked()
+	}
+	return Workspace{}, false, nil
 }
 
 // RemoveWorkspace unregisters a workspace and its worktree metadata entries.
@@ -165,6 +212,57 @@ func (s *StateStore) GetWorkspace(id string) (Workspace, bool) {
 		}
 	}
 	return Workspace{}, false
+}
+
+// UpdateSessionMeta updates the pinned and archived flags for a session ID and persists state.
+func (s *StateStore) UpdateSessionMeta(id string, pinned, archived *bool) (bool, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, false, errors.New("session id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	setMembership := func(list *[]string, present bool) {
+		if present {
+			if !slices.Contains(*list, id) {
+				*list = append(*list, id)
+			}
+		} else {
+			*list = slices.DeleteFunc(*list, func(v string) bool { return v == id })
+		}
+	}
+
+	if pinned != nil {
+		setMembership(&s.data.PinnedSessions, *pinned)
+		if *pinned {
+			setMembership(&s.data.ArchivedSessions, false)
+		}
+	}
+	if archived != nil {
+		setMembership(&s.data.ArchivedSessions, *archived)
+		if *archived {
+			setMembership(&s.data.PinnedSessions, false)
+		}
+	}
+	isPinned := slices.Contains(s.data.PinnedSessions, id)
+	isArchived := slices.Contains(s.data.ArchivedSessions, id)
+	return isPinned, isArchived, s.saveLocked()
+}
+
+// SessionFlags returns lookup sets of pinned and archived session IDs.
+func (s *StateStore) SessionFlags() (map[string]bool, map[string]bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pinned := make(map[string]bool, len(s.data.PinnedSessions))
+	for _, id := range s.data.PinnedSessions {
+		pinned[id] = true
+	}
+	archived := make(map[string]bool, len(s.data.ArchivedSessions))
+	for _, id := range s.data.ArchivedSessions {
+		archived[id] = true
+	}
+	return pinned, archived
 }
 
 // RecordWorktree stores a worktree link for a workspace.

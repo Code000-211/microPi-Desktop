@@ -123,6 +123,25 @@ func (s *Server) handleWorkspacesAdd(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, ws)
 }
 
+func (s *Server) handleWorkspacesPatch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var patch WorkspacePatch
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	ws, found, err := s.state.UpdateWorkspace(id, patch)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
 func (s *Server) handleWorkspacesDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	removed, err := s.state.RemoveWorkspace(id)

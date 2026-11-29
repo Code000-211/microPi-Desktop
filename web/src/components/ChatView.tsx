@@ -55,6 +55,7 @@ interface ChatViewProps {
   activeTools: ActiveToolState[];
   composerRefs: string[];
   externalDraft: ExternalDraftUpdate | null;
+  composerFocusSeq?: number;
   collapseThinkingDefault: boolean;
   onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
@@ -528,6 +529,7 @@ interface ChatComposerProps {
   workflow?: WorkflowSnapshot;
   composerRefs: string[];
   externalDraft: ExternalDraftUpdate | null;
+  focusSeq?: number;
   onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
   onSend: (text: string) => void;
@@ -555,6 +557,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   workflow,
   composerRefs,
   externalDraft,
+  focusSeq,
   onSyncDraft,
   onRemoveRef,
   onSend,
@@ -571,12 +574,21 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   const [slashForceOpen, setSlashForceOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
   const syncTimerRef = useRef<number>(0);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     setDraft('');
     setSlashForceOpen(false);
     setSlashIdx(0);
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!focusSeq || readOnly) return;
+    const raf = requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusSeq, readOnly, sessionId]);
 
   useEffect(() => {
     if (!externalDraft) return;
@@ -722,6 +734,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
       )}
 
       <textarea
+        ref={textareaRef}
         className={styles.textarea}
         rows={2}
         value={draft}
@@ -884,6 +897,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   activeTools,
   composerRefs,
   externalDraft,
+  composerFocusSeq,
   collapseThinkingDefault,
   onSyncDraft,
   onRemoveRef,
@@ -994,68 +1008,41 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const contextWin = session.contextUsage?.contextWindow;
   const wf = session.workflow;
   const hasWorkflowActivity = Boolean(wf?.activeMode || wf?.deepReasoning);
-  const subagentCount = (session.jobs ?? []).filter((j) => j.kind === 'subagent').length;
 
   return (
     <div className={styles.chatWrap}>
-      {/* 68px hairline-aligned header */}
+      {/* 40px hairline-aligned header */}
       <div className={styles.chatHeader}>
-        <div className={styles.headerTop}>
-          <div className={styles.breadcrumb}>
-            <span className={styles.crumbMuted}>{workspaceName || 'Session'}</span>
-            <span style={{ color: 'var(--ink-caption)' }}>/</span>
-            <span className={styles.crumbTitle}>{displayTitle}</span>
-          </div>
-          {diffFiles.length > 0 && (
-            <button
-              type="button"
-              className={`dsh-icon-btn ${styles.diffStatBtn}`}
-              onClick={() => onOpenRight('diff')}
-              title="Änderungen öffnen"
-            >
-              <span style={{ color: 'var(--green)' }}>+{totals.added}</span>
-              <span style={{ color: 'var(--red)' }}>-{totals.removed}</span>
-            </button>
-          )}
+        <div className={styles.breadcrumb}>
+          <span className={styles.crumbMuted}>{workspaceName || 'Session'}</span>
+          <span style={{ color: 'var(--ink-caption)' }}>/</span>
+          <span className={styles.crumbTitle}>{displayTitle}</span>
         </div>
-        <div className={styles.headerBottom}>
-          <div className={styles.viewTabs}>
-            <button type="button" className={styles.viewTab} data-active="true">
-              Chat
-            </button>
-            <button
-              type="button"
-              className={styles.viewTab}
-              onClick={() => onOpenRight('diff')}
-            >
-              Änderungen{diffFiles.length > 0 ? ` (${diffFiles.length})` : ''}
-            </button>
-            <button
-              type="button"
-              className={styles.viewTab}
-              onClick={() => onOpenRight('jobs')}
-            >
-              Hub{subagentCount > 0 ? ` (${subagentCount})` : ''}
-            </button>
-            <button
-              type="button"
-              className={styles.viewTab}
-              onClick={() => onOpenRight('workflow')}
-            >
-              Workflow{wf?.activeMode ? ` (${wf.activeMode})` : ''}
-            </button>
+        {(diffFiles.length > 0 || branch) && (
+          <div className={styles.headerMeta}>
+            {diffFiles.length > 0 && (
+              <button
+                type="button"
+                className={`dsh-icon-btn ${styles.diffStatBtn}`}
+                onClick={() => onOpenRight('diff')}
+                title="Änderungen öffnen"
+              >
+                <span style={{ color: 'var(--green)' }}>+{totals.added}</span>
+                <span style={{ color: 'var(--red)' }}>-{totals.removed}</span>
+              </button>
+            )}
+            {branch && (
+              <button
+                type="button"
+                className={styles.branchLink}
+                title={branch}
+                onClick={onOpenHostModal}
+              >
+                {branch}
+              </button>
+            )}
           </div>
-          {branch && (
-            <button
-              type="button"
-              className={styles.branchLink}
-              title={branch}
-              onClick={onOpenHostModal}
-            >
-              {branch}
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
       {session.readOnly && (
@@ -1198,6 +1185,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             workflow={session.workflow}
             composerRefs={composerRefs}
             externalDraft={externalDraft}
+            focusSeq={composerFocusSeq}
             onSyncDraft={onSyncDraft}
             onRemoveRef={onRemoveRef}
             onSend={onSend}
