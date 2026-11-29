@@ -101,6 +101,8 @@ export const App: React.FC = () => {
   // Live streaming & composer state
   const [streamingText, setStreamingText] = useState('');
   const [streamingThinking, setStreamingThinking] = useState('');
+  const [thinkingActive, setThinkingActive] = useState(false);
+  const [turnThinkingSec, setTurnThinkingSec] = useState<Record<number, number>>({});
   const [activeTools, setActiveTools] = useState<ActiveToolState[]>([]);
   const [composerRefs, setComposerRefs] = useState<string[]>([]);
   const [externalDraft, setExternalDraft] = useState<ExternalDraftUpdate | null>(null);
@@ -279,6 +281,18 @@ export const App: React.FC = () => {
     let pendingText = '';
     let pendingThinking = '';
     let streamRaf = 0;
+    let thinkingStartMs = 0;
+    let thinkingElapsedMs = 0;
+
+    const currentTurnIdx = (): number => {
+      const msgs = keyStateRef.current.activeSession?.messages;
+      if (!msgs || msgs.length === 0) return 0;
+      let userTurns = 0;
+      for (const m of msgs) {
+        if (m.User || m.role === 'user') userTurns++;
+      }
+      return Math.max(0, userTurns - 1);
+    };
 
     const clearPendingStream = () => {
       pendingText = '';
@@ -287,6 +301,32 @@ export const App: React.FC = () => {
         cancelAnimationFrame(streamRaf);
         streamRaf = 0;
       }
+    };
+
+    const flushPendingThinking = () => {
+      if (!pendingThinking) return;
+      const chunk = pendingThinking;
+      pendingThinking = '';
+      setStreamingThinking((prev) => prev + chunk);
+    };
+
+    const startThinking = () => {
+      if (thinkingStartMs === 0) {
+        thinkingStartMs = Date.now();
+        setThinkingActive(true);
+      }
+    };
+
+    const finishThinking = () => {
+      flushPendingThinking();
+      if (thinkingStartMs > 0) {
+        thinkingElapsedMs += Date.now() - thinkingStartMs;
+        thinkingStartMs = 0;
+        const sec = Math.max(1, Math.round(thinkingElapsedMs / 1000));
+        const idx = currentTurnIdx();
+        setTurnThinkingSec((prev) => (prev[idx] === sec ? prev : { ...prev, [idx]: sec }));
+      }
+      setThinkingActive(false);
     };
 
     const scheduleStreamFlush = () => {
@@ -314,10 +354,13 @@ export const App: React.FC = () => {
       switch (env.type) {
         case 'snapshot': {
           clearPendingStream();
+          thinkingStartMs = 0;
+          thinkingElapsedMs = 0;
           const detail = env.payload as SessionDetail;
           setActiveSession(detail);
           setStreamingText('');
           setStreamingThinking('');
+          setThinkingActive(false);
           setActiveTools([]);
           break;
         }
@@ -326,21 +369,31 @@ export const App: React.FC = () => {
           const kind = String(ae.type ?? '');
           if (kind === 'agent_start') {
             clearPendingStream();
+            thinkingStartMs = 0;
+            thinkingElapsedMs = 0;
             setStreamingText('');
             setStreamingThinking('');
+            setThinkingActive(false);
             setActiveTools([]);
             setActiveSession((prev) => (prev ? { ...prev, running: true } : prev));
           } else if (kind === 'message_update') {
             const delta = ae.assistantMessageEvent as Record<string, unknown> | undefined;
             const dType = String(delta?.type ?? '');
-            if (dType === 'text_delta' && typeof delta?.delta === 'string') {
-              pendingText += delta.delta;
-              scheduleStreamFlush();
+            if (dType === 'thinking_start') {
+              startThinking();
             } else if (dType === 'thinking_delta' && typeof delta?.delta === 'string') {
+              startThinking();
               pendingThinking += delta.delta;
+              scheduleStreamFlush();
+            } else if (dType === 'thinking_end' || dType === 'text_start' || dType === 'toolcall_start') {
+              finishThinking();
+            } else if (dType === 'text_delta' && typeof delta?.delta === 'string') {
+              finishThinking();
+              pendingText += delta.delta;
               scheduleStreamFlush();
             }
           } else if (kind === 'message_end') {
+            finishThinking();
             clearPendingStream();
             const msg = ae.message as AgentMessage | undefined;
             setStreamingText('');
@@ -351,6 +404,7 @@ export const App: React.FC = () => {
               );
             }
           } else if (kind === 'tool_execution_start') {
+            finishThinking();
             const id = String(ae.toolCallId ?? '');
             const toolName = String(ae.toolName ?? 'tool');
             const toolLabel = typeof ae.toolLabel === 'string' && ae.toolLabel ? ae.toolLabel : undefined;
@@ -373,6 +427,7 @@ export const App: React.FC = () => {
               void deps.refreshDiff();
             }
           } else if (kind === 'agent_end' || kind === 'agent_settled') {
+            finishThinking();
             clearPendingStream();
             setStreamingText('');
             setStreamingThinking('');
@@ -415,6 +470,7 @@ export const App: React.FC = () => {
           break;
         }
         case 'prompt_error': {
+          finishThinking();
           const errMsg = String((env.payload as { error?: string })?.error ?? 'Prompt fehlgeschlagen');
           deps.showToast(errMsg, 'error');
           setActiveSession((prev) => (prev ? { ...prev, running: false } : prev));
@@ -500,6 +556,7 @@ export const App: React.FC = () => {
 
     return () => {
       clearPendingStream();
+      setThinkingActive(false);
       ws.close();
       if (wsRef.current === ws) wsRef.current = null;
     };
@@ -525,6 +582,8 @@ export const App: React.FC = () => {
         skipSnapshotRef.current = true;
         setStreamingText('');
         setStreamingThinking('');
+        setThinkingActive(false);
+        setTurnThinkingSec({});
         setActiveTools([]);
         setActiveSession(detail);
         setScreen('chat');
@@ -564,6 +623,8 @@ export const App: React.FC = () => {
         skipSnapshotRef.current = true;
         setStreamingText('');
         setStreamingThinking('');
+        setThinkingActive(false);
+        setTurnThinkingSec({});
         setActiveTools([]);
         setActiveSession(created);
         setScreen('chat');
@@ -854,6 +915,8 @@ export const App: React.FC = () => {
                 models={models}
                 streamingText={streamingText}
                 streamingThinking={streamingThinking}
+                thinkingActive={thinkingActive}
+                turnThinkingSec={turnThinkingSec}
                 activeTools={activeTools}
                 composerRefs={composerRefs}
                 externalDraft={externalDraft}

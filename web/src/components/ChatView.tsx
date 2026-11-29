@@ -45,6 +45,8 @@ interface ChatViewProps {
   models: ModelSummary[];
   streamingText: string;
   streamingThinking: string;
+  thinkingActive: boolean;
+  turnThinkingSec: Record<number, number>;
   activeTools: ActiveToolState[];
   composerRefs: string[];
   externalDraft: ExternalDraftUpdate | null;
@@ -64,9 +66,8 @@ interface ChatViewProps {
 
 interface ProcessStep {
   id: string;
-  kind: 'thinking' | 'tool';
-  label: string;
   toolName?: string;
+  label: string;
   detail?: string;
   running?: boolean;
   isError?: boolean;
@@ -75,7 +76,10 @@ interface ProcessStep {
 
 interface DisplayTurn {
   id: string;
+  index: number;
   userText: string;
+  thinkingBlocks: string[];
+  thinkingLive?: boolean;
   steps: ProcessStep[];
   assistantMarkdown: string;
   running?: boolean;
@@ -166,9 +170,12 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
   for (let i = 0; i < messages.length; i++) {
     const m = normalizeMessage(messages[i]);
     if (m.role === 'user') {
+      const idx = turns.length;
       cur = {
-        id: `turn-${turns.length}`,
+        id: `turn-${idx}`,
+        index: idx,
         userText: extractPlainText(m.content),
+        thinkingBlocks: [],
         steps: [],
         assistantMarkdown: '',
       };
@@ -177,7 +184,15 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
     }
     if (m.role === 'assistant') {
       if (!cur) {
-        cur = { id: `turn-${turns.length}`, userText: '', steps: [], assistantMarkdown: '' };
+        const idx = turns.length;
+        cur = {
+          id: `turn-${idx}`,
+          index: idx,
+          userText: '',
+          thinkingBlocks: [],
+          steps: [],
+          assistantMarkdown: '',
+        };
         turns.push(cur);
       }
       if (typeof m.content === 'string') {
@@ -186,12 +201,8 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
         for (let bi = 0; bi < m.content.length; bi++) {
           const b = m.content[bi];
           if (b.type === 'thinking' && b.thinking) {
-            cur.steps.push({
-              id: `think-${i}-${bi}`,
-              kind: 'thinking',
-              label: 'Überlegung',
-              detail: b.thinking,
-            });
+            const trimmed = b.thinking.trim();
+            if (trimmed) cur.thinkingBlocks.push(trimmed);
           } else if (b.type === 'toolCall' && b.name) {
             const { label, fileHint } = summarizeToolArgs(b.name, b.arguments);
             const res = b.id ? resultMap.get(b.id) : undefined;
@@ -199,7 +210,6 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
             const detail = [argStr, res?.text].filter(Boolean).join('\n\n---\n\n');
             cur.steps.push({
               id: b.id ?? `tool-${i}-${bi}`,
-              kind: 'tool',
               toolName: b.name,
               label,
               detail,
@@ -221,37 +231,32 @@ function attachLiveOverlay(
   settled: DisplayTurn[],
   streamingText: string,
   streamingThinking: string,
+  thinkingActive: boolean,
   activeTools: ActiveToolState[],
   running: boolean,
 ): DisplayTurn[] {
-  if (!running && !streamingText && !streamingThinking && activeTools.length === 0) {
+  if (!running && !streamingText && !streamingThinking && !thinkingActive && activeTools.length === 0) {
     return settled;
   }
   const extraSteps: ProcessStep[] = [];
-  if (streamingThinking) {
-    extraSteps.push({
-      id: 'live-thinking',
-      kind: 'thinking',
-      label: 'Denkt nach…',
-      detail: streamingThinking,
-      running: true,
-    });
-  }
   for (const t of activeTools) {
     extraSteps.push({
       id: `live-${t.toolCallId}`,
-      kind: 'tool',
       toolName: t.toolName,
       label: t.toolLabel || `${t.toolName} läuft…`,
       detail: [t.argsText, t.partialText].filter(Boolean).join('\n\n'),
       running: true,
     });
   }
+  const liveThinking = streamingThinking.trim();
   if (settled.length === 0) {
     return [
       {
-        id: 'turn-live',
+        id: 'turn-0',
+        index: 0,
         userText: '',
+        thinkingBlocks: liveThinking ? [liveThinking] : [],
+        thinkingLive: thinkingActive,
         steps: extraSteps,
         assistantMarkdown: streamingText,
         running: true,
@@ -263,6 +268,8 @@ function attachLiveOverlay(
   const mergedLast: DisplayTurn = {
     ...last,
     running: true,
+    thinkingLive: thinkingActive,
+    thinkingBlocks: liveThinking ? [...last.thinkingBlocks, liveThinking] : last.thinkingBlocks,
     steps: extraSteps.length > 0 ? [...last.steps, ...extraSteps] : last.steps,
     assistantMarkdown: streamingText
       ? [last.assistantMarkdown, streamingText].filter(Boolean).join('\n\n')
@@ -276,7 +283,7 @@ function iconForStep(step: ProcessStep): React.ReactNode {
   if (n === 'edit' || n === 'write') return <EditIcon />;
   if (n === 'bash' || n === 'wait') return <TerminalIcon />;
   if (n.includes('search') || n === 'grep' || n === 'find' || n === 'read') return <SearchIcon />;
-  if (!step.running && !step.isError && step.kind === 'tool') {
+  if (!step.running && !step.isError) {
     return <CheckIcon />;
   }
   return <SearchIcon />;
@@ -285,6 +292,7 @@ function iconForStep(step: ProcessStep): React.ReactNode {
 interface TurnItemProps {
   turn: DisplayTurn;
   collapseThinkingDefault: boolean;
+  thinkingDurationSec?: number;
   workingMessage?: string | null;
   setRef: (id: string, el: HTMLDivElement | null) => void;
   onOpenFile: (filePath: string) => void;
@@ -294,23 +302,48 @@ interface TurnItemProps {
 const TurnItem: React.FC<TurnItemProps> = memo(({
   turn,
   collapseThinkingDefault,
+  thinkingDurationSec,
   workingMessage,
   setRef,
   onOpenFile,
   onMarkdownClick,
 }) => {
-  const [expandedOverride, setExpandedOverride] = useState<boolean | undefined>(undefined);
+  const [thinkingOverride, setThinkingOverride] = useState<boolean | undefined>(undefined);
+  const [stepsOverride, setStepsOverride] = useState<boolean | undefined>(undefined);
   const [openStepDetail, setOpenStepDetail] = useState<Record<string, boolean>>({});
+  const thinkingBodyRef = useRef<HTMLDivElement | null>(null);
+  const thinkingPinnedRef = useRef(true);
 
-  const expanded =
-    expandedOverride !== undefined
-      ? expandedOverride
-      : Boolean(turn.running) || !collapseThinkingDefault;
+  const hasThinking = turn.thinkingBlocks.length > 0 || Boolean(turn.thinkingLive);
+  // Streams open while thinking is active (unless hideThinkingBlock is enabled); auto-collapses to 1 line when answer/tools start.
+  const thinkingOpen =
+    thinkingOverride !== undefined
+      ? thinkingOverride
+      : Boolean(turn.thinkingLive) && !collapseThinkingDefault;
+
+  const stepsExpanded =
+    stepsOverride !== undefined ? stepsOverride : Boolean(turn.running);
+
+  useEffect(() => {
+    if (!turn.thinkingLive || !thinkingOpen || !thinkingPinnedRef.current) return;
+    const el = thinkingBodyRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [turn.thinkingLive, turn.thinkingBlocks, thinkingOpen]);
 
   const renderedHtml = useMemo(
     () => (turn.assistantMarkdown ? renderMarkdown(turn.assistantMarkdown) : ''),
     [turn.assistantMarkdown],
   );
+
+  const thinkingLabel = turn.thinkingLive
+    ? 'Denkt nach…'
+    : thinkingDurationSec && thinkingDurationSec > 0
+      ? `Gedacht · ${thinkingDurationSec} s`
+      : turn.thinkingBlocks.length > 1
+        ? 'Überlegungen'
+        : 'Überlegung';
 
   return (
     <div
@@ -323,29 +356,73 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
         </div>
       )}
 
-      {(turn.steps.length > 0 || renderedHtml || turn.running) && (
+      {(hasThinking || turn.steps.length > 0 || renderedHtml || turn.running) && (
         <div className={styles.assistantBlock}>
+          {hasThinking && (
+            <div className={styles.thinkingWrap}>
+              <button
+                type="button"
+                className={styles.thinkingToggle}
+                onClick={() => setThinkingOverride(!thinkingOpen)}
+              >
+                <span className={styles.leadBox}>
+                  <ChevronRightIcon
+                    style={{
+                      transform: thinkingOpen ? 'rotate(90deg)' : undefined,
+                    }}
+                  />
+                </span>
+                <span className={turn.thinkingLive ? 'shimmer' : undefined}>
+                  {thinkingLabel}
+                </span>
+              </button>
+
+              {thinkingOpen && turn.thinkingBlocks.length > 0 && (
+                <div
+                  ref={thinkingBodyRef}
+                  onScroll={() => {
+                    const el = thinkingBodyRef.current;
+                    if (!el) return;
+                    thinkingPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                  }}
+                  className={
+                    turn.thinkingLive
+                      ? `${styles.thinkingBody} ${styles.thinkingBodyLive} dsh-scroll`
+                      : styles.thinkingBody
+                  }
+                >
+                  {turn.thinkingBlocks.map((block, idx) => (
+                    <React.Fragment key={idx}>
+                      {idx > 0 && <hr className={styles.thinkingSep} />}
+                      {block}
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {turn.steps.length > 0 && (
             <div className={styles.procWrap}>
               <button
                 type="button"
                 className={`${styles.procRow} ${styles.procSummary}`}
-                onClick={() => setExpandedOverride(!expanded)}
+                onClick={() => setStepsOverride(!stepsExpanded)}
               >
                 <span className={styles.leadBox}>
                   <ChevronRightIcon
                     style={{
-                      transform: expanded ? 'rotate(90deg)' : undefined,
+                      transform: stepsExpanded ? 'rotate(90deg)' : undefined,
                     }}
                   />
                 </span>
-                <span className={turn.running ? 'shimmer' : undefined}>
+                <span className={turn.running && !turn.thinkingLive ? 'shimmer' : undefined}>
                   {turn.steps.length === 1 ? '1 Schritt' : `${turn.steps.length} Schritte`}
                   {turn.running && workingMessage ? ` · ${workingMessage}` : ''}
                 </span>
               </button>
 
-              {expanded && (
+              {stepsExpanded && (
                 <div className={styles.procList}>
                   {turn.steps.map((step) => {
                     const showDetail = Boolean(openStepDetail[step.id]);
@@ -372,7 +449,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                               style={{
                                 color: step.isError
                                   ? 'var(--red)'
-                                  : step.kind === 'tool' && !step.running
+                                  : !step.running
                                     ? 'var(--ink-tertiary)'
                                     : undefined,
                               }}
@@ -402,7 +479,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
             </div>
           )}
 
-          {turn.running && turn.steps.length === 0 && !renderedHtml && (
+          {turn.running && !hasThinking && turn.steps.length === 0 && !renderedHtml && (
             <div className={styles.procRow}>
               <span className="shimmer">{workingMessage || 'µPi arbeitet…'}</span>
             </div>
@@ -696,6 +773,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   models,
   streamingText,
   streamingThinking,
+  thinkingActive,
+  turnThinkingSec,
   activeTools,
   composerRefs,
   externalDraft,
@@ -729,10 +808,11 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         settledTurns,
         streamingText,
         streamingThinking,
+        thinkingActive,
         activeTools,
         session.running,
       ),
-    [settledTurns, streamingText, streamingThinking, activeTools, session.running],
+    [settledTurns, streamingText, streamingThinking, thinkingActive, activeTools, session.running],
   );
 
   useEffect(() => {
@@ -749,7 +829,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
       if (el) el.scrollTop = el.scrollHeight;
     });
     return () => cancelAnimationFrame(scrollRafRef.current);
-  }, [turns.length, streamingText, activeTools.length]);
+  }, [turns.length, streamingText, streamingThinking, activeTools.length]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -899,6 +979,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
               key={turn.id}
               turn={turn}
               collapseThinkingDefault={collapseThinkingDefault}
+              thinkingDurationSec={turnThinkingSec[turn.index]}
               workingMessage={turn.running ? session.ui?.workingMessage : undefined}
               setRef={setTurnRef}
               onOpenFile={handleOpenFile}
