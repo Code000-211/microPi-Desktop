@@ -1,0 +1,217 @@
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Workspace is a registered local repository or directory tracked by the desktop app.
+type Workspace struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Path     string    `json:"path"`
+	AddedAt  time.Time `json:"addedAt"`
+	LastUsed time.Time `json:"lastUsed"`
+}
+
+// WorktreeLink maps a created git worktree directory back to its parent workspace.
+type WorktreeLink struct {
+	WorkspaceID string    `json:"workspaceId"`
+	Branch      string    `json:"branch"`
+	BaseBranch  string    `json:"baseBranch,omitempty"`
+	Path        string    `json:"path"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// UIPrefs stores lightweight desktop preferences outside microPi's CLI settings.json.
+type UIPrefs struct {
+	Theme          string `json:"theme,omitempty"`          // "system" | "dark" | "light"
+	FontSize       int    `json:"fontSize,omitempty"`       // 12..18
+	Notifications  *bool  `json:"notifications,omitempty"`  // default true
+	SidebarHidden  *bool  `json:"sidebarHidden,omitempty"`  // default false
+	RightPanelOpen *bool  `json:"rightPanelOpen,omitempty"` // default true
+}
+
+// AppState is the persisted sidecar state stored under ~/.micropi/app/state.json.
+type AppState struct {
+	Workspaces []Workspace    `json:"workspaces"`
+	Worktrees  []WorktreeLink `json:"worktrees"`
+	LastHost   string         `json:"lastHost,omitempty"`
+	Prefs      UIPrefs        `json:"prefs"`
+}
+
+// StateStore reads and atomically persists AppState.
+type StateStore struct {
+	mu   sync.RWMutex
+	path string
+	data AppState
+}
+
+// NewStateStore loads existing sidecar state from path or initializes an empty store.
+func NewStateStore(path string) (*StateStore, error) {
+	s := &StateStore{
+		path: path,
+		data: AppState{
+			Workspaces: []Workspace{},
+			Worktrees:  []WorktreeLink{},
+		},
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return nil, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return s, nil
+	}
+	if err := json.Unmarshal(raw, &s.data); err != nil {
+		return nil, err
+	}
+	if s.data.Workspaces == nil {
+		s.data.Workspaces = []Workspace{}
+	}
+	if s.data.Worktrees == nil {
+		s.data.Worktrees = []WorktreeLink{}
+	}
+	return s, nil
+}
+
+// Snapshot returns a deep copy of the current state.
+func (s *StateStore) Snapshot() AppState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cp := s.data
+	cp.Workspaces = slices.Clone(s.data.Workspaces)
+	cp.Worktrees = slices.Clone(s.data.Worktrees)
+	return cp
+}
+
+// AddWorkspace registers dir (deduplicated by cleaned absolute path) and persists state.
+func (s *StateStore) AddWorkspace(dir, name string) (Workspace, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	abs = filepath.Clean(abs)
+	info, err := os.Stat(abs)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if !info.IsDir() {
+		return Workspace{}, errors.New("workspace path is not a directory")
+	}
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(abs)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range s.data.Workspaces {
+		if s.data.Workspaces[i].Path == abs {
+			s.data.Workspaces[i].LastUsed = now
+			if name != "" {
+				s.data.Workspaces[i].Name = name
+			}
+			ws := s.data.Workspaces[i]
+			return ws, s.saveLocked()
+		}
+	}
+	ws := Workspace{
+		ID:       uuid.NewString(),
+		Name:     name,
+		Path:     abs,
+		AddedAt:  now,
+		LastUsed: now,
+	}
+	s.data.Workspaces = append(s.data.Workspaces, ws)
+	return ws, s.saveLocked()
+}
+
+// RemoveWorkspace unregisters a workspace and its worktree metadata entries.
+func (s *StateStore) RemoveWorkspace(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := len(s.data.Workspaces)
+	s.data.Workspaces = slices.DeleteFunc(s.data.Workspaces, func(w Workspace) bool {
+		return w.ID == id
+	})
+	if len(s.data.Workspaces) == before {
+		return false, nil
+	}
+	s.data.Worktrees = slices.DeleteFunc(s.data.Worktrees, func(wt WorktreeLink) bool {
+		return wt.WorkspaceID == id
+	})
+	return true, s.saveLocked()
+}
+
+// GetWorkspace returns a workspace by ID.
+func (s *StateStore) GetWorkspace(id string) (Workspace, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, w := range s.data.Workspaces {
+		if w.ID == id {
+			return w, true
+		}
+	}
+	return Workspace{}, false
+}
+
+// RecordWorktree stores a worktree link for a workspace.
+func (s *StateStore) RecordWorktree(link WorktreeLink) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	link.Path = filepath.Clean(link.Path)
+	if link.CreatedAt.IsZero() {
+		link.CreatedAt = time.Now().UTC()
+	}
+	s.data.Worktrees = slices.DeleteFunc(s.data.Worktrees, func(wt WorktreeLink) bool {
+		return wt.Path == link.Path
+	})
+	s.data.Worktrees = append(s.data.Worktrees, link)
+	return s.saveLocked()
+}
+
+// RemoveWorktreeRecord drops a worktree metadata entry by path.
+func (s *StateStore) RemoveWorktreeRecord(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean := filepath.Clean(path)
+	s.data.Worktrees = slices.DeleteFunc(s.data.Worktrees, func(wt WorktreeLink) bool {
+		return wt.Path == clean
+	})
+	return s.saveLocked()
+}
+
+// UpdatePrefs updates UIPrefs and persists them.
+func (s *StateStore) UpdatePrefs(fn func(*UIPrefs)) (UIPrefs, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(&s.data.Prefs)
+	return s.data.Prefs, s.saveLocked()
+}
+
+func (s *StateStore) saveLocked() error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(s.data, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}

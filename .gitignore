@@ -1,0 +1,8 @@
+/upi-daemon
+/upi-desktop
+/bin/
+web/node_modules/
+web/dist/
+desktop/src-tauri/target/
+*.log
+.DS_Store

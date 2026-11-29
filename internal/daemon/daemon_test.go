@@ -1,0 +1,765 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/agent"
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/gofrs/flock"
+	"github.com/gorilla/websocket"
+)
+
+func newTestServer(t *testing.T, opts Options) (*Server, *httptest.Server) {
+	t.Helper()
+	if opts.AgentDir == "" {
+		opts.AgentDir = filepath.Join(t.TempDir(), "agent")
+	}
+	if opts.Token == "" {
+		opts.Token = "test-secret-token"
+	}
+	if opts.WebFS == nil {
+		opts.WebFS = fstest.MapFS{
+			"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>upi-test</title>")},
+		}
+	}
+	srv, err := NewServer(opts)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		ts.Close()
+		srv.Close()
+	})
+	return srv, ts
+}
+
+func doReq(t *testing.T, method, url, token string, body any) *http.Response {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func decodeJSON(t *testing.T, resp *http.Response, dst any) {
+	t.Helper()
+	defer func() { _ = resp.Body.Close() }()
+	if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+}
+
+func TestAuthAndCORS(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok-123"})
+
+	// Health and static root are accessible without a token.
+	resp := doReq(t, http.MethodGet, ts.URL+"/api/health", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/health = %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = doReq(t, http.MethodGet, ts.URL+"/", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// Protected API rejects missing or wrong token.
+	resp = doReq(t, http.MethodGet, ts.URL+"/api/info", "", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/info without token = %d, want 401", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = doReq(t, http.MethodGet, ts.URL+"/api/info", "wrong", nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/info wrong token = %d, want 401", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = doReq(t, http.MethodGet, ts.URL+"/api/info", "tok-123", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/info valid token = %d, want 200", resp.StatusCode)
+	}
+	var info map[string]string
+	decodeJSON(t, resp, &info)
+	if info["microPiVersion"] != coding.MicroPiVersion {
+		t.Fatalf("microPiVersion = %q, want %q", info["microPiVersion"], coding.MicroPiVersion)
+	}
+
+	// CORS allows loopback and tauri origins, denies external origins.
+	req, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/info", nil)
+	req.Header.Set("Origin", "tauri://localhost")
+	corsResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if corsResp.StatusCode != http.StatusNoContent || corsResp.Header.Get("Access-Control-Allow-Origin") != "tauri://localhost" {
+		t.Fatalf("CORS tauri preflight failed: status=%d allow=%q", corsResp.StatusCode, corsResp.Header.Get("Access-Control-Allow-Origin"))
+	}
+	_ = corsResp.Body.Close()
+
+	req2, _ := http.NewRequest(http.MethodOptions, ts.URL+"/api/info", nil)
+	req2.Header.Set("Origin", "https://evil.example")
+	corsResp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := corsResp2.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected empty ACAO for untrusted origin, got %q", got)
+	}
+	_ = corsResp2.Body.Close()
+}
+
+func TestStateStorePersistence(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "app", "state.json")
+	repoDir := t.TempDir()
+
+	st, err := NewStateStore(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.AddWorkspace(repoDir, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Adding the same directory deduplicates and keeps the same ID.
+	ws2, err := st.AddWorkspace(repoDir, "demo-renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws2.ID != ws.ID || ws2.Name != "demo-renamed" {
+		t.Fatalf("expected deduped workspace id=%s, got %+v", ws.ID, ws2)
+	}
+	if err := st.RecordWorktree(WorktreeLink{WorkspaceID: ws.ID, Branch: "feat/a", Path: filepath.Join(repoDir, ".wt/feat-a")}); err != nil {
+		t.Fatal(err)
+	}
+	hide := true
+	if _, err := st.UpdatePrefs(func(p *UIPrefs) {
+		p.Theme = "dark"
+		p.SidebarHidden = &hide
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := NewStateStore(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := reloaded.Snapshot()
+	if len(snap.Workspaces) != 1 || len(snap.Worktrees) != 1 || snap.Prefs.Theme != "dark" || snap.Prefs.SidebarHidden == nil || !*snap.Prefs.SidebarHidden {
+		t.Fatalf("unexpected reloaded state: %+v", snap)
+	}
+	removed, err := reloaded.RemoveWorkspace(ws.ID)
+	if err != nil || !removed {
+		t.Fatalf("RemoveWorkspace = (%v, %v)", removed, err)
+	}
+	if snap := reloaded.Snapshot(); len(snap.Workspaces) != 0 || len(snap.Worktrees) != 0 {
+		t.Fatalf("expected workspaces and worktrees cleared, got %+v", snap)
+	}
+}
+
+func TestSessionLockerAndReadOnlyTakeover(t *testing.T) {
+	lockTarget := filepath.Join(t.TempDir(), "s1.jsonl")
+	l1 := NewSessionLocker()
+	defer l1.Close()
+	l2 := NewSessionLocker()
+	defer l2.Close()
+
+	ok, err := l1.TryAcquire(lockTarget)
+	if err != nil || !ok {
+		t.Fatalf("l1.TryAcquire = (%v, %v)", ok, err)
+	}
+	ok2, err := l2.TryAcquire(lockTarget)
+	if err != nil || ok2 {
+		t.Fatalf("l2.TryAcquire while l1 holds lock = (%v, %v), want (false, nil)", ok2, err)
+	}
+	l1.Release(lockTarget)
+	ok2, err = l2.TryAcquire(lockTarget)
+	if err != nil || !ok2 {
+		t.Fatalf("l2.TryAcquire after l1 release = (%v, %v), want (true, nil)", ok2, err)
+	}
+	l2.Release(lockTarget)
+
+	// End-to-end read-only fallback + takeover through Server HTTP handlers.
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	cwd := t.TempDir()
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      cwd,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendSessionInfo("CLI Active Session"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{
+			Role:      agent.RoleUser,
+			Content:   ai.UserText("hello from cli"),
+			Timestamp: time.Now().UnixMilli(),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessionPath := sm.Path()
+	sessionID := sm.ID()
+	svcs.Close()
+
+	// Simulate an active upi CLI holding the advisory flock.
+	extLock := flock.New(LockPath(sessionPath))
+	locked, err := extLock.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("external flock failed: %v %v", locked, err)
+	}
+	defer func() { _ = extLock.Unlock() }()
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	resp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+sessionID, "tok", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET locked session = %d, want 200", resp.StatusCode)
+	}
+	var detail map[string]any
+	decodeJSON(t, resp, &detail)
+	if detail["readOnly"] != true || detail["name"] != "CLI Active Session" {
+		t.Fatalf("expected read-only session detail, got %+v", detail)
+	}
+
+	// Attempting to send a prompt while locked must return 423 Locked.
+	promptResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+sessionID+"/prompt", "tok", map[string]string{"prompt": "hi"})
+	if promptResp.StatusCode != http.StatusLocked {
+		t.Fatalf("POST prompt on read-only session = %d, want 423", promptResp.StatusCode)
+	}
+	_ = promptResp.Body.Close()
+
+	// Release external CLI lock and upgrade via takeover.
+	_ = extLock.Unlock()
+	takeoverResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+sessionID+"/takeover", "tok", nil)
+	if takeoverResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST takeover = %d, want 200", takeoverResp.StatusCode)
+	}
+	var taken map[string]any
+	decodeJSON(t, takeoverResp, &taken)
+	if taken["readOnly"] != false {
+		t.Fatalf("expected writable session after takeover, got %+v", taken)
+	}
+}
+
+func TestParseSSHConfig(t *testing.T) {
+	dir := t.TempDir()
+	confD := filepath.Join(dir, "config.d")
+	if err := os.MkdirAll(confD, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(confD, "gpu.conf"), []byte(`
+Host gpu-box
+  HostName 10.0.0.42
+  User cuda
+  Port 2222
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mainCfg := filepath.Join(dir, "config")
+	if err := os.WriteFile(mainCfg, []byte(`
+Include config.d/*.conf
+
+Host *
+  ServerAliveInterval 30
+
+Host dev-vm prod-? !excluded
+  HostName 192.168.1.10
+  User alice
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hosts, err := ParseSSHConfig(mainCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("expected 2 concrete hosts, got %+v", hosts)
+	}
+	if hosts[0].Alias != "gpu-box" || hosts[0].HostName != "10.0.0.42" || hosts[0].User != "cuda" || hosts[0].Port != 2222 {
+		t.Fatalf("unexpected host[0]: %+v", hosts[0])
+	}
+	if hosts[1].Alias != "dev-vm" || hosts[1].HostName != "192.168.1.10" || hosts[1].User != "alice" {
+		t.Fatalf("unexpected host[1]: %+v", hosts[1])
+	}
+
+	missing, err := ParseSSHConfig(filepath.Join(dir, "nonexistent"))
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("expected empty slice on missing config, got (%+v, %v)", missing, err)
+	}
+}
+
+func TestWebUIContextBridge(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		events   []wsEnvelope
+		reqReady = make(chan UIRequest, 4)
+	)
+	ui := NewWebUIContext(func(msgType string, payload any) {
+		mu.Lock()
+		events = append(events, wsEnvelope{Type: msgType, Payload: payload})
+		mu.Unlock()
+		if msgType == "ui_request" {
+			if req, ok := payload.(UIRequest); ok {
+				reqReady <- req
+			}
+		}
+	})
+
+	// Widget & status with ANSI stripping.
+	ui.SetWidget("plan", []string{"\x1b[32mStep 1\x1b[0m", "Step 2"}, &extension.ExtensionWidgetOptions{Placement: extension.WidgetPlacementAboveEditor})
+	ui.SetStatus("ext", "\x1b[36mready\x1b[0m")
+	ui.SetWorkingMessage("\x1b[33mIndexing\x1b[0m")
+	ui.SetTitle("Build")
+	ui.SetEditorText("draft ")
+	ui.PasteToEditor("more")
+	if got := ui.GetEditorText(); got != "draft more" {
+		t.Fatalf("GetEditorText = %q, want %q", got, "draft more")
+	}
+
+	snap := ui.Snapshot()
+	if snap.Widgets["plan"].Lines[0] != "Step 1" || snap.Statuses["ext"] != "ready" || *snap.WorkingMessage != "Indexing" || snap.Title != "Build" {
+		t.Fatalf("unexpected UISnapshot: %+v", snap)
+	}
+	ui.SetWidget("plan", nil, nil)
+	ui.ClearStatus("ext")
+	ui.ClearWorkingMessage()
+	snap = ui.Snapshot()
+	if len(snap.Widgets) != 0 || len(snap.Statuses) != 0 || snap.WorkingMessage != nil {
+		t.Fatalf("expected cleared UI state, got %+v", snap)
+	}
+
+	// Blocking Select dialog resolved asynchronously.
+	selectDone := make(chan string, 1)
+	go func() {
+		choice, err := ui.Select(context.Background(), "Pick one", []string{"alpha", "beta"}, extension.ExtensionUIDialogOptions{})
+		if err != nil {
+			t.Errorf("Select failed: %v", err)
+			return
+		}
+		selectDone <- choice
+	}()
+	req := <-reqReady
+	if req.Kind != "select" || len(req.Options) != 2 {
+		t.Fatalf("unexpected UIRequest: %+v", req)
+	}
+	if !ui.Resolve(UIResponse{ID: req.ID, Value: "beta"}) {
+		t.Fatalf("expected Resolve to match pending ID")
+	}
+	if got := <-selectDone; got != "beta" {
+		t.Fatalf("Select returned %q, want beta", got)
+	}
+
+	// Dialog timeout cancels cleanly.
+	timeoutMs := 25.0
+	if _, err := ui.Confirm(context.Background(), "Timeout", "Wait", extension.ExtensionUIDialogOptions{Timeout: &timeoutMs}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Confirm timeout err = %v, want context.Canceled", err)
+	}
+	<-reqReady
+
+	// TUI-only Custom & RunRemoteOverlay return unavailable and notify only once.
+	if _, err := ui.Custom(context.Background(), nil, nil); !errors.Is(err, extension.ErrUIUnavailable) {
+		t.Fatalf("Custom err = %v, want ErrUIUnavailable", err)
+	}
+	if _, ok := ui.RunRemoteOverlay(extension.RemoteOverlayOptions{}, nil, nil); ok {
+		t.Fatalf("RunRemoteOverlay expected ok=false")
+	}
+
+	mu.Lock()
+	notifyCount := 0
+	for _, ev := range events {
+		if ev.Type == "ui_notify" {
+			notifyCount++
+		}
+	}
+	mu.Unlock()
+	if notifyCount != 1 {
+		t.Fatalf("expected 1 one-time TUI-only notification, got %d", notifyCount)
+	}
+}
+
+func TestSearchPiCatalog(t *testing.T) {
+	mockNPM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("text"), "keywords:pi-package") {
+			t.Errorf("missing keywords:pi-package in query: %q", r.URL.RawQuery)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"objects": []map[string]any{
+				{
+					"downloads": map[string]any{"weekly": 512},
+					"package": map[string]any{
+						"name":        "@demo/pi-theme-nord",
+						"version":     "1.2.0",
+						"description": "Nord theme",
+						"keywords":    []string{"pi-package", "pi-theme"},
+					},
+				},
+				{
+					"downloads": map[string]any{"weekly": 100},
+					"package": map[string]any{
+						"name":        "@demo/pi-ext-git",
+						"version":     "0.5.0",
+						"description": "Git tools",
+						"keywords":    []string{"pi-package", "pi-extension"},
+					},
+				},
+			},
+		})
+	}))
+	defer mockNPM.Close()
+
+	_, ts := newTestServer(t, Options{NPMRegistry: mockNPM.URL, Token: "tok"})
+	resp := doReq(t, http.MethodGet, ts.URL+"/api/packages/search?q=nord&kind=theme", "tok", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/packages/search = %d, want 200", resp.StatusCode)
+	}
+	var payload struct {
+		Packages []PiCatalogHit `json:"packages"`
+	}
+	decodeJSON(t, resp, &payload)
+	if len(payload.Packages) != 1 || payload.Packages[0].Name != "@demo/pi-theme-nord" || *payload.Packages[0].WeeklyDownloads != 512 {
+		t.Fatalf("unexpected catalog search result: %+v", payload.Packages)
+	}
+}
+
+func TestWorkspaceFilesGitDiffWorktreeAndDocsearch(t *testing.T) {
+	repo := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mustGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	mustGit("init")
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\n// QuantumFluxToken searchable symbol\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit("add", "main.go")
+	mustGit("commit", "-m", "initial")
+
+	// Add an escaping symlink inside the workspace to test symlink jail rejection.
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(repo, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "escape-dir")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ts := newTestServer(t, Options{Token: "tok"})
+
+	// Register workspace.
+	addResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": repo})
+	if addResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/workspaces = %d", addResp.StatusCode)
+	}
+	var ws Workspace
+	decodeJSON(t, addResp, &ws)
+
+	// Path traversal and symlink escapes must be rejected.
+	for _, bad := range []string{"../secret.txt", "escape.txt"} {
+		r := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/file?path="+bad, "tok", nil)
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("GET file %q = %d, want 400", bad, r.StatusCode)
+		}
+		_ = r.Body.Close()
+	}
+	putEscape := doReq(t, http.MethodPut, ts.URL+"/api/workspaces/"+ws.ID+"/file", "tok", map[string]string{
+		"path":    "escape-dir/pwn.txt",
+		"content": "nope",
+	})
+	if putEscape.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PUT file through escaping symlink dir = %d, want 400", putEscape.StatusCode)
+	}
+	_ = putEscape.Body.Close()
+
+	// Read with Chroma highlight + write update + untracked file -> diff -> commit.
+	getResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/file?path=main.go&highlight=1", "tok", nil)
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET main.go = %d", getResp.StatusCode)
+	}
+	var filePayload map[string]any
+	decodeJSON(t, getResp, &filePayload)
+	if !strings.Contains(filePayload["highlightedHtml"].(string), "<span") {
+		t.Fatalf("expected chroma HTML spans, got %q", filePayload["highlightedHtml"])
+	}
+
+	putResp := doReq(t, http.MethodPut, ts.URL+"/api/workspaces/"+ws.ID+"/file", "tok", map[string]string{
+		"path":    "main.go",
+		"content": "package main\n\n// QuantumFluxToken searchable symbol\nfunc main() { println(\"hi\") }\n",
+	})
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT main.go = %d", putResp.StatusCode)
+	}
+	_ = putResp.Body.Close()
+
+	if err := os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("line 1\nline 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	diffResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/diff", "tok", nil)
+	if diffResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET diff = %d", diffResp.StatusCode)
+	}
+	var diffPayload struct {
+		Files []DiffFile `json:"files"`
+	}
+	decodeJSON(t, diffResp, &diffPayload)
+	if len(diffPayload.Files) < 2 {
+		t.Fatalf("expected modified + untracked files in diff, got %+v", diffPayload.Files)
+	}
+
+	commitResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/commit", "tok", map[string]any{
+		"message": "update main and add notes",
+		"paths":   []string{"main.go", "notes.txt"},
+	})
+	if commitResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST git/commit = %d", commitResp.StatusCode)
+	}
+	_ = commitResp.Body.Close()
+
+	// Docsearch query finds QuantumFluxToken in main.go.
+	searchResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/search?q=QuantumFluxToken", "tok", nil)
+	if searchResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET search = %d", searchResp.StatusCode)
+	}
+	var searchPayload struct {
+		Ready bool                      `json:"ready"`
+		Hits  []coding.ProjectSearchHit `json:"hits"`
+	}
+	decodeJSON(t, searchResp, &searchPayload)
+	if !searchPayload.Ready || len(searchPayload.Hits) == 0 || searchPayload.Hits[0].Path != "main.go" {
+		t.Fatalf("unexpected docsearch payload: %+v", searchPayload)
+	}
+
+	// Create and remove a real Git worktree.
+	wtResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]string{
+		"branch": "feat/wt-test",
+	})
+	if wtResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST worktrees = %d", wtResp.StatusCode)
+	}
+	var wt WorktreeLink
+	decodeJSON(t, wtResp, &wt)
+	if _, err := os.Stat(wt.Path); err != nil {
+		t.Fatalf("worktree dir missing: %v", err)
+	}
+
+	// Reject removing an unknown path, then remove the real worktree.
+	badDel := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"path": outside})
+	if badDel.StatusCode != http.StatusBadRequest {
+		t.Fatalf("DELETE unknown worktree = %d, want 400", badDel.StatusCode)
+	}
+	_ = badDel.Body.Close()
+
+	delWT := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"path": wt.Path, "force": true})
+	if delWT.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE worktree = %d, want 200", delWT.StatusCode)
+	}
+	_ = delWT.Body.Close()
+}
+
+func TestSettingsPromptsKeybindingsAndAuthSafety(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	cwd := t.TempDir()
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "auth.json"), []byte(`{
+  "anthropic": {"type": "api_key", "key": "sk-ant-SUPER-SECRET"},
+  "openai": {"type": "oauth", "access": "oauth-SUPER-SECRET"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte("# Rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	// Deep-merge PATCH settings + partial prefs preservation.
+	hide := true
+	p1 := doReq(t, http.MethodPatch, ts.URL+"/api/settings", "tok", map[string]any{
+		"settings": map[string]any{
+			"defaultProvider": "anthropic",
+			"compaction":      map[string]any{"enabled": true, "reserveTokens": 16384},
+		},
+		"prefs": map[string]any{"theme": "dark", "sidebarHidden": hide},
+	})
+	if p1.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH settings #1 = %d", p1.StatusCode)
+	}
+	_ = p1.Body.Close()
+
+	p2 := doReq(t, http.MethodPatch, ts.URL+"/api/settings", "tok", map[string]any{
+		"settings": map[string]any{
+			"compaction": map[string]any{"keepRecentTokens": 20000},
+		},
+		"prefs": map[string]any{"fontSize": 14},
+	})
+	if p2.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH settings #2 = %d", p2.StatusCode)
+	}
+	var merged struct {
+		Settings map[string]any `json:"settings"`
+		Prefs    UIPrefs        `json:"prefs"`
+	}
+	decodeJSON(t, p2, &merged)
+	comp := merged.Settings["compaction"].(map[string]any)
+	if comp["enabled"] != true || comp["reserveTokens"].(float64) != 16384 || comp["keepRecentTokens"].(float64) != 20000 {
+		t.Fatalf("deep merge failed: %+v", comp)
+	}
+	if merged.Prefs.Theme != "dark" || merged.Prefs.FontSize != 14 || merged.Prefs.SidebarHidden == nil || !*merged.Prefs.SidebarHidden {
+		t.Fatalf("partial prefs patch clobbered existing fields: %+v", merged.Prefs)
+	}
+
+	// Auth providers endpoint must never leak secret values.
+	authResp := doReq(t, http.MethodGet, ts.URL+"/api/auth/providers", "tok", nil)
+	if authResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/auth/providers = %d", authResp.StatusCode)
+	}
+	authRaw, _ := io.ReadAll(authResp.Body)
+	_ = authResp.Body.Close()
+	if strings.Contains(string(authRaw), "SUPER-SECRET") {
+		t.Fatalf("auth provider status leaked secret material: %s", authRaw)
+	}
+	if !strings.Contains(string(authRaw), `"anthropic"`) || !strings.Contains(string(authRaw), `"openai"`) {
+		t.Fatalf("expected anthropic and openai in auth status: %s", authRaw)
+	}
+
+	// Prompts read/write/delete + AGENTS.md discovery.
+	putP := doReq(t, http.MethodPut, ts.URL+"/api/prompts?scope=project&cwd="+cwd, "tok", map[string]string{
+		"system": "Be concise.",
+		"append": "Always run tests.",
+	})
+	if putP.StatusCode != http.StatusOK {
+		t.Fatalf("PUT prompts = %d", putP.StatusCode)
+	}
+	_ = putP.Body.Close()
+
+	getP := doReq(t, http.MethodGet, ts.URL+"/api/prompts?scope=project&cwd="+cwd, "tok", nil)
+	var prompts struct {
+		System       string   `json:"system"`
+		Append       string   `json:"append"`
+		ContextFiles []string `json:"contextFiles"`
+	}
+	decodeJSON(t, getP, &prompts)
+	if prompts.System != "Be concise." || prompts.Append != "Always run tests." || len(prompts.ContextFiles) != 1 {
+		t.Fatalf("unexpected prompts response: %+v", prompts)
+	}
+
+	// Models catalog returns builtin models without leaking credentials.
+	modelsResp := doReq(t, http.MethodGet, ts.URL+"/api/models", "tok", nil)
+	if modelsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/models = %d", modelsResp.StatusCode)
+	}
+	var modelsPayload struct {
+		Models []map[string]any `json:"models"`
+	}
+	decodeJSON(t, modelsResp, &modelsPayload)
+	if len(modelsPayload.Models) == 0 {
+		t.Fatalf("expected non-empty models catalog from microPi")
+	}
+
+	// Keybindings round-trip.
+	putK := doReq(t, http.MethodPut, ts.URL+"/api/keybindings", "tok", map[string]any{"abort": "escape"})
+	if putK.StatusCode != http.StatusOK {
+		t.Fatalf("PUT keybindings = %d", putK.StatusCode)
+	}
+	_ = putK.Body.Close()
+	getK := doReq(t, http.MethodGet, ts.URL+"/api/keybindings", "tok", nil)
+	var kb struct {
+		Keybindings map[string]any `json:"keybindings"`
+	}
+	decodeJSON(t, getK, &kb)
+	if kb.Keybindings["abort"] != "escape" {
+		t.Fatalf("unexpected keybindings: %+v", kb.Keybindings)
+	}
+}
+
+func TestLinuxPTYWebSocket(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/pty?token=tok&cols=80&rows=24&cwd=" + t.TempDir()
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial /ws/pty: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Send resize control frame, then echo a unique marker.
+	if err := conn.WriteJSON(map[string]any{"type": "resize", "cols": 100, "rows": 30}); err != nil {
+		t.Fatalf("write resize: %v", err)
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("echo PTY_MARKER_9911\n")); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var out strings.Builder
+	for !strings.Contains(out.String(), "PTY_MARKER_9911") {
+		_, chunk, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read pty output before marker (got %q): %v", out.String(), err)
+		}
+		out.Write(chunk)
+	}
+}
