@@ -86,6 +86,7 @@
   grid-area: body;
   padding: 2px 22px 22px 14px;
   overflow-y: auto;
+  contain: layout style paint;
 }
 
 .section {
@@ -259,7 +260,7 @@
   color: var(--ink-tertiary);
   font-size: 11.5px;
   cursor: pointer;
-  transition: all 100ms ease;
+  transition: background-color 80ms ease, color 80ms ease;
 }
 .extPill:hover { background: var(--bg-hover); color: var(--ink-primary); }
 .extPill[data-selected="true"] {
@@ -276,7 +277,6 @@
   padding: 7px 8px;
   margin: 0 -8px;
   border-radius: 10px;
-  transition: background-color 100ms ease;
 }
 .extRow:hover { background: var(--bg-hover); }
 
@@ -302,15 +302,14 @@
   color: var(--ink-tertiary);
 }
 
-/* Host & Worktree glass dialog */
+/* Host & Worktree dialog (no heavy backdrop-filter blur for crisp WebKitGTK FPS) */
 .glassModal {
   width: 100%;
   max-width: 450px;
   border-radius: 20px;
   overflow: hidden;
   background: var(--bg-glass);
-  -webkit-backdrop-filter: blur(36px) saturate(150%);
-  backdrop-filter: blur(36px) saturate(150%);
+  border: 0.5px solid var(--border-l3);
   box-shadow: var(--elevation-prominent);
 }
 
@@ -328,4 +327,5 @@
   gap: 14px;
   max-height: 75vh;
   overflow-y: auto;
+  contain: layout style paint;
 }

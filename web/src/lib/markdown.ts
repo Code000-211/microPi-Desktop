@@ -39,10 +39,15 @@ marked.use({
   breaks: true,
 });
 
+const MAX_MD_CACHE = 256;
+const mdCache = new Map<string, string>();
+
 export function renderMarkdown(source: string): string {
   if (!source) return '';
+  const cached = mdCache.get(source);
+  if (cached !== undefined) return cached;
   const html = marked.parse(source, { async: false });
-  return html.replace(
+  const result = html.replace(
     /(?<![">=/])(\b[a-zA-Z0-9_./-]+\.(?:go|ts|tsx|js|jsx|rs|py|c|cc|cpp|h|hpp|md|json|yaml|yml|toml|css|html|sh|sql)(?::\d+(?:-\d+)?)?\b)(?![^<]*<\/(?:code|a|pre)>)/g,
     (full) => {
       const m = FILE_REF_RE.exec(full);
@@ -51,4 +56,10 @@ export function renderMarkdown(source: string): string {
       return `<a href="#" class="upi-file-link" data-file-ref="${escapeHtml(m[1])}" data-file-line="${escapeHtml(m[2] ?? '')}">${escapeHtml(full)}</a>`;
     },
   );
+  if (mdCache.size >= MAX_MD_CACHE) {
+    const oldest = mdCache.keys().next().value;
+    if (oldest !== undefined) mdCache.delete(oldest);
+  }
+  mdCache.set(source, result);
+  return result;
 }

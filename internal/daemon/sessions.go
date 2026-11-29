@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -353,14 +355,82 @@ func (m *managedSession) detailPayload() map[string]any {
 	return out
 }
 
+type sessionsDirFingerprint struct {
+	files    int
+	totalSz  int64
+	maxMtime int64
+	hash     uint64
+}
+
+func computeSessionsFingerprint(agentDir string) sessionsDirFingerprint {
+	root := filepath.Join(agentDir, "sessions")
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return sessionsDirFingerprint{}
+	}
+	h := fnv.New64a()
+	var fp sessionsDirFingerprint
+	var scratch [8]byte
+	writeUint64 := func(v uint64) {
+		scratch[0] = byte(v)
+		scratch[1] = byte(v >> 8)
+		scratch[2] = byte(v >> 16)
+		scratch[3] = byte(v >> 24)
+		scratch[4] = byte(v >> 32)
+		scratch[5] = byte(v >> 40)
+		scratch[6] = byte(v >> 48)
+		scratch[7] = byte(v >> 56)
+		_, _ = h.Write(scratch[:])
+	}
+	for _, d := range dirs {
+		subDir := filepath.Join(root, d.Name())
+		subInfo, statErr := os.Stat(subDir)
+		if statErr != nil || !subInfo.IsDir() {
+			continue
+		}
+		entries, readErr := os.ReadDir(subDir)
+		if readErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".jsonl") {
+				continue
+			}
+			info, infoErr := entry.Info()
+			if infoErr != nil {
+				continue
+			}
+			fp.files++
+			sz := info.Size()
+			mt := info.ModTime().UnixNano()
+			fp.totalSz += sz
+			if mt > fp.maxMtime {
+				fp.maxMtime = mt
+			}
+			_, _ = h.Write([]byte(d.Name()))
+			_, _ = h.Write([]byte{'/'})
+			_, _ = h.Write([]byte(name))
+			writeUint64(uint64(sz))
+			writeUint64(uint64(mt))
+		}
+	}
+	fp.hash = h.Sum64()
+	return fp
+}
+
 // SessionHub coordinates all open coding.Session instances inside upi-daemon.
 type SessionHub struct {
 	agentDir string
 	locker   *SessionLocker
 
-	mu       sync.RWMutex
-	byID     map[string]*managedSession
-	pathToID map[string]string
+	mu         sync.RWMutex
+	byID       map[string]*managedSession
+	pathToID   map[string]string
+	idToPath   map[string]string
+	listFP     sessionsDirFingerprint
+	listCached []coding.SessionInfo
+	listValid  bool
 }
 
 // NewSessionHub creates an empty SessionHub sharing agentDir and locker.
@@ -370,7 +440,35 @@ func NewSessionHub(agentDir string, locker *SessionLocker) *SessionHub {
 		locker:   locker,
 		byID:     make(map[string]*managedSession),
 		pathToID: make(map[string]string),
+		idToPath: make(map[string]string),
 	}
+}
+
+func (h *SessionHub) listAllCached() ([]coding.SessionInfo, error) {
+	fp := computeSessionsFingerprint(h.agentDir)
+	h.mu.RLock()
+	if h.listValid && h.listFP == fp {
+		cached := h.listCached
+		h.mu.RUnlock()
+		return cached, nil
+	}
+	h.mu.RUnlock()
+
+	infos, err := coding.ListAllSessions(h.agentDir)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	h.listFP = fp
+	h.listCached = infos
+	h.listValid = true
+	for _, info := range infos {
+		if info.ID != "" && info.Path != "" {
+			h.idToPath[info.ID] = filepath.Clean(info.Path)
+		}
+	}
+	h.mu.Unlock()
+	return infos, nil
 }
 
 // List returns persisted sessions across agentDir (or filtered to cwd) merged with live status.
@@ -381,8 +479,17 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 	)
 	if cwd != "" {
 		infos, err = coding.ListSessionsForCWD(cwd, h.agentDir)
+		if err == nil {
+			h.mu.Lock()
+			for _, info := range infos {
+				if info.ID != "" && info.Path != "" {
+					h.idToPath[info.ID] = filepath.Clean(info.Path)
+				}
+			}
+			h.mu.Unlock()
+		}
 	} else {
-		infos, err = coding.ListAllSessions(h.agentDir)
+		infos, err = h.listAllCached()
 	}
 	if err != nil {
 		return nil, err
@@ -472,8 +579,11 @@ func (h *SessionHub) Create(ctx context.Context, cwd string) (*managedSession, e
 	h.mu.Lock()
 	h.byID[ms.id] = ms
 	if path != "" {
-		h.pathToID[filepath.Clean(path)] = ms.id
+		cleanPath := filepath.Clean(path)
+		h.pathToID[cleanPath] = ms.id
+		h.idToPath[ms.id] = cleanPath
 	}
+	h.listValid = false
 	h.mu.Unlock()
 	return ms, nil
 }
@@ -492,26 +602,34 @@ func (h *SessionHub) Open(ctx context.Context, pathOrID string) (*managedSession
 			return ms, nil
 		}
 	}
+	indexedPath := h.idToPath[pathOrID]
 	h.mu.RUnlock()
 
 	sessionPath := pathOrID
 	if _, err := os.Stat(sessionPath); err != nil {
-		// Resolve session ID by scanning session summaries.
-		all, listErr := coding.ListAllSessions(h.agentDir)
-		if listErr != nil {
-			return nil, fmt.Errorf("session %q not found", pathOrID)
-		}
-		found := ""
-		for _, info := range all {
-			if info.ID == pathOrID {
-				found = info.Path
-				break
+		if indexedPath != "" {
+			if _, idxErr := os.Stat(indexedPath); idxErr == nil {
+				sessionPath = indexedPath
 			}
 		}
-		if found == "" {
-			return nil, fmt.Errorf("session %q not found", pathOrID)
+		if sessionPath == pathOrID {
+			// Resolve session ID via cached summary scan (also populates idToPath).
+			all, listErr := h.listAllCached()
+			if listErr != nil {
+				return nil, fmt.Errorf("session %q not found", pathOrID)
+			}
+			found := ""
+			for _, info := range all {
+				if info.ID == pathOrID {
+					found = info.Path
+					break
+				}
+			}
+			if found == "" {
+				return nil, fmt.Errorf("session %q not found", pathOrID)
+			}
+			sessionPath = found
 		}
-		sessionPath = found
 	}
 
 	sm, err := coding.LoadSessionFile(sessionPath)
@@ -526,8 +644,10 @@ func (h *SessionHub) Open(ctx context.Context, pathOrID string) (*managedSession
 		ms := newManagedSession(sm.ID(), sessionPath, sm.CWD(), true)
 		ms.startReadOnlyTail()
 		h.mu.Lock()
+		cleanPath := filepath.Clean(sessionPath)
 		h.byID[ms.id] = ms
-		h.pathToID[filepath.Clean(sessionPath)] = ms.id
+		h.pathToID[cleanPath] = ms.id
+		h.idToPath[ms.id] = cleanPath
 		h.mu.Unlock()
 		return ms, nil
 	}
@@ -560,8 +680,10 @@ func (h *SessionHub) Open(ctx context.Context, pathOrID string) (*managedSession
 	ms.startPumps()
 
 	h.mu.Lock()
+	cleanPath := filepath.Clean(sessionPath)
 	h.byID[ms.id] = ms
-	h.pathToID[filepath.Clean(sessionPath)] = ms.id
+	h.pathToID[cleanPath] = ms.id
+	h.idToPath[ms.id] = cleanPath
 	h.mu.Unlock()
 	return ms, nil
 }
@@ -604,6 +726,9 @@ func (h *SessionHub) Close() {
 	}
 	h.byID = make(map[string]*managedSession)
 	h.pathToID = make(map[string]string)
+	h.idToPath = make(map[string]string)
+	h.listCached = nil
+	h.listValid = false
 	h.mu.Unlock()
 	for _, ms := range all {
 		ms.close(h.locker)
@@ -866,9 +991,11 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 	sub := ms.addSubscriber()
 	defer ms.removeSubscriber(sub)
 
-	// Send initial snapshot immediately upon subscribe.
-	if err := conn.WriteJSON(wsEnvelope{Type: "snapshot", Payload: ms.detailPayload()}); err != nil {
-		return
+	// Send initial snapshot immediately upon subscribe unless caller already fetched REST detail.
+	if r.URL.Query().Get("snapshot") != "0" {
+		if err := conn.WriteJSON(wsEnvelope{Type: "snapshot", Payload: ms.detailPayload()}); err != nil {
+			return
+		}
 	}
 
 	done := make(chan struct{})

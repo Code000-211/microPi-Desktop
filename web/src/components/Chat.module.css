@@ -182,7 +182,9 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 22px 36px 52px;
+  background: var(--bg-base);
+  contain: layout style paint;
+  padding: 22px 36px 24px;
 }
 
 .thread {
@@ -265,11 +267,9 @@
 .leadChev {
   position: absolute;
   opacity: 0;
-  transition: opacity 110ms ease;
 }
 .leadIco {
   opacity: 1;
-  transition: opacity 110ms ease;
 }
 .procRow:hover .leadIco { opacity: 0; }
 .procRow:hover .leadChev { opacity: 1; }
@@ -347,13 +347,12 @@
   text-underline-offset: 3px;
 }
 
-/* 36px scroll-fade composer seat */
+/* Opaque non-overlapping composer seat so scrollArea can fast-blit without alpha re-compositing */
 .composerSeat {
   flex: none;
   position: relative;
-  background: linear-gradient(180deg, transparent 0px, var(--bg-base) 36px);
-  padding: 20px 28px 10px;
-  margin-top: -28px;
+  background: var(--bg-base);
+  padding: 8px 28px 10px;
   z-index: 8;
 }
 
@@ -518,7 +517,6 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 110ms ease;
 }
 .sendBtn:hover {
   background: var(--accent-hover);
@@ -542,9 +540,9 @@
   border-radius: 14px;
   padding: 6px;
   background: var(--bg-glass);
-  -webkit-backdrop-filter: blur(36px) saturate(150%);
-  backdrop-filter: blur(36px) saturate(150%);
+  border: 0.5px solid var(--border-l3);
   box-shadow: var(--elevation-prominent);
+  contain: layout style paint;
   z-index: 30;
 }
 
@@ -590,20 +588,21 @@
   position: relative;
   overflow: hidden;
   padding: 0 24px;
-  isolation: isolate;
+  background: var(--bg-base);
 }
 
-.heroCanvas {
+.heroGrid {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
   pointer-events: none;
-  z-index: -1;
-  opacity: 0.22;
+  background-image: radial-gradient(circle, var(--ink-caption) 0.9px, transparent 0.9px);
+  background-size: 28px 28px;
+  opacity: 0.28;
 }
 
 .heroInner {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 680px;
   display: flex;

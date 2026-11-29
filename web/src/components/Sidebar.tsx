@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import type { SessionSummary, Workspace, WorktreeLink } from '../lib/types';
 import { ChevronDownIcon, FolderIcon, GearIcon, PlusIcon } from './Icons';
 import styles from './AppShell.module.css';
@@ -38,7 +38,7 @@ function sessionLabel(s: SessionSummary): string {
   return s.id.slice(0, 8);
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = memo(({
   workspaces,
   worktrees,
   sessions,
@@ -199,4 +199,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

@@ -127,11 +127,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .getAuthProviders()
       .then((res) => setProviders(res.providers ?? []))
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'extensions') return;
     api
       .installedPackages(workspace?.path)
       .then((res) => setInstalled(res.packages ?? []))
       .catch(() => {});
-  }, [workspace?.path]);
+  }, [tab, workspace?.path]);
 
   useEffect(() => {
     if (tab !== 'prompt') return;
@@ -288,7 +292,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button type="button" className={styles.navCell} data-active={String(tab === 'extensions')} onClick={() => setTab('extensions')}>
             <PackageIcon />
             <span>Extensions</span>
-            <span className={styles.navCount}>{installed.length}</span>
+            {installed.length > 0 && <span className={styles.navCount}>{installed.length}</span>}
           </button>
           <button type="button" className={styles.navCell} data-active={String(tab === 'agent')} onClick={() => setTab('agent')}>
             <TerminalIcon size={14} />

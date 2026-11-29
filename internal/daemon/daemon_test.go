@@ -833,3 +833,95 @@ func TestNonGitAndUnbornGitWorkspaces(t *testing.T) {
 		t.Fatalf("unexpected unborn git diff response: %+v", unbornPayload)
 	}
 }
+
+// TestSessionListCacheAndWSSkipSnapshot guards that SessionHub caches unchanged directory scans,
+// automatically invalidates via directory stat fingerprint when external session files appear,
+// indexes ID->path, and honors ?snapshot=0 on WS subscribe.
+func TestSessionListCacheAndWSSkipSnapshot(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	cwd := t.TempDir()
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	// Empty list primes the fingerprint cache cleanly.
+	list1, err := srv.hub.List("")
+	if err != nil {
+		t.Fatalf("initial List: %v", err)
+	}
+	if len(list1) != 0 {
+		t.Fatalf("expected 0 sessions initially, got %d", len(list1))
+	}
+
+	// Simulate a persisted session written on disk (flushed once a message is appended).
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      cwd,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendSessionInfo("Cached Session"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{
+			Role:      agent.RoleUser,
+			Content:   ai.UserText("hello cache"),
+			Timestamp: time.Now().UnixMilli(),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := sm.ID()
+	svcs.Close()
+
+	// Directory fingerprint changes automatically, invalidating the empty cache and populating idToPath.
+	list2, err := srv.hub.List("")
+	if err != nil {
+		t.Fatalf("second List: %v", err)
+	}
+	if len(list2) != 1 || list2[0].ID != sessionID {
+		t.Fatalf("expected persisted session after fingerprint change, got %+v", list2)
+	}
+	// Calling List again hits the fingerprint cache and returns the same entry.
+	list3, err := srv.hub.List("")
+	if err != nil {
+		t.Fatalf("third List (cached): %v", err)
+	}
+	if len(list3) != 1 || list3[0].ID != sessionID {
+		t.Fatalf("unexpected cached list: %+v", list3)
+	}
+
+	// Opening by UUID resolves via idToPath index and returns full detail.
+	getResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+sessionID, "tok", nil)
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sessions/%s = %d", sessionID, getResp.StatusCode)
+	}
+	_ = getResp.Body.Close()
+
+	// Connect with ?snapshot=0 and verify live events arrive without an initial snapshot frame.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/sessions/" + sessionID + "?token=tok&snapshot=0"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws with snapshot=0: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	ms, ok := srv.hub.Get(sessionID)
+	if !ok {
+		t.Fatalf("session %s not in hub", sessionID)
+	}
+	ms.ui.Notify("live-check", "info")
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var env wsEnvelope
+	if err := conn.ReadJSON(&env); err != nil {
+		t.Fatalf("read ws frame: %v", err)
+	}
+	if env.Type != "ui_notify" {
+		t.Fatalf("expected first frame to be ui_notify (no duplicate snapshot), got %q", env.Type)
+	}
+}

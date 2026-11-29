@@ -7,6 +7,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  contain: layout style paint;
 }
 
 .tabStrip {
@@ -97,6 +98,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  background: var(--bg-base);
+  contain: layout style paint;
 }
 
 /* Diff tab */
@@ -143,7 +146,7 @@
   font-size: 12px;
   cursor: pointer;
 }
-.diffRow:hover { filter: brightness(1.06); }
+.diffRow:hover { background: var(--bg-hover); }
 .diffRowAdd {
   background: var(--diff-add-bg);
   box-shadow: inset 3px 0 0 var(--diff-add-bar);

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { formatShortcut, type KeybindingMap } from '../lib/keybindings';
 import { GearIcon, PlusIcon, RightPanelIcon, SidebarIcon } from './Icons';
 import styles from './AppShell.module.css';
@@ -20,7 +20,7 @@ interface TopBarProps {
   onOpenSettings: () => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
+export const TopBar: React.FC<TopBarProps> = memo(({
   sidebarHidden,
   rightOpen,
   workspaceName,
@@ -71,7 +71,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {branch && (
         <>
           <span className={styles.sep}>/</span>
-          <span className={styles.hostBranch}>{branch}</span>
+          <span className={styles.hostBranch} title={branch}>{branch}</span>
         </>
       )}
       <span className={styles.sep}>·</span>
@@ -113,4 +113,4 @@ export const TopBar: React.FC<TopBarProps> = ({
       </button>
     </div>
   </header>
-);
+));

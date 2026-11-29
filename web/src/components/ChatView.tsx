@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderMarkdown } from '../lib/markdown';
 import type {
   AgentMessage,
@@ -31,6 +31,12 @@ export interface ActiveToolState {
   partialText?: string;
 }
 
+export interface ExternalDraftUpdate {
+  seq: number;
+  mode: 'set' | 'paste';
+  text: string;
+}
+
 interface ChatViewProps {
   session: SessionDetail;
   workspaceName: string;
@@ -41,9 +47,9 @@ interface ChatViewProps {
   streamingThinking: string;
   activeTools: ActiveToolState[];
   composerRefs: string[];
-  composerDraft: string;
+  externalDraft: ExternalDraftUpdate | null;
   collapseThinkingDefault: boolean;
-  onComposerDraftChange: (text: string) => void;
+  onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
   onSend: (text: string) => void;
   onSteer: (text: string) => void;
@@ -142,13 +148,7 @@ function summarizeToolArgs(name: string, args?: Record<string, unknown>): { labe
   return { label: name };
 }
 
-function buildTurns(
-  messages: AgentMessage[],
-  streamingText: string,
-  streamingThinking: string,
-  activeTools: ActiveToolState[],
-  running: boolean,
-): DisplayTurn[] {
+function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
   const resultMap = new Map<string, { text: string; isError: boolean }>();
   for (const raw of messages) {
     const m = normalizeMessage(raw);
@@ -214,38 +214,61 @@ function buildTurns(
     }
   }
 
-  if (running || streamingText || streamingThinking || activeTools.length > 0) {
-    if (!cur) {
-      cur = { id: 'turn-live', userText: '', steps: [], assistantMarkdown: '', running: true };
-      turns.push(cur);
-    } else {
-      cur.running = true;
-    }
-    if (streamingThinking) {
-      cur.steps.push({
-        id: 'live-thinking',
-        kind: 'thinking',
-        label: 'Denkt nach…',
-        detail: streamingThinking,
-        running: true,
-      });
-    }
-    for (const t of activeTools) {
-      cur.steps.push({
-        id: `live-${t.toolCallId}`,
-        kind: 'tool',
-        toolName: t.toolName,
-        label: t.toolLabel || `${t.toolName} läuft…`,
-        detail: [t.argsText, t.partialText].filter(Boolean).join('\n\n'),
-        running: true,
-      });
-    }
-    if (streamingText) {
-      cur.assistantMarkdown = [cur.assistantMarkdown, streamingText].filter(Boolean).join('\n\n');
-    }
-  }
-
   return turns;
+}
+
+function attachLiveOverlay(
+  settled: DisplayTurn[],
+  streamingText: string,
+  streamingThinking: string,
+  activeTools: ActiveToolState[],
+  running: boolean,
+): DisplayTurn[] {
+  if (!running && !streamingText && !streamingThinking && activeTools.length === 0) {
+    return settled;
+  }
+  const extraSteps: ProcessStep[] = [];
+  if (streamingThinking) {
+    extraSteps.push({
+      id: 'live-thinking',
+      kind: 'thinking',
+      label: 'Denkt nach…',
+      detail: streamingThinking,
+      running: true,
+    });
+  }
+  for (const t of activeTools) {
+    extraSteps.push({
+      id: `live-${t.toolCallId}`,
+      kind: 'tool',
+      toolName: t.toolName,
+      label: t.toolLabel || `${t.toolName} läuft…`,
+      detail: [t.argsText, t.partialText].filter(Boolean).join('\n\n'),
+      running: true,
+    });
+  }
+  if (settled.length === 0) {
+    return [
+      {
+        id: 'turn-live',
+        userText: '',
+        steps: extraSteps,
+        assistantMarkdown: streamingText,
+        running: true,
+      },
+    ];
+  }
+  // Keep references of turns 0..N-2 unchanged so React.memo skips them completely during streaming.
+  const last = settled[settled.length - 1];
+  const mergedLast: DisplayTurn = {
+    ...last,
+    running: true,
+    steps: extraSteps.length > 0 ? [...last.steps, ...extraSteps] : last.steps,
+    assistantMarkdown: streamingText
+      ? [last.assistantMarkdown, streamingText].filter(Boolean).join('\n\n')
+      : last.assistantMarkdown,
+  };
+  return [...settled.slice(0, -1), mergedLast];
 }
 
 function iconForStep(step: ProcessStep): React.ReactNode {
@@ -259,69 +282,218 @@ function iconForStep(step: ProcessStep): React.ReactNode {
   return <SearchIcon />;
 }
 
-export const ChatView: React.FC<ChatViewProps> = ({
-  session,
-  workspaceName,
-  branch,
-  diffFiles,
-  models,
-  streamingText,
-  streamingThinking,
-  activeTools,
-  composerRefs,
-  composerDraft,
+interface TurnItemProps {
+  turn: DisplayTurn;
+  collapseThinkingDefault: boolean;
+  workingMessage?: string | null;
+  setRef: (id: string, el: HTMLDivElement | null) => void;
+  onOpenFile: (filePath: string) => void;
+  onMarkdownClick: (e: React.MouseEvent<HTMLDivElement>) => void;
+}
+
+const TurnItem: React.FC<TurnItemProps> = memo(({
+  turn,
   collapseThinkingDefault,
-  onComposerDraftChange,
+  workingMessage,
+  setRef,
+  onOpenFile,
+  onMarkdownClick,
+}) => {
+  const [expandedOverride, setExpandedOverride] = useState<boolean | undefined>(undefined);
+  const [openStepDetail, setOpenStepDetail] = useState<Record<string, boolean>>({});
+
+  const expanded =
+    expandedOverride !== undefined
+      ? expandedOverride
+      : Boolean(turn.running) || !collapseThinkingDefault;
+
+  const renderedHtml = useMemo(
+    () => (turn.assistantMarkdown ? renderMarkdown(turn.assistantMarkdown) : ''),
+    [turn.assistantMarkdown],
+  );
+
+  return (
+    <div
+      ref={(el) => setRef(turn.id, el)}
+      style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+    >
+      {turn.userText && (
+        <div className={styles.userRow}>
+          <div className={styles.userBubble}>{turn.userText}</div>
+        </div>
+      )}
+
+      {(turn.steps.length > 0 || renderedHtml || turn.running) && (
+        <div className={styles.assistantBlock}>
+          {turn.steps.length > 0 && (
+            <div className={styles.procWrap}>
+              <button
+                type="button"
+                className={`${styles.procRow} ${styles.procSummary}`}
+                onClick={() => setExpandedOverride(!expanded)}
+              >
+                <span className={styles.leadBox}>
+                  <ChevronRightIcon
+                    style={{
+                      transform: expanded ? 'rotate(90deg)' : undefined,
+                    }}
+                  />
+                </span>
+                <span className={turn.running ? 'shimmer' : undefined}>
+                  {turn.steps.length === 1 ? '1 Schritt' : `${turn.steps.length} Schritte`}
+                  {turn.running && workingMessage ? ` · ${workingMessage}` : ''}
+                </span>
+              </button>
+
+              {expanded && (
+                <div className={styles.procList}>
+                  {turn.steps.map((step) => {
+                    const showDetail = Boolean(openStepDetail[step.id]);
+                    return (
+                      <div key={step.id}>
+                        <button
+                          type="button"
+                          className={styles.procRow}
+                          onClick={() => {
+                            if (step.fileHint) {
+                              onOpenFile(step.fileHint);
+                            }
+                            if (step.detail) {
+                              setOpenStepDetail((prev) => ({
+                                ...prev,
+                                [step.id]: !prev[step.id],
+                              }));
+                            }
+                          }}
+                        >
+                          <span className={styles.leadBox}>
+                            <span
+                              className={styles.leadIco}
+                              style={{
+                                color: step.isError
+                                  ? 'var(--red)'
+                                  : step.kind === 'tool' && !step.running
+                                    ? 'var(--ink-tertiary)'
+                                    : undefined,
+                              }}
+                            >
+                              {iconForStep(step)}
+                            </span>
+                            <span className={styles.leadChev}>
+                              <ChevronRightIcon />
+                            </span>
+                          </span>
+                          <span
+                            className={`${styles.procText} ${step.running ? 'shimmer' : ''}`}
+                          >
+                            {step.label}
+                          </span>
+                        </button>
+                        {showDetail && step.detail && (
+                          <pre className={`${styles.procDetail} dsh-scroll`}>
+                            {step.detail}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {turn.running && turn.steps.length === 0 && !renderedHtml && (
+            <div className={styles.procRow}>
+              <span className="shimmer">{workingMessage || 'µPi arbeitet…'}</span>
+            </div>
+          )}
+
+          {renderedHtml && (
+            <div
+              className={styles.markdown}
+              onClick={onMarkdownClick}
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface ChatComposerProps {
+  sessionId: string;
+  readOnly: boolean;
+  running: boolean;
+  branch: string;
+  thinkingLevel?: string;
+  availableThinkingLevels?: string[];
+  model?: { provider: string; id: string; name?: string };
+  models: ModelSummary[];
+  composerRefs: string[];
+  externalDraft: ExternalDraftUpdate | null;
+  onSyncDraft: (text: string) => void;
+  onRemoveRef: (ref: string) => void;
+  onSend: (text: string) => void;
+  onSteer: (text: string) => void;
+  onAbort: () => void;
+  onSelectModel: (provider: string, id: string) => void;
+  onSelectThinking: (level: string) => void;
+  onOpenHostModal: () => void;
+}
+
+const ChatComposer: React.FC<ChatComposerProps> = memo(({
+  sessionId,
+  readOnly,
+  running,
+  branch,
+  thinkingLevel,
+  availableThinkingLevels,
+  model,
+  models,
+  composerRefs,
+  externalDraft,
+  onSyncDraft,
   onRemoveRef,
   onSend,
   onSteer,
   onAbort,
-  onTakeover,
   onSelectModel,
   onSelectThinking,
-  onOpenRight,
   onOpenHostModal,
-  onUIResponse,
 }) => {
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const [openStepDetail, setOpenStepDetail] = useState<Record<string, boolean>>({});
-  const [activeTurnIdx, setActiveTurnIdx] = useState(0);
+  const [draft, setDraft] = useState('');
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
-  const turns = useMemo(
-    () =>
-      buildTurns(
-        session.messages ?? [],
-        streamingText,
-        streamingThinking,
-        activeTools,
-        session.running,
-      ),
-    [session.messages, streamingText, streamingThinking, activeTools, session.running],
-  );
+  const syncTimerRef = useRef<number>(0);
 
   useEffect(() => {
-    setActiveTurnIdx(Math.max(0, turns.length - 1));
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [turns.length, streamingText, activeTools.length]);
+    setDraft('');
+    setModelPopoverOpen(false);
+    setModelFilter('');
+  }, [sessionId]);
 
-  const totals = useMemo(() => {
-    let added = 0;
-    let removed = 0;
-    for (const f of diffFiles) {
-      added += f.added;
-      removed += f.removed;
+  useEffect(() => {
+    if (!externalDraft) return;
+    if (externalDraft.mode === 'set') {
+      setDraft(externalDraft.text);
+    } else if (externalDraft.mode === 'paste') {
+      setDraft((prev) => prev + externalDraft.text);
     }
-    return { added, removed };
-  }, [diffFiles]);
+  }, [externalDraft]);
+
+  useEffect(() => {
+    return () => window.clearTimeout(syncTimerRef.current);
+  }, []);
+
+  const handleDraftChange = (next: string) => {
+    setDraft(next);
+    window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => onSyncDraft(next), 150);
+  };
 
   const filteredModels = useMemo(() => {
+    if (!modelPopoverOpen) return [];
     const q = modelFilter.trim().toLowerCase();
     const list = q
       ? models.filter(
@@ -334,44 +506,297 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return [...list]
       .sort((a, b) => Number(b.available) - Number(a.available))
       .slice(0, 60);
-  }, [models, modelFilter]);
+  }, [models, modelFilter, modelPopoverOpen]);
+
+  const thinkingLevels = availableThinkingLevels?.length
+    ? availableThinkingLevels
+    : ['off', 'minimal', 'low', 'medium', 'high'];
+
+  const cycleThinking = () => {
+    const cur = thinkingLevel ?? 'medium';
+    const idx = thinkingLevels.indexOf(cur);
+    const next = thinkingLevels[(idx + 1) % thinkingLevels.length];
+    onSelectThinking(next);
+  };
 
   const handleSubmit = () => {
     const refPrefix = composerRefs.length > 0 ? composerRefs.map((r) => `@${r}`).join(' ') + '\n' : '';
-    const full = (refPrefix + composerDraft).trim();
-    if (!full || session.readOnly) return;
-    if (session.running) {
+    const full = (refPrefix + draft).trim();
+    if (!full || readOnly) return;
+    window.clearTimeout(syncTimerRef.current);
+    setDraft('');
+    onSyncDraft('');
+    if (running) {
       onSteer(full);
     } else {
       onSend(full);
     }
   };
 
-  const handleMarkdownClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-file-ref]');
-    if (!target) return;
-    e.preventDefault();
-    const file = target.dataset.fileRef;
-    if (file) {
-      const inDiff = diffFiles.some((f) => f.path === file);
-      onOpenRight(inDiff ? 'diff' : 'files', file);
+  return (
+    <div className={styles.composerCard}>
+      {composerRefs.length > 0 && (
+        <div className={styles.refChips}>
+          {composerRefs.map((ref) => (
+            <span key={ref} className={styles.refChip}>
+              <span>{ref}</span>
+              <button
+                type="button"
+                className={styles.refChipClose}
+                onClick={() => onRemoveRef(ref)}
+                title="Referenz entfernen"
+              >
+                <CloseIcon size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <textarea
+        className={styles.textarea}
+        rows={2}
+        value={draft}
+        disabled={readOnly}
+        placeholder={
+          readOnly
+            ? 'Session im upi-CLI aktiv — oben auf „Übernehmen“ klicken…'
+            : running
+              ? 'Steer-Nachricht während des Laufs senden (Enter)…'
+              : 'Aufgabe an µPi schreiben, oder rechts auf eine Diff-Zeile klicken…'
+        }
+        onChange={(e) => handleDraftChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            handleSubmit();
+          }
+        }}
+      />
+
+      <div className={styles.composerBar}>
+        <div className={styles.barGroup}>
+          <button
+            type="button"
+            className="dsh-icon-btn"
+            style={{
+              borderRadius: '50%',
+              background: 'var(--bg-selector)',
+              color: 'var(--ink-primary)',
+            }}
+            title="Host & Worktree"
+            onClick={onOpenHostModal}
+          >
+            <PlusIcon size={14} />
+          </button>
+          {branch && (
+            <button
+              type="button"
+              className="dsh-chip"
+              data-on={String(branch.startsWith('wt/'))}
+              title={branch}
+              onClick={onOpenHostModal}
+            >
+              <span className={styles.branchChipText}>
+                {branch.startsWith('wt/') ? 'Worktree' : branch}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="dsh-chip"
+            disabled={readOnly}
+            onClick={cycleThinking}
+            title="Thinking-Tiefe wechseln"
+          >
+            <span>Thinking: {thinkingLevel ?? 'medium'}</span>
+          </button>
+        </div>
+
+        <div className={styles.barGroup}>
+          <button
+            type="button"
+            className="dsh-chip"
+            disabled={readOnly}
+            onClick={() => setModelPopoverOpen((v) => !v)}
+          >
+            <span>{model?.name || model?.id || 'Modell wählen'}</span>
+          </button>
+
+          {modelPopoverOpen && (
+            <div className={`${styles.popover} dsh-scroll`}>
+              <div style={{ padding: '2px 4px 6px' }}>
+                <input
+                  type="text"
+                  className="dsh-input"
+                  style={{ width: '100%' }}
+                  placeholder="Modell suchen…"
+                  value={modelFilter}
+                  autoFocus
+                  onChange={(e) => setModelFilter(e.target.value)}
+                />
+              </div>
+              {filteredModels.map((m) => {
+                const active = model?.provider === m.provider && model?.id === m.id;
+                return (
+                  <button
+                    key={`${m.provider}/${m.id}`}
+                    type="button"
+                    className={styles.popoverItem}
+                    data-active={String(active)}
+                    onClick={() => {
+                      setModelPopoverOpen(false);
+                      setModelFilter('');
+                      onSelectModel(m.provider, m.id);
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {m.name}
+                    </span>
+                    <span className="mono" style={{ fontSize: 10.5, color: m.available ? 'var(--green)' : 'var(--ink-caption)' }}>
+                      {m.provider}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {running && !draft.trim() ? (
+            <button
+              type="button"
+              className={`${styles.sendBtn} ${styles.stopBtn}`}
+              title="Lauf abbrechen (Esc)"
+              onClick={onAbort}
+            >
+              <StopIcon />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.sendBtn}
+              disabled={readOnly || (!draft.trim() && composerRefs.length === 0)}
+              title={running ? 'Steer senden' : 'Senden (Enter)'}
+              onClick={handleSubmit}
+            >
+              <ArrowUpIcon />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export const ChatView: React.FC<ChatViewProps> = memo(({
+  session,
+  workspaceName,
+  branch,
+  diffFiles,
+  models,
+  streamingText,
+  streamingThinking,
+  activeTools,
+  composerRefs,
+  externalDraft,
+  collapseThinkingDefault,
+  onSyncDraft,
+  onRemoveRef,
+  onSend,
+  onSteer,
+  onAbort,
+  onTakeover,
+  onSelectModel,
+  onSelectThinking,
+  onOpenRight,
+  onOpenHostModal,
+  onUIResponse,
+}) => {
+  const [activeTurnIdx, setActiveTurnIdx] = useState(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottomRef = useRef(true);
+  const scrollRafRef = useRef<number>(0);
+  const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const settledTurns = useMemo(
+    () => buildSettledTurns(session.messages ?? []),
+    [session.messages],
+  );
+
+  const turns = useMemo(
+    () =>
+      attachLiveOverlay(
+        settledTurns,
+        streamingText,
+        streamingThinking,
+        activeTools,
+        session.running,
+      ),
+    [settledTurns, streamingText, streamingThinking, activeTools, session.running],
+  );
+
+  useEffect(() => {
+    pinnedToBottomRef.current = true;
+    setActiveTurnIdx(Math.max(0, turns.length - 1));
+  }, [session.id]);
+
+  useEffect(() => {
+    setActiveTurnIdx(Math.max(0, turns.length - 1));
+    if (!pinnedToBottomRef.current) return;
+    cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(scrollRafRef.current);
+  }, [turns.length, streamingText, activeTools.length]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, []);
+
+  const totals = useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const f of diffFiles) {
+      added += f.added;
+      removed += f.removed;
     }
-  };
+    return { added, removed };
+  }, [diffFiles]);
+
+  const diffFilesRef = useRef(diffFiles);
+  diffFilesRef.current = diffFiles;
+
+  const handleMarkdownClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = (e.target as HTMLElement).closest<HTMLElement>('[data-file-ref]');
+      if (!target) return;
+      e.preventDefault();
+      const file = target.dataset.fileRef;
+      if (file) {
+        const inDiff = diffFilesRef.current.some((f) => f.path === file);
+        onOpenRight(inDiff ? 'diff' : 'files', file);
+      }
+    },
+    [onOpenRight],
+  );
+
+  const handleOpenFile = useCallback(
+    (filePath: string) => onOpenRight('files', filePath),
+    [onOpenRight],
+  );
+
+  const setTurnRef = useCallback((id: string, el: HTMLDivElement | null) => {
+    turnRefs.current[id] = el;
+  }, []);
 
   const scrollToTurn = (id: string, idx: number) => {
     setActiveTurnIdx(idx);
-    turnRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const thinkingLevels = session.availableThinkingLevels?.length
-    ? session.availableThinkingLevels
-    : ['off', 'minimal', 'low', 'medium', 'high'];
-
-  const cycleThinking = () => {
-    const cur = session.thinkingLevel ?? 'medium';
-    const idx = thinkingLevels.indexOf(cur);
-    const next = thinkingLevels[(idx + 1) % thinkingLevels.length];
-    onSelectThinking(next);
+    pinnedToBottomRef.current = idx === turns.length - 1;
+    turnRefs.current[id]?.scrollIntoView({ behavior: 'auto', block: 'start' });
   };
 
   const displayTitle = session.ui?.title || session.name || 'Neue Session';
@@ -461,7 +886,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {/* Message stream */}
-      <div ref={scrollRef} className={`${styles.scrollArea} dsh-scroll`}>
+      <div ref={scrollRef} onScroll={handleScroll} className={`${styles.scrollArea} dsh-scroll`}>
         <div className={styles.thread}>
           {turns.length === 0 && (
             <div style={{ textAlign: 'center', color: 'var(--ink-tertiary)', fontSize: 12.5, paddingTop: 48 }}>
@@ -469,291 +894,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {turns.map((turn) => {
-            const expanded =
-              openGroups[turn.id] !== undefined
-                ? openGroups[turn.id]
-                : turn.running || !collapseThinkingDefault;
-            return (
-              <div
-                key={turn.id}
-                ref={(el) => {
-                  turnRefs.current[turn.id] = el;
-                }}
-                style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
-              >
-                {turn.userText && (
-                  <div className={styles.userRow}>
-                    <div className={styles.userBubble}>{turn.userText}</div>
-                  </div>
-                )}
-
-                {(turn.steps.length > 0 || turn.assistantMarkdown || turn.running) && (
-                  <div className={styles.assistantBlock}>
-                    {turn.steps.length > 0 && (
-                      <div className={styles.procWrap}>
-                        <button
-                          type="button"
-                          className={`${styles.procRow} ${styles.procSummary}`}
-                          onClick={() =>
-                            setOpenGroups((prev) => ({ ...prev, [turn.id]: !expanded }))
-                          }
-                        >
-                          <span className={styles.leadBox}>
-                            <ChevronRightIcon
-                              style={{
-                                transform: expanded ? 'rotate(90deg)' : undefined,
-                                transition: 'transform 120ms ease',
-                              }}
-                            />
-                          </span>
-                          <span className={turn.running ? 'shimmer' : undefined}>
-                            {turn.steps.length === 1
-                              ? '1 Schritt'
-                              : `${turn.steps.length} Schritte`}
-                            {turn.running && session.ui?.workingMessage
-                              ? ` · ${session.ui.workingMessage}`
-                              : ''}
-                          </span>
-                        </button>
-
-                        {expanded && (
-                          <div className={styles.procList}>
-                            {turn.steps.map((step) => {
-                              const showDetail = Boolean(openStepDetail[step.id]);
-                              return (
-                                <div key={step.id}>
-                                  <button
-                                    type="button"
-                                    className={styles.procRow}
-                                    onClick={() => {
-                                      if (step.fileHint) {
-                                        onOpenRight('files', step.fileHint);
-                                      }
-                                      if (step.detail) {
-                                        setOpenStepDetail((prev) => ({
-                                          ...prev,
-                                          [step.id]: !prev[step.id],
-                                        }));
-                                      }
-                                    }}
-                                  >
-                                    <span className={styles.leadBox}>
-                                      <span
-                                        className={styles.leadIco}
-                                        style={{
-                                          color: step.isError
-                                            ? 'var(--red)'
-                                            : step.kind === 'tool' && !step.running
-                                              ? 'var(--ink-tertiary)'
-                                              : undefined,
-                                        }}
-                                      >
-                                        {iconForStep(step)}
-                                      </span>
-                                      <span className={styles.leadChev}>
-                                        <ChevronRightIcon />
-                                      </span>
-                                    </span>
-                                    <span
-                                      className={`${styles.procText} ${step.running ? 'shimmer' : ''}`}
-                                    >
-                                      {step.label}
-                                    </span>
-                                  </button>
-                                  {showDetail && step.detail && (
-                                    <pre className={`${styles.procDetail} dsh-scroll`}>
-                                      {step.detail}
-                                    </pre>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {turn.running && turn.steps.length === 0 && !turn.assistantMarkdown && (
-                      <div className={styles.procRow}>
-                        <span className="shimmer">
-                          {session.ui?.workingMessage || 'µPi arbeitet…'}
-                        </span>
-                      </div>
-                    )}
-
-                    {turn.assistantMarkdown && (
-                      <div
-                        className={styles.markdown}
-                        onClick={handleMarkdownClick}
-                        dangerouslySetInnerHTML={{ __html: renderMarkdown(turn.assistantMarkdown) }}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          {turns.map((turn) => (
+            <TurnItem
+              key={turn.id}
+              turn={turn}
+              collapseThinkingDefault={collapseThinkingDefault}
+              workingMessage={turn.running ? session.ui?.workingMessage : undefined}
+              setRef={setTurnRef}
+              onOpenFile={handleOpenFile}
+              onMarkdownClick={handleMarkdownClick}
+            />
+          ))}
         </div>
       </div>
 
-      {/* 36px scroll-fade composer seat + Extension UI Dock */}
+      {/* Composer seat + Extension UI Dock */}
       <div className={styles.composerSeat}>
         <div className={styles.composerInner}>
           <ExtensionUIDock ui={session.ui} placement="aboveEditor" onRespond={onUIResponse} />
 
-          <div className={styles.composerCard}>
-            {composerRefs.length > 0 && (
-              <div className={styles.refChips}>
-                {composerRefs.map((ref) => (
-                  <span key={ref} className={styles.refChip}>
-                    <span>{ref}</span>
-                    <button
-                      type="button"
-                      className={styles.refChipClose}
-                      onClick={() => onRemoveRef(ref)}
-                      title="Referenz entfernen"
-                    >
-                      <CloseIcon size={10} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <textarea
-              className={styles.textarea}
-              rows={2}
-              value={composerDraft}
-              disabled={session.readOnly}
-              placeholder={
-                session.readOnly
-                  ? 'Session im upi-CLI aktiv — oben auf „Übernehmen“ klicken…'
-                  : session.running
-                    ? 'Steer-Nachricht während des Laufs senden (Enter)…'
-                    : 'Aufgabe an µPi schreiben, oder rechts auf eine Diff-Zeile klicken…'
-              }
-              onChange={(e) => onComposerDraftChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSubmit();
-                }
-              }}
-            />
-
-            <div className={styles.composerBar}>
-              <div className={styles.barGroup}>
-                <button
-                  type="button"
-                  className="dsh-icon-btn"
-                  style={{
-                    borderRadius: '50%',
-                    background: 'var(--bg-selector)',
-                    color: 'var(--ink-primary)',
-                  }}
-                  title="Host & Worktree"
-                  onClick={onOpenHostModal}
-                >
-                  <PlusIcon size={14} />
-                </button>
-                {branch && (
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    data-on={String(branch.startsWith('wt/'))}
-                    title={branch}
-                    onClick={onOpenHostModal}
-                  >
-                    <span className={styles.branchChipText}>
-                      {branch.startsWith('wt/') ? 'Worktree' : branch}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="dsh-chip"
-                  disabled={session.readOnly}
-                  onClick={cycleThinking}
-                  title="Thinking-Tiefe wechseln"
-                >
-                  <span>Thinking: {session.thinkingLevel ?? 'medium'}</span>
-                </button>
-              </div>
-
-              <div className={styles.barGroup}>
-                <button
-                  type="button"
-                  className="dsh-chip"
-                  disabled={session.readOnly}
-                  onClick={() => setModelPopoverOpen((v) => !v)}
-                >
-                  <span>{session.model?.name || session.model?.id || 'Modell wählen'}</span>
-                </button>
-
-                {modelPopoverOpen && (
-                  <div className={`${styles.popover} dsh-scroll`}>
-                    <div style={{ padding: '2px 4px 6px' }}>
-                      <input
-                        type="text"
-                        className="dsh-input"
-                        style={{ width: '100%' }}
-                        placeholder="Modell suchen…"
-                        value={modelFilter}
-                        autoFocus
-                        onChange={(e) => setModelFilter(e.target.value)}
-                      />
-                    </div>
-                    {filteredModels.map((m) => {
-                      const active =
-                        session.model?.provider === m.provider && session.model?.id === m.id;
-                      return (
-                        <button
-                          key={`${m.provider}/${m.id}`}
-                          type="button"
-                          className={styles.popoverItem}
-                          data-active={String(active)}
-                          onClick={() => {
-                            setModelPopoverOpen(false);
-                            setModelFilter('');
-                            onSelectModel(m.provider, m.id);
-                          }}
-                        >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {m.name}
-                          </span>
-                          <span className="mono" style={{ fontSize: 10.5, color: m.available ? 'var(--green)' : 'var(--ink-caption)' }}>
-                            {m.provider}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {session.running && !composerDraft.trim() ? (
-                  <button
-                    type="button"
-                    className={`${styles.sendBtn} ${styles.stopBtn}`}
-                    title="Lauf abbrechen (Esc)"
-                    onClick={onAbort}
-                  >
-                    <StopIcon />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={styles.sendBtn}
-                    disabled={session.readOnly || (!composerDraft.trim() && composerRefs.length === 0)}
-                    title={session.running ? 'Steer senden' : 'Senden (Enter)'}
-                    onClick={handleSubmit}
-                  >
-                    <ArrowUpIcon />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+          <ChatComposer
+            sessionId={session.id}
+            readOnly={session.readOnly}
+            running={session.running}
+            branch={branch}
+            thinkingLevel={session.thinkingLevel}
+            availableThinkingLevels={session.availableThinkingLevels}
+            model={session.model}
+            models={models}
+            composerRefs={composerRefs}
+            externalDraft={externalDraft}
+            onSyncDraft={onSyncDraft}
+            onRemoveRef={onRemoveRef}
+            onSend={onSend}
+            onSteer={onSteer}
+            onAbort={onAbort}
+            onSelectModel={onSelectModel}
+            onSelectThinking={onSelectThinking}
+            onOpenHostModal={onOpenHostModal}
+          />
 
           <ExtensionUIDock ui={session.ui} placement="belowEditor" onRespond={onUIResponse} />
 
@@ -789,4 +968,4 @@ export const ChatView: React.FC<ChatViewProps> = ({
       </div>
     </div>
   );
-};
+});

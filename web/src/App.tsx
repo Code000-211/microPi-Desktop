@@ -34,7 +34,7 @@ import type {
   WorktreeLink,
   WSEnvelope,
 } from './lib/types';
-import { ChatView, type ActiveToolState } from './components/ChatView';
+import { ChatView, type ActiveToolState, type ExternalDraftUpdate } from './components/ChatView';
 import { HeroScreen } from './components/HeroScreen';
 import { HostWorktreeModal } from './components/HostWorktreeModal';
 import { RightPanel } from './components/RightPanel';
@@ -42,6 +42,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import styles from './components/AppShell.module.css';
+
+const EMPTY_JOBS: JobSnapshot[] = [];
 
 function resolveTheme(pref?: UIPrefs['theme']): 'dark' | 'light' {
   if (pref === 'light') return 'light';
@@ -101,7 +103,7 @@ export const App: React.FC = () => {
   const [streamingThinking, setStreamingThinking] = useState('');
   const [activeTools, setActiveTools] = useState<ActiveToolState[]>([]);
   const [composerRefs, setComposerRefs] = useState<string[]>([]);
-  const [composerDraft, setComposerDraft] = useState('');
+  const [externalDraft, setExternalDraft] = useState<ExternalDraftUpdate | null>(null);
   const [startingSession, setStartingSession] = useState(false);
 
   const [toastState, setToastState] = useState<{
@@ -111,6 +113,8 @@ export const App: React.FC = () => {
   }>({ visible: false, msg: '', kind: 'info' });
   const toastTimerRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
+  const draftSeqRef = useRef<number>(0);
+  const skipSnapshotRef = useRef<boolean>(false);
 
   const showToast = useCallback((msg: string, kind: 'info' | 'warning' | 'error' = 'info') => {
     window.clearTimeout(toastTimerRef.current);
@@ -252,6 +256,10 @@ export const App: React.FC = () => {
     void refreshDiff(activeWorkspace?.id, activeWorktreePath);
   }, [activeWorkspace?.id, activeWorktreePath, refreshDiff]);
 
+  // Keep latest callbacks in a ref so the session WebSocket only reconnects when activeSessionId changes.
+  const wsDepsRef = useRef({ notifyDesktop, refreshDiff, refreshSessions, showToast });
+  wsDepsRef.current = { notifyDesktop, refreshDiff, refreshSessions, showToast };
+
   // Connect live WebSocket whenever activeSession.id changes
   const activeSessionId = activeSession?.id ?? null;
   useEffect(() => {
@@ -261,8 +269,38 @@ export const App: React.FC = () => {
       return;
     }
 
-    const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}`));
+    const skipInitialSnapshot = skipSnapshotRef.current;
+    skipSnapshotRef.current = false;
+    const qs = skipInitialSnapshot ? '?snapshot=0' : '';
+    const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}${qs}`));
     wsRef.current = ws;
+
+    // Batch streaming token deltas to at most one React state update per animation frame.
+    let pendingText = '';
+    let pendingThinking = '';
+    let streamRaf = 0;
+
+    const clearPendingStream = () => {
+      pendingText = '';
+      pendingThinking = '';
+      if (streamRaf) {
+        cancelAnimationFrame(streamRaf);
+        streamRaf = 0;
+      }
+    };
+
+    const scheduleStreamFlush = () => {
+      if (streamRaf) return;
+      streamRaf = requestAnimationFrame(() => {
+        streamRaf = 0;
+        const textChunk = pendingText;
+        const thinkingChunk = pendingThinking;
+        pendingText = '';
+        pendingThinking = '';
+        if (textChunk) setStreamingText((prev) => prev + textChunk);
+        if (thinkingChunk) setStreamingThinking((prev) => prev + thinkingChunk);
+      });
+    };
 
     ws.onmessage = (ev) => {
       let env: WSEnvelope;
@@ -271,9 +309,11 @@ export const App: React.FC = () => {
       } catch {
         return;
       }
+      const deps = wsDepsRef.current;
 
       switch (env.type) {
         case 'snapshot': {
+          clearPendingStream();
           const detail = env.payload as SessionDetail;
           setActiveSession(detail);
           setStreamingText('');
@@ -285,6 +325,7 @@ export const App: React.FC = () => {
           const ae = env.payload as Record<string, unknown>;
           const kind = String(ae.type ?? '');
           if (kind === 'agent_start') {
+            clearPendingStream();
             setStreamingText('');
             setStreamingThinking('');
             setActiveTools([]);
@@ -293,11 +334,14 @@ export const App: React.FC = () => {
             const delta = ae.assistantMessageEvent as Record<string, unknown> | undefined;
             const dType = String(delta?.type ?? '');
             if (dType === 'text_delta' && typeof delta?.delta === 'string') {
-              setStreamingText((prev) => prev + delta.delta);
+              pendingText += delta.delta;
+              scheduleStreamFlush();
             } else if (dType === 'thinking_delta' && typeof delta?.delta === 'string') {
-              setStreamingThinking((prev) => prev + delta.delta);
+              pendingThinking += delta.delta;
+              scheduleStreamFlush();
             }
           } else if (kind === 'message_end') {
+            clearPendingStream();
             const msg = ae.message as AgentMessage | undefined;
             setStreamingText('');
             setStreamingThinking('');
@@ -326,9 +370,10 @@ export const App: React.FC = () => {
             const toolName = String(ae.toolName ?? '');
             setActiveTools((prev) => prev.filter((t) => t.toolCallId !== id));
             if (toolName === 'edit' || toolName === 'write' || toolName === 'bash') {
-              void refreshDiff();
+              void deps.refreshDiff();
             }
           } else if (kind === 'agent_end' || kind === 'agent_settled') {
+            clearPendingStream();
             setStreamingText('');
             setStreamingThinking('');
             setActiveTools([]);
@@ -336,13 +381,13 @@ export const App: React.FC = () => {
               .getSession(activeSessionId)
               .then((fresh) => setActiveSession(fresh))
               .catch(() => setActiveSession((prev) => (prev ? { ...prev, running: false } : prev)));
-            void refreshDiff();
-            void refreshSessions();
-            notifyDesktop('microPi', 'Agent-Turn abgeschlossen');
+            void deps.refreshDiff();
+            void deps.refreshSessions();
+            deps.notifyDesktop('microPi', 'Agent-Turn abgeschlossen');
           } else if (kind === 'session_info_changed') {
             const name = String(ae.name ?? '');
             setActiveSession((prev) => (prev ? { ...prev, name } : prev));
-            void refreshSessions();
+            void deps.refreshSessions();
           } else if (kind === 'thinking_level_changed') {
             const level = String(ae.level ?? '');
             setActiveSession((prev) => (prev ? { ...prev, thinkingLevel: level } : prev));
@@ -358,7 +403,7 @@ export const App: React.FC = () => {
             return { ...prev, jobs: next };
           });
           if (payload.event === 'end') {
-            notifyDesktop('microPi Job', `${payload.job.id} beendet (${payload.job.status})`);
+            deps.notifyDesktop('microPi Job', `${payload.job.id} beendet (${payload.job.status})`);
           }
           break;
         }
@@ -371,7 +416,7 @@ export const App: React.FC = () => {
         }
         case 'prompt_error': {
           const errMsg = String((env.payload as { error?: string })?.error ?? 'Prompt fehlgeschlagen');
-          showToast(errMsg, 'error');
+          deps.showToast(errMsg, 'error');
           setActiveSession((prev) => (prev ? { ...prev, running: false } : prev));
           break;
         }
@@ -439,23 +484,26 @@ export const App: React.FC = () => {
         }
         case 'ui_notify': {
           const n = env.payload as { message?: string; kind?: 'info' | 'warning' | 'error' };
-          if (n.message) showToast(n.message, n.kind ?? 'info');
+          if (n.message) deps.showToast(n.message, n.kind ?? 'info');
           break;
         }
         case 'ui_editor_text': {
           const ed = env.payload as { mode?: string; text?: string };
-          if (ed.mode === 'set') setComposerDraft(ed.text ?? '');
-          else if (ed.mode === 'paste') setComposerDraft((prev) => prev + (ed.text ?? ''));
+          if (ed.mode === 'set' || ed.mode === 'paste') {
+            draftSeqRef.current += 1;
+            setExternalDraft({ seq: draftSeqRef.current, mode: ed.mode, text: ed.text ?? '' });
+          }
           break;
         }
       }
     };
 
     return () => {
+      clearPendingStream();
       ws.close();
       if (wsRef.current === ws) wsRef.current = null;
     };
-  }, [activeSessionId, notifyDesktop, refreshDiff, refreshSessions, showToast]);
+  }, [activeSessionId]);
 
   const updatePrefs = useCallback(
     async (patch: UIPrefs) => {
@@ -474,6 +522,10 @@ export const App: React.FC = () => {
     async (sess: SessionSummary) => {
       try {
         const detail = await api.getSession(sess.id);
+        skipSnapshotRef.current = true;
+        setStreamingText('');
+        setStreamingThinking('');
+        setActiveTools([]);
         setActiveSession(detail);
         setScreen('chat');
         setComposerRefs([]);
@@ -509,6 +561,10 @@ export const App: React.FC = () => {
           cwd = wt.path;
         }
         const created = await api.createSession(cwd);
+        skipSnapshotRef.current = true;
+        setStreamingText('');
+        setStreamingThinking('');
+        setActiveTools([]);
         setActiveSession(created);
         setScreen('chat');
         await api.sendPrompt(created.id, promptText);
@@ -536,58 +592,207 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleComposerChange = useCallback((text: string) => {
-    setComposerDraft(text);
+  const handleSyncDraft = useCallback((text: string) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'editor_text_sync', payload: { text } }));
     }
   }, []);
 
-  // Configurable global shortcuts (read from keybindings.json — zero hardcoded checks)
+  // Configurable global shortcuts (read from keybindings.json — attached once via ref)
+  const keyStateRef = useRef({ bindings, modal, activeSession, prefs, handleUIResponse, updatePrefs });
+  keyStateRef.current = { bindings, modal, activeSession, prefs, handleUIResponse, updatePrefs };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (matchBinding(e, bindings, 'abort')) {
-        if (modal) {
+      const s = keyStateRef.current;
+      if (matchBinding(e, s.bindings, 'abort')) {
+        if (s.modal) {
           e.preventDefault();
           setModal(null);
           return;
         }
-        const pending = activeSession?.ui?.pending;
+        const pending = s.activeSession?.ui?.pending;
         if (pending && pending.length > 0) {
           e.preventDefault();
-          handleUIResponse({ id: pending[0].id, cancelled: true });
+          s.handleUIResponse({ id: pending[0].id, cancelled: true });
           return;
         }
-        if (activeSession?.running && !activeSession.readOnly) {
+        if (s.activeSession?.running && !s.activeSession.readOnly) {
           e.preventDefault();
-          void api.abortSession(activeSession.id);
+          void api.abortSession(s.activeSession.id);
           return;
         }
       }
-      if (matchBinding(e, bindings, 'toggleSidebar')) {
+      if (matchBinding(e, s.bindings, 'toggleSidebar')) {
         e.preventDefault();
-        void updatePrefs({ sidebarHidden: !prefs.sidebarHidden });
-      } else if (matchBinding(e, bindings, 'toggleRightPanel')) {
+        void s.updatePrefs({ sidebarHidden: !s.prefs.sidebarHidden });
+      } else if (matchBinding(e, s.bindings, 'toggleRightPanel')) {
         e.preventDefault();
-        void updatePrefs({ rightPanelOpen: !(prefs.rightPanelOpen !== false) });
-      } else if (matchBinding(e, bindings, 'newSession')) {
+        void s.updatePrefs({ rightPanelOpen: !(s.prefs.rightPanelOpen !== false) });
+      } else if (matchBinding(e, s.bindings, 'newSession')) {
         e.preventDefault();
         setModal(null);
         setScreen('hero');
-      } else if (matchBinding(e, bindings, 'openHostModal')) {
+      } else if (matchBinding(e, s.bindings, 'openHostModal')) {
         e.preventDefault();
         setModal('host');
-      } else if (matchBinding(e, bindings, 'openSettings')) {
+      } else if (matchBinding(e, s.bindings, 'openSettings')) {
         e.preventDefault();
         setModal('settings');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bindings, modal, activeSession, prefs.sidebarHidden, prefs.rightPanelOpen, handleUIResponse, updatePrefs]);
+  }, []);
 
-  const runningJobs = (activeSession?.jobs ?? []).filter((j) => j.status === 'running').length;
+  // Stable callbacks for memoized TopBar, Sidebar, HeroScreen, ChatView, RightPanel
+  const handleToggleSidebar = useCallback(() => {
+    void updatePrefs({ sidebarHidden: !keyStateRef.current.prefs.sidebarHidden });
+  }, [updatePrefs]);
+
+  const handleToggleRight = useCallback(() => {
+    void updatePrefs({ rightPanelOpen: !(keyStateRef.current.prefs.rightPanelOpen !== false) });
+  }, [updatePrefs]);
+
+  const handleCloseRight = useCallback(() => {
+    void updatePrefs({ rightPanelOpen: false });
+  }, [updatePrefs]);
+
+  const handleNewSession = useCallback(() => {
+    setModal(null);
+    setScreen('hero');
+  }, []);
+
+  const handleOpenHostModal = useCallback(() => setModal('host'), []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsTab('general');
+    setModal('settings');
+  }, []);
+
+  const handleOpenPromptSettings = useCallback(() => {
+    setSettingsTab('prompt');
+    setModal('settings');
+  }, []);
+
+  const handleOpenJobs = useCallback(() => {
+    setRightTab('jobs');
+    void updatePrefs({ rightPanelOpen: true });
+  }, [updatePrefs]);
+
+  const handleSelectWorkspace = useCallback((ws: Workspace) => {
+    setActiveWorkspaceId(ws.id);
+    setActiveWorktreePath(undefined);
+    setScreen('hero');
+  }, []);
+
+  const handleSelectSession = useCallback((s: SessionSummary) => {
+    void openSession(s);
+  }, [openSession]);
+
+  const handleToggleHeroWorktree = useCallback(() => {
+    setHeroUseWorktree((v) => !v);
+  }, []);
+
+  const handleStartSession = useCallback((prompt: string) => {
+    void startSessionFromHero(prompt);
+  }, [startSessionFromHero]);
+
+  const handleRemoveRef = useCallback((ref: string) => {
+    setComposerRefs((prev) => prev.filter((r) => r !== ref));
+  }, []);
+
+  const handleInsertRef = useCallback((ref: string) => {
+    setComposerRefs((prev) => (prev.includes(ref) ? prev : [...prev, ref]));
+    showToast(`${ref} in Composer eingefügt`);
+  }, [showToast]);
+
+  const handleSend = useCallback((text: string) => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    setComposerRefs([]);
+    void api.sendPrompt(id, text).catch((err) => {
+      showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
+    });
+  }, [showToast]);
+
+  const handleSteer = useCallback((text: string) => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    setComposerRefs([]);
+    void api.steerSession(id, text).then(() => {
+      showToast('Steer eingereiht');
+    });
+  }, [showToast]);
+
+  const handleAbort = useCallback(() => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    void api.abortSession(id);
+    showToast('Lauf abgebrochen');
+  }, [showToast]);
+
+  const handleTakeover = useCallback(() => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    void api
+      .takeoverSession(id)
+      .then((taken) => {
+        setActiveSession(taken);
+        showToast(taken.readOnly ? 'CLI hält den Lock noch' : 'Session übernommen');
+      })
+      .catch((err) =>
+        showToast(err instanceof Error ? err.message : 'Übernahme fehlgeschlagen', 'error'),
+      );
+  }, [showToast]);
+
+  const handleSelectModel = useCallback((provider: string, id: string) => {
+    const sessId = keyStateRef.current.activeSession?.id;
+    if (!sessId) return;
+    void api
+      .setSessionModel(sessId, provider, id)
+      .then((m) => {
+        setActiveSession((prev) => (prev ? { ...prev, model: m } : prev));
+        showToast(`Modell: ${m.name}`);
+      })
+      .catch((err) =>
+        showToast(err instanceof Error ? err.message : 'Modellwechsel fehlgeschlagen', 'error'),
+      );
+  }, [showToast]);
+
+  const handleSelectThinking = useCallback((level: string) => {
+    const sessId = keyStateRef.current.activeSession?.id;
+    if (!sessId) return;
+    void api
+      .setSessionThinking(sessId, level)
+      .then((res) => {
+        setActiveSession((prev) => (prev ? { ...prev, thinkingLevel: res.level } : prev));
+      })
+      .catch((err) =>
+        showToast(err instanceof Error ? err.message : 'Thinking-Wechsel fehlgeschlagen', 'error'),
+      );
+  }, [showToast]);
+
+  const handleOpenRight = useCallback((tab: RightTab, filePath?: string) => {
+    setRightTab(tab);
+    if (filePath) setSelectedRightFile(filePath);
+    void updatePrefs({ rightPanelOpen: true });
+  }, [updatePrefs]);
+
+  const handleRefreshDiffClick = useCallback(() => {
+    void refreshDiff();
+  }, [refreshDiff]);
+
+  const handleKillJob = useCallback((jobId: string) => {
+    const sessId = keyStateRef.current.activeSession?.id;
+    if (!sessId) return;
+    void api.killSessionJob(sessId, jobId).then(() => {
+      showToast(`Job ${jobId} gestoppt`);
+    });
+  }, [showToast]);
+
+  const runningJobs = (activeSession?.jobs ?? EMPTY_JOBS).filter((j) => j.status === 'running').length;
   const rightOpen = prefs.rightPanelOpen !== false && screen === 'chat';
 
   return (
@@ -601,21 +806,12 @@ export const App: React.FC = () => {
         isRemote={hostLabel !== 'Lokal'}
         runningJobs={runningJobs}
         bindings={bindings}
-        onToggleSidebar={() => void updatePrefs({ sidebarHidden: !prefs.sidebarHidden })}
-        onNewSession={() => {
-          setModal(null);
-          setScreen('hero');
-        }}
-        onOpenHostModal={() => setModal('host')}
-        onOpenJobs={() => {
-          setRightTab('jobs');
-          void updatePrefs({ rightPanelOpen: true });
-        }}
-        onToggleRight={() => void updatePrefs({ rightPanelOpen: !(prefs.rightPanelOpen !== false) })}
-        onOpenSettings={() => {
-          setSettingsTab('general');
-          setModal('settings');
-        }}
+        onToggleSidebar={handleToggleSidebar}
+        onNewSession={handleNewSession}
+        onOpenHostModal={handleOpenHostModal}
+        onOpenJobs={handleOpenJobs}
+        onToggleRight={handleToggleRight}
+        onOpenSettings={handleOpenSettings}
       />
 
       <div className={styles.body}>
@@ -628,40 +824,26 @@ export const App: React.FC = () => {
           hostLabel={hostLabel}
           agentDir={daemonInfo?.agentDir ?? '~/.micropi/agent'}
           isRemote={hostLabel !== 'Lokal'}
-          onNewSession={() => {
-            setModal(null);
-            setScreen('hero');
-          }}
-          onSelectWorkspace={(ws) => {
-            setActiveWorkspaceId(ws.id);
-            setActiveWorktreePath(undefined);
-            setScreen('hero');
-          }}
-          onSelectSession={(s) => void openSession(s)}
-          onOpenHostModal={() => setModal('host')}
-          onOpenSettings={() => {
-            setSettingsTab('general');
-            setModal('settings');
-          }}
+          onNewSession={handleNewSession}
+          onSelectWorkspace={handleSelectWorkspace}
+          onSelectSession={handleSelectSession}
+          onOpenHostModal={handleOpenHostModal}
+          onOpenSettings={handleOpenSettings}
         />
 
         <div className={styles.workspaceShell}>
           <main className={styles.mainCol}>
             {screen === 'hero' || !activeSession ? (
               <HeroScreen
-                theme={resolvedTheme}
                 workspace={activeWorkspace}
                 hostLabel={hostLabel}
                 isGitRepo={isGitRepo}
                 useWorktree={heroUseWorktree}
                 busy={startingSession}
-                onToggleWorktree={() => setHeroUseWorktree((v) => !v)}
-                onOpenHostModal={() => setModal('host')}
-                onOpenPromptSettings={() => {
-                  setSettingsTab('prompt');
-                  setModal('settings');
-                }}
-                onStartSession={(prompt) => void startSessionFromHero(prompt)}
+                onToggleWorktree={handleToggleHeroWorktree}
+                onOpenHostModal={handleOpenHostModal}
+                onOpenPromptSettings={handleOpenPromptSettings}
+                onStartSession={handleStartSession}
               />
             ) : (
               <ChatView
@@ -674,66 +856,18 @@ export const App: React.FC = () => {
                 streamingThinking={streamingThinking}
                 activeTools={activeTools}
                 composerRefs={composerRefs}
-                composerDraft={composerDraft}
+                externalDraft={externalDraft}
                 collapseThinkingDefault={collapseThinkingDefault}
-                onComposerDraftChange={handleComposerChange}
-                onRemoveRef={(ref) => setComposerRefs((prev) => prev.filter((r) => r !== ref))}
-                onSend={(text) => {
-                  setComposerDraft('');
-                  setComposerRefs([]);
-                  void api.sendPrompt(activeSession.id, text).catch((err) => {
-                    showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
-                  });
-                }}
-                onSteer={(text) => {
-                  setComposerDraft('');
-                  setComposerRefs([]);
-                  void api.steerSession(activeSession.id, text).then(() => {
-                    showToast('Steer eingereiht');
-                  });
-                }}
-                onAbort={() => {
-                  void api.abortSession(activeSession.id);
-                  showToast('Lauf abgebrochen');
-                }}
-                onTakeover={() => {
-                  void api
-                    .takeoverSession(activeSession.id)
-                    .then((taken) => {
-                      setActiveSession(taken);
-                      showToast(taken.readOnly ? 'CLI hält den Lock noch' : 'Session übernommen');
-                    })
-                    .catch((err) =>
-                      showToast(err instanceof Error ? err.message : 'Übernahme fehlgeschlagen', 'error'),
-                    );
-                }}
-                onSelectModel={(provider, id) => {
-                  void api
-                    .setSessionModel(activeSession.id, provider, id)
-                    .then((m) => {
-                      setActiveSession((prev) => (prev ? { ...prev, model: m } : prev));
-                      showToast(`Modell: ${m.name}`);
-                    })
-                    .catch((err) =>
-                      showToast(err instanceof Error ? err.message : 'Modellwechsel fehlgeschlagen', 'error'),
-                    );
-                }}
-                onSelectThinking={(level) => {
-                  void api
-                    .setSessionThinking(activeSession.id, level)
-                    .then((res) => {
-                      setActiveSession((prev) => (prev ? { ...prev, thinkingLevel: res.level } : prev));
-                    })
-                    .catch((err) =>
-                      showToast(err instanceof Error ? err.message : 'Thinking-Wechsel fehlgeschlagen', 'error'),
-                    );
-                }}
-                onOpenRight={(tab, filePath) => {
-                  setRightTab(tab);
-                  if (filePath) setSelectedRightFile(filePath);
-                  void updatePrefs({ rightPanelOpen: true });
-                }}
-                onOpenHostModal={() => setModal('host')}
+                onSyncDraft={handleSyncDraft}
+                onRemoveRef={handleRemoveRef}
+                onSend={handleSend}
+                onSteer={handleSteer}
+                onAbort={handleAbort}
+                onTakeover={handleTakeover}
+                onSelectModel={handleSelectModel}
+                onSelectThinking={handleSelectThinking}
+                onOpenRight={handleOpenRight}
+                onOpenHostModal={handleOpenHostModal}
                 onUIResponse={handleUIResponse}
               />
             )}
@@ -748,23 +882,15 @@ export const App: React.FC = () => {
               activeTab={rightTab}
               theme={resolvedTheme}
               diffFiles={diffFiles}
-              jobs={activeSession?.jobs ?? []}
+              jobs={activeSession?.jobs ?? EMPTY_JOBS}
               checksEnabled={Boolean(activeSession?.checksEnabled)}
               checksBusy={Boolean(activeSession?.checksBusy)}
               selectedFile={selectedRightFile}
-              onSelectTab={(t) => setRightTab(t)}
-              onClose={() => void updatePrefs({ rightPanelOpen: false })}
-              onRefreshDiff={() => void refreshDiff()}
-              onInsertRef={(ref) => {
-                setComposerRefs((prev) => (prev.includes(ref) ? prev : [...prev, ref]));
-                showToast(`${ref} in Composer eingefügt`);
-              }}
-              onKillJob={(jobId) => {
-                if (!activeSession) return;
-                void api.killSessionJob(activeSession.id, jobId).then(() => {
-                  showToast(`Job ${jobId} gestoppt`);
-                });
-              }}
+              onSelectTab={setRightTab}
+              onClose={handleCloseRight}
+              onRefreshDiff={handleRefreshDiffClick}
+              onInsertRef={handleInsertRef}
+              onKillJob={handleKillJob}
               onToast={showToast}
             />
           )}

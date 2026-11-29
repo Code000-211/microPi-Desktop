@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, memo, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import type { DiffFile, FileNode, JobSnapshot, ProjectSearchHit, RightTab } from '../lib/types';
 import { CloseIcon, FileIcon, FolderIcon, SearchIcon } from './Icons';
@@ -63,7 +63,7 @@ function parsePatch(patch: string): ParsedDiffLine[] {
   return out;
 }
 
-export const RightPanel: React.FC<RightPanelProps> = ({
+export const RightPanel: React.FC<RightPanelProps> = memo(({
   workspaceId,
   cwd,
   worktreePath,
@@ -586,4 +586,4 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       </div>
     </aside>
   );
-};
+});
