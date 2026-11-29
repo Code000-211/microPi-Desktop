@@ -17,6 +17,7 @@ interface HostWorktreeModalProps {
   onCreateWorktree: (workspaceId: string, branch: string) => Promise<void>;
   onSelectWorktree: (path?: string) => void;
   onRemoveWorktree: (workspaceId: string, path: string) => Promise<void>;
+  onConnectLocal: () => void;
   onConnectSSHHost: (alias: string) => void;
 }
 
@@ -34,6 +35,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
   onCreateWorktree,
   onSelectWorktree,
   onRemoveWorktree,
+  onConnectLocal,
   onConnectSSHHost,
 }) => {
   const [newPath, setNewPath] = useState('');
@@ -95,9 +97,18 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                     <div className={styles.desc}>upi-daemon auf diesem Rechner</div>
                   </div>
                 </div>
-                <span style={{ fontSize: 11.5, fontWeight: 500, color: activeHostLabel === 'Lokal' ? 'var(--accent)' : 'var(--ink-tertiary)' }}>
-                  {activeHostLabel === 'Lokal' ? 'Aktiv' : 'Lokal'}
-                </span>
+                {activeHostLabel === 'Lokal' ? (
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--accent)' }}>Aktiv</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    style={{ color: 'var(--accent)' }}
+                    onClick={onConnectLocal}
+                  >
+                    Wechseln
+                  </button>
+                )}
               </div>
               {sshHosts.map((h) => (
                 <div key={h.alias} className={styles.row}>

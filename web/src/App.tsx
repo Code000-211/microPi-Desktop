@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, getConnection, setConnection, wsUrl } from './lib/api';
 import {
+  isTauriDesktop,
+  tauriConnectLocal,
+  tauriConnectSSH,
+  tauriGetDaemonEndpoint,
+  tauriNotify,
+} from './lib/tauri';
+import {
   DEFAULT_KEYBINDINGS,
   matchBinding,
   mergeKeybindings,
@@ -115,6 +122,10 @@ export const App: React.FC = () => {
   const notifyDesktop = useCallback(
     (title: string, body: string) => {
       if (prefs.notifications === false || !document.hidden) return;
+      if (isTauriDesktop()) {
+        void tauriNotify(title, body);
+        return;
+      }
       if ('Notification' in window && Notification.permission === 'granted') {
         new Notification(title, { body });
       }
@@ -204,7 +215,28 @@ export const App: React.FC = () => {
   }, [activeWorkspaceId, showToast]);
 
   useEffect(() => {
-    void bootstrap();
+    let cancelled = false;
+    (async () => {
+      if (isTauriDesktop()) {
+        try {
+          const ep = await tauriGetDaemonEndpoint();
+          if (ep && !cancelled) {
+            setConnection(ep);
+            setHostLabel(ep.hostLabel);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            showToast(err instanceof Error ? err.message : 'Lokaler upi-daemon nicht erreichbar', 'error');
+          }
+        }
+      }
+      if (!cancelled) {
+        await bootstrap();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -808,9 +840,49 @@ export const App: React.FC = () => {
               showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
             }
           }}
+          onConnectLocal={() => {
+            if (!isTauriDesktop()) {
+              setModal(null);
+              return;
+            }
+            void tauriConnectLocal()
+              .then((ep) => {
+                setConnection(ep);
+                setHostLabel(ep.hostLabel);
+                setActiveSession(null);
+                setActiveWorkspaceId(null);
+                setActiveWorktreePath(undefined);
+                setScreen('hero');
+                setModal(null);
+                showToast('Lokaler upi-daemon aktiv');
+                void bootstrap();
+              })
+              .catch((err) =>
+                showToast(err instanceof Error ? err.message : 'Wechsel auf Lokal fehlgeschlagen', 'error'),
+              );
+          }}
           onConnectSSHHost={(alias) => {
-            setModal(null);
-            showToast(`SSH-Auto-Tunnel für „${alias}“ wird von upi-desktop (Tauri M3) aufgebaut`);
+            if (!isTauriDesktop()) {
+              setModal(null);
+              showToast(`SSH-Auto-Tunnel für „${alias}“ erfordert die Desktop-App upi-desktop`, 'warning');
+              return;
+            }
+            showToast(`Starte SSH-Tunnel zu ${alias}…`);
+            void tauriConnectSSH(alias)
+              .then((ep) => {
+                setConnection(ep);
+                setHostLabel(ep.hostLabel);
+                setActiveSession(null);
+                setActiveWorkspaceId(null);
+                setActiveWorktreePath(undefined);
+                setScreen('hero');
+                setModal(null);
+                showToast(`Verbunden mit ssh: ${alias}`);
+                void bootstrap();
+              })
+              .catch((err) =>
+                showToast(err instanceof Error ? err.message : String(err), 'error'),
+              );
           }}
         />
       )}

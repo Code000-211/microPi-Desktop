@@ -6,5 +6,6 @@ web/dist/
 internal/webdist/dist/*
 !internal/webdist/dist/.gitkeep
 desktop/src-tauri/target/
+desktop/src-tauri/gen/
 *.log
 .DS_Store

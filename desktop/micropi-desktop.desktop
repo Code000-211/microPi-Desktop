@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=microPi
+Comment=Lightweight native desktop workbench for microPi (upi)
+Exec=upi-desktop
+Icon=micropi-desktop
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=upi-desktop
