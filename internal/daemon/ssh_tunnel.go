@@ -5,13 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
+
+const defaultReleaseBaseURL = "https://github.com/Code000-211/microPi-Desktop/releases/latest/download"
 
 type remoteDiscoveryPayload struct {
 	Addr  string `json:"addr"`
@@ -29,6 +35,12 @@ type SSHEndpoint struct {
 type SSHTunnelManager struct {
 	mu  sync.Mutex
 	cmd *exec.Cmd
+
+	// Injectable hooks for tests (nil uses production defaults).
+	runSSH          func(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error)
+	localBinaryPath func() (string, error)
+	localOS         string
+	localArch       string
 }
 
 // NewSSHTunnelManager creates an idle SSHTunnelManager.
@@ -45,28 +57,157 @@ func (m *SSHTunnelManager) Close() {
 	stopProcess(cmd)
 }
 
-// Connect bootstraps upi-daemon on alias over SSH and opens a local loopback forward to it.
-func (m *SSHTunnelManager) Connect(ctx context.Context, alias string) (SSHEndpoint, error) {
-	if err := ValidateSSHAlias(alias); err != nil {
-		return SSHEndpoint{}, err
+func (m *SSHTunnelManager) execSSH(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	if m.runSSH != nil {
+		return m.runSSH(ctx, stdin, args...)
 	}
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd.Stdin = stdin
+	return cmd.CombinedOutput()
+}
+
+func (m *SSHTunnelManager) resolveLocalBinary() (string, error) {
+	if m.localBinaryPath != nil {
+		return m.localBinaryPath()
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate local upi-daemon executable: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return resolved, nil
+	}
+	return exe, nil
+}
+
+func (m *SSHTunnelManager) hostPlatform() (string, string) {
+	goos := m.localOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := m.localArch
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	return goos, goarch
+}
+
+func (m *SSHTunnelManager) runRemoteBootstrap(ctx context.Context, alias string) (remoteDiscoveryPayload, error) {
 	bootCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	bootCmd := exec.CommandContext(
+	out, err := m.execSSH(
 		bootCtx,
-		"ssh",
+		nil,
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=10",
 		alias,
 		RemoteBootstrapScript(),
 	)
-	out, err := bootCmd.CombinedOutput()
+	if err != nil && isMissingRemoteDaemon(err, string(out)) {
+		if deployErr := m.deployRemoteDaemon(ctx, alias); deployErr != nil {
+			return remoteDiscoveryPayload{}, fmt.Errorf("remote bootstrap on %s failed: %w", alias, deployErr)
+		}
+		retryCtx, retryCancel := context.WithTimeout(ctx, 20*time.Second)
+		defer retryCancel()
+		out, err = m.execSSH(
+			retryCtx,
+			nil,
+			"-o", "BatchMode=yes",
+			"-o", "ConnectTimeout=10",
+			alias,
+			RemoteBootstrapScript(),
+		)
+	}
 	if err != nil {
-		return SSHEndpoint{}, fmt.Errorf("remote bootstrap on %s failed: %s", alias, strings.TrimSpace(string(out)))
+		return remoteDiscoveryPayload{}, fmt.Errorf("remote bootstrap on %s failed: %s", alias, strings.TrimSpace(string(out)))
+	}
+	return parseRemoteDiscoveryOutput(string(out))
+}
+
+func (m *SSHTunnelManager) deployRemoteDaemon(ctx context.Context, alias string) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	probeOut, err := m.execSSH(
+		probeCtx,
+		nil,
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=10",
+		alias,
+		RemotePlatformProbeScript(),
+	)
+	if err != nil {
+		return fmt.Errorf("probe remote platform: %s", strings.TrimSpace(string(probeOut)))
+	}
+	remoteOS, remoteArch, err := parseRemotePlatform(string(probeOut))
+	if err != nil {
+		return err
 	}
 
-	remote, err := parseRemoteDiscoveryOutput(string(out))
+	localOS, localArch := m.hostPlatform()
+	deployCtx, deployCancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer deployCancel()
+
+	if remoteOS == localOS && remoteArch == localArch {
+		binPath, err := m.resolveLocalBinary()
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(binPath)
+		if err != nil {
+			return fmt.Errorf("open local upi-daemon binary: %w", err)
+		}
+		defer func() { _ = f.Close() }()
+
+		out, err := m.execSSH(
+			deployCtx,
+			f,
+			"-o", "BatchMode=yes",
+			"-o", "ConnectTimeout=10",
+			alias,
+			RemoteInstallFromStdinScript(),
+		)
+		if err != nil {
+			detail := strings.TrimSpace(string(out))
+			if detail == "" {
+				detail = err.Error()
+			}
+			return fmt.Errorf("upload upi-daemon to ~/.local/bin/upi-daemon failed: %s", detail)
+		}
+		return nil
+	}
+
+	script, err := RemoteDownloadScript(remoteArch)
+	if err != nil {
+		return err
+	}
+	out, err := m.execSSH(
+		deployCtx,
+		nil,
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=10",
+		alias,
+		script,
+	)
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = err.Error()
+		}
+		return fmt.Errorf("install upi-daemon-linux-%s on remote host failed: %s", remoteArch, detail)
+	}
+	return nil
+}
+
+// Connect bootstraps upi-daemon on alias over SSH (deploying it automatically if missing)
+// and opens a local loopback forward to it.
+func (m *SSHTunnelManager) Connect(ctx context.Context, alias string) (SSHEndpoint, error) {
+	if err := ValidateSSHAlias(alias); err != nil {
+		return SSHEndpoint{}, err
+	}
+
+	remote, err := m.runRemoteBootstrap(ctx, alias)
 	if err != nil {
 		return SSHEndpoint{}, err
 	}
@@ -141,11 +282,107 @@ func RemoteBootstrapScript() string {
 		`fi; ` +
 		`BIN=$(command -v upi-daemon || true); ` +
 		`if [ -z "$BIN" ] && [ -x "$HOME/.local/bin/upi-daemon" ]; then BIN="$HOME/.local/bin/upi-daemon"; fi; ` +
+		`if [ -z "$BIN" ] && [ -x "$HOME/bin/upi-daemon" ]; then BIN="$HOME/bin/upi-daemon"; fi; ` +
 		`if [ -z "$BIN" ]; then echo "upi-daemon not found on remote host" >&2; exit 127; fi; ` +
 		`rm -f "$DISC"; ` +
 		`nohup "$BIN" --listen 127.0.0.1:0 --state-file "$DISC" >/dev/null 2>&1 </dev/null & ` +
 		`i=0; while [ $i -lt 50 ]; do if [ -s "$DISC" ]; then cat "$DISC"; exit 0; fi; sleep 0.1; i=$((i+1)); done; ` +
 		`echo "timed out waiting for remote upi-daemon" >&2; exit 1'`
+}
+
+// RemotePlatformProbeScript prints a banner-safe platform marker for OS and CPU architecture detection.
+func RemotePlatformProbeScript() string {
+	return `sh -lc 'printf "UPI_PLATFORM:%s:%s\n" "$(uname -s)" "$(uname -m)"'`
+}
+
+// RemoteInstallFromStdinScript atomically installs a streamed upi-daemon binary into ~/.local/bin/upi-daemon.
+func RemoteInstallFromStdinScript() string {
+	return "sh -lc '" +
+		`set -eu; ` +
+		`mkdir -p "$HOME/.local/bin"; ` +
+		`TMP="$HOME/.local/bin/upi-daemon.tmp.$$"; ` +
+		`cleanup() { rm -f "$TMP"; }; ` +
+		`trap cleanup EXIT INT TERM; ` +
+		`cat > "$TMP"; ` +
+		`[ -s "$TMP" ] || { echo "received empty upi-daemon binary" >&2; exit 1; }; ` +
+		`chmod 755 "$TMP"; ` +
+		`mv -f "$TMP" "$HOME/.local/bin/upi-daemon"; ` +
+		`trap - EXIT INT TERM'`
+}
+
+// RemoteDownloadScript returns a POSIX shell command that downloads and SHA256-verifies
+// upi-daemon-linux-<arch> from GitHub Releases into ~/.local/bin/upi-daemon.
+func RemoteDownloadScript(goarch string) (string, error) {
+	if goarch != "amd64" && goarch != "arm64" {
+		return "", fmt.Errorf("unsupported remote architecture %q", goarch)
+	}
+	binName := "upi-daemon-linux-" + goarch
+	return "sh -lc '" +
+		`set -eu; ` +
+		`BASE="` + defaultReleaseBaseURL + `"; ` +
+		`BIN_NAME="` + binName + `"; ` +
+		`TMP=$(mktemp -d); ` +
+		`cleanup() { rm -rf "$TMP"; }; ` +
+		`trap cleanup EXIT INT TERM; ` +
+		`if command -v curl >/dev/null 2>&1; then ` +
+		`  dl() { curl -fsSL --retry 2 -o "$2" "$1"; }; ` +
+		`elif command -v wget >/dev/null 2>&1; then ` +
+		`  dl() { wget -q -O "$2" "$1"; }; ` +
+		`else echo "neither curl nor wget available on remote host" >&2; exit 1; fi; ` +
+		`dl "$BASE/SHA256SUMS" "$TMP/SHA256SUMS"; ` +
+		`dl "$BASE/$BIN_NAME" "$TMP/upi-daemon"; ` +
+		`WANT=$(awk -v n="$BIN_NAME" "\$2 == n || \$2 == \"*\" n { print \$1; exit }" "$TMP/SHA256SUMS"); ` +
+		`if [ -z "$WANT" ]; then echo "SHA256SUMS missing entry for $BIN_NAME" >&2; exit 1; fi; ` +
+		`if command -v sha256sum >/dev/null 2>&1; then ` +
+		`  GOT=$(sha256sum "$TMP/upi-daemon" | awk "{ print \$1 }"); ` +
+		`elif command -v shasum >/dev/null 2>&1; then ` +
+		`  GOT=$(shasum -a 256 "$TMP/upi-daemon" | awk "{ print \$1 }"); ` +
+		`else echo "neither sha256sum nor shasum available on remote host" >&2; exit 1; fi; ` +
+		`if [ "$GOT" != "$WANT" ]; then echo "checksum mismatch for $BIN_NAME" >&2; exit 1; fi; ` +
+		`mkdir -p "$HOME/.local/bin"; ` +
+		`cp "$TMP/upi-daemon" "$HOME/.local/bin/upi-daemon.new"; ` +
+		`chmod 755 "$HOME/.local/bin/upi-daemon.new"; ` +
+		`mv -f "$HOME/.local/bin/upi-daemon.new" "$HOME/.local/bin/upi-daemon"'`, nil
+}
+
+func isMissingRemoteDaemon(err error, output string) bool {
+	if strings.Contains(output, "upi-daemon not found on remote host") {
+		return true
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 127
+}
+
+func parseRemotePlatform(output string) (string, string, error) {
+	lines := strings.Split(output, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "UPI_PLATFORM:") {
+			continue
+		}
+		parts := strings.SplitN(strings.TrimPrefix(line, "UPI_PLATFORM:"), ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		return normalizeRemotePlatform(parts[0], parts[1])
+	}
+	return "", "", errors.New("could not determine remote host OS/architecture")
+}
+
+func normalizeRemotePlatform(unameS, unameM string) (string, string, error) {
+	osRaw := strings.TrimSpace(unameS)
+	if osRaw != "Linux" {
+		return "", "", fmt.Errorf("remote host OS %q is not supported (Linux only)", osRaw)
+	}
+	archRaw := strings.TrimSpace(unameM)
+	switch archRaw {
+	case "x86_64", "amd64":
+		return "linux", "amd64", nil
+	case "aarch64", "arm64":
+		return "linux", "arm64", nil
+	default:
+		return "", "", fmt.Errorf("unsupported remote architecture %q", archRaw)
+	}
 }
 
 func parseRemoteDiscoveryOutput(output string) (remoteDiscoveryPayload, error) {

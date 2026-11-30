@@ -1459,9 +1459,7 @@ export const App: React.FC = () => {
           sessions={sessions}
           activeSessionId={activeSession?.id ?? null}
           activeWorkspaceId={activeWorkspace?.id ?? null}
-          hostLabel={hostLabel}
           agentDir={daemonInfo?.agentDir ?? '~/.micropi/agent'}
-          isRemote={hostLabel !== 'Lokal'}
           creatingSession={startingSession}
           onNewSession={handleNewSession}
           onNewSessionInWorkspace={handleCreateSessionForWorkspace}
@@ -1483,7 +1481,6 @@ export const App: React.FC = () => {
               <HeroScreen
                 theme={resolvedTheme}
                 workspace={activeWorkspace}
-                hostLabel={hostLabel}
                 isGitRepo={isGitRepo}
                 useWorktree={heroUseWorktree}
                 busy={startingSession}
@@ -1676,26 +1673,24 @@ export const App: React.FC = () => {
                 void bootstrap();
               });
           }}
-          onConnectSSHHost={(alias) => {
-            showToast(`Starte SSH-Tunnel zu ${alias}…`);
-            void api
-              .connectSSH(alias)
-              .then((ep) => {
-                setConnection(ep);
-                sessionCacheRef.current.clear();
-                setHostLabel(ep.hostLabel);
-                setActiveSession(null);
-                setActiveWorkspaceId(null);
-                setActiveWorktreePath(undefined);
-                setHeroModel(null);
-                setScreen('hero');
-                setModal(null);
-                showToast(`Verbunden mit ssh: ${alias}`);
-                void bootstrap();
-              })
-              .catch((err) =>
-                showToast(err instanceof Error ? err.message : String(err), 'error'),
-              );
+          onConnectSSHHost={async (alias) => {
+            showToast(`Verbinde mit ${alias} (installiert upi-daemon bei Bedarf)…`);
+            try {
+              const ep = await api.connectSSH(alias);
+              setConnection(ep);
+              sessionCacheRef.current.clear();
+              setHostLabel(ep.hostLabel);
+              setActiveSession(null);
+              setActiveWorkspaceId(null);
+              setActiveWorktreePath(undefined);
+              setHeroModel(null);
+              setScreen('hero');
+              setModal(null);
+              showToast(`Verbunden mit ssh: ${alias}`);
+              void bootstrap();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : String(err), 'error');
+            }
           }}
         />
       )}

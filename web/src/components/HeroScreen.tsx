@@ -11,7 +11,6 @@ const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high'];
 interface HeroScreenProps {
   theme: 'dark' | 'light';
   workspace: Workspace | null;
-  hostLabel: string;
   isGitRepo: boolean;
   useWorktree: boolean;
   busy: boolean;
@@ -35,7 +34,6 @@ const GLYPHS = ['·', ':', 'µ', '0', '1', '+', '—'];
 export const HeroScreen: React.FC<HeroScreenProps> = memo(({
   theme,
   workspace,
-  hostLabel,
   isGitRepo,
   useWorktree,
   busy,
@@ -174,9 +172,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
             style={{ color: 'var(--ink-primary)' }}
             onClick={onOpenHostModal}
           >
-            <span>
-              {workspace ? `${workspace.name} · ${hostLabel}` : `Workspace wählen · ${hostLabel}`}
-            </span>
+            <span>{workspace ? workspace.name : 'Workspace wählen'}</span>
           </button>
           {isGitRepo && (
             <button

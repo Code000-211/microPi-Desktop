@@ -25,7 +25,7 @@ interface HostWorktreeModalProps {
     opts?: { squash?: boolean; deleteWorktree?: boolean },
   ) => Promise<void>;
   onConnectLocal: () => void;
-  onConnectSSHHost: (alias: string) => void;
+  onConnectSSHHost: (alias: string) => Promise<void>;
 }
 
 export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
@@ -51,6 +51,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [newBranch, setNewBranch] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connectingHost, setConnectingHost] = useState<string | null>(null);
 
   const wsWorktrees = activeWorkspace
     ? worktrees.filter((w) => w.workspaceId === activeWorkspace.id)
@@ -90,6 +91,16 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
     }
   };
 
+  const handleConnectSSH = async (alias: string) => {
+    if (connectingHost) return;
+    setConnectingHost(alias);
+    try {
+      await onConnectSSHHost(alias);
+    } finally {
+      setConnectingHost(null);
+    }
+  };
+
   return (
     <div
       className={styles.backdrop}
@@ -125,31 +136,41 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                     type="button"
                     className="dsh-chip"
                     style={{ color: 'var(--accent)' }}
+                    disabled={connectingHost !== null}
                     onClick={onConnectLocal}
                   >
                     Wechseln
                   </button>
                 )}
               </div>
-              {sshHosts.map((h) => (
-                <div key={h.alias} className={styles.row}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)' }} />
-                    <div>
-                      <div className={`${styles.label} mono`}>ssh: {h.alias}</div>
-                      <div className={styles.desc}>{h.hostName || '~/.ssh/config'}</div>
+              {sshHosts.map((h) => {
+                const isActive = activeHostLabel === `ssh: ${h.alias}`;
+                const isConnecting = connectingHost === h.alias;
+                return (
+                  <div key={h.alias} className={styles.row}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)' }} />
+                      <div>
+                        <div className={`${styles.label} mono`}>ssh: {h.alias}</div>
+                        <div className={styles.desc}>{h.hostName || '~/.ssh/config'}</div>
+                      </div>
                     </div>
+                    {isActive ? (
+                      <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--accent)' }}>Aktiv</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ color: 'var(--accent)' }}
+                        disabled={connectingHost !== null}
+                        onClick={() => void handleConnectSSH(h.alias)}
+                      >
+                        {isConnecting ? 'Verbinde…' : 'Verbinden'}
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    style={{ color: 'var(--accent)' }}
-                    onClick={() => onConnectSSHHost(h.alias)}
-                  >
-                    Verbinden
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

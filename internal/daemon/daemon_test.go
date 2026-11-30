@@ -990,6 +990,253 @@ func TestSSHTunnelHelpersAndNotify(t *testing.T) {
 	_ = notifyResp.Body.Close()
 }
 
+// TestSSHRemoteAutoDeploy guards platform probing, POSIX install/download scripts,
+// and automatic remote upi-daemon deployment (same-arch stdin upload and cross-arch release download)
+// when the initial SSH bootstrap reports a missing binary.
+func TestSSHRemoteAutoDeploy(t *testing.T) {
+	// 1. Platform parsing (with MOTD banners and unsupported platforms).
+	gotOS, gotArch, err := parseRemotePlatform("Welcome to inference GPU host\nLast login: Mon\nUPI_PLATFORM:Linux:x86_64\n")
+	if err != nil || gotOS != "linux" || gotArch != "amd64" {
+		t.Fatalf("parseRemotePlatform(x86_64) = (%q, %q, %v), want (linux, amd64, nil)", gotOS, gotArch, err)
+	}
+	gotOS, gotArch, err = parseRemotePlatform("UPI_PLATFORM:Linux:aarch64\n")
+	if err != nil || gotOS != "linux" || gotArch != "arm64" {
+		t.Fatalf("parseRemotePlatform(aarch64) = (%q, %q, %v), want (linux, arm64, nil)", gotOS, gotArch, err)
+	}
+	if _, _, err := parseRemotePlatform("UPI_PLATFORM:Darwin:arm64\n"); err == nil {
+		t.Fatalf("expected error for unsupported OS Darwin")
+	}
+	if _, _, err := parseRemotePlatform("UPI_PLATFORM:Linux:riscv64\n"); err == nil {
+		t.Fatalf("expected error for unsupported arch riscv64")
+	}
+	if _, _, err := parseRemotePlatform("banner only"); err == nil {
+		t.Fatalf("expected error when UPI_PLATFORM marker is absent")
+	}
+
+	// 2. Real POSIX shell execution of probe + stdin install scripts and syntax check of download script.
+	probeOut, err := exec.Command("sh", "-c", RemotePlatformProbeScript()).CombinedOutput()
+	if err != nil {
+		t.Fatalf("RemotePlatformProbeScript failed: %v (%s)", err, string(probeOut))
+	}
+	if _, _, err := parseRemotePlatform(string(probeOut)); err != nil {
+		t.Fatalf("parseRemotePlatform(real probe %q) failed: %v", string(probeOut), err)
+	}
+
+	fakeHome := t.TempDir()
+	fakeBinary := []byte("#!/bin/sh\necho upi-daemon-fake\n")
+	installCmd := exec.Command("sh", "-c", RemoteInstallFromStdinScript())
+	installCmd.Env = append(os.Environ(), "HOME="+fakeHome)
+	installCmd.Stdin = bytes.NewReader(fakeBinary)
+	if out, err := installCmd.CombinedOutput(); err != nil {
+		t.Fatalf("RemoteInstallFromStdinScript failed: %v (%s)", err, string(out))
+	}
+	installedPath := filepath.Join(fakeHome, ".local", "bin", "upi-daemon")
+	gotBin, err := os.ReadFile(installedPath)
+	if err != nil {
+		t.Fatalf("read installed binary: %v", err)
+	}
+	if !bytes.Equal(gotBin, fakeBinary) {
+		t.Fatalf("installed binary bytes mismatch: got %q, want %q", gotBin, fakeBinary)
+	}
+	info, err := os.Stat(installedPath)
+	if err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("installed binary mode = %v (err=%v), want 0755", info.Mode().Perm(), err)
+	}
+
+	// Empty stdin must fail and must not overwrite the previously installed binary.
+	emptyCmd := exec.Command("sh", "-c", RemoteInstallFromStdinScript())
+	emptyCmd.Env = append(os.Environ(), "HOME="+fakeHome)
+	emptyCmd.Stdin = bytes.NewReader(nil)
+	if err := emptyCmd.Run(); err == nil {
+		t.Fatalf("RemoteInstallFromStdinScript expected error on empty stdin")
+	}
+	stillBin, err := os.ReadFile(installedPath)
+	if err != nil || !bytes.Equal(stillBin, fakeBinary) {
+		t.Fatalf("empty stdin corrupted existing binary: %q (err=%v)", stillBin, err)
+	}
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		dlScript, err := RemoteDownloadScript(arch)
+		if err != nil {
+			t.Fatalf("RemoteDownloadScript(%q) unexpected err: %v", arch, err)
+		}
+		if !strings.Contains(dlScript, "upi-daemon-linux-"+arch) || !strings.Contains(dlScript, "SHA256SUMS") {
+			t.Fatalf("RemoteDownloadScript(%q) missing expected asset/checksum references: %s", arch, dlScript)
+		}
+		inner := strings.TrimSuffix(strings.TrimPrefix(dlScript, "sh -lc '"), "'")
+		check := exec.Command("sh", "-n")
+		check.Stdin = strings.NewReader(inner)
+		if out, err := check.CombinedOutput(); err != nil {
+			t.Fatalf("RemoteDownloadScript(%q) invalid POSIX shell syntax: %v (%s)", arch, err, string(out))
+		}
+	}
+	if _, err := RemoteDownloadScript("386"); err == nil {
+		t.Fatalf("RemoteDownloadScript(386) expected error")
+	}
+
+	// 3. Same-arch auto-deploy streams the local binary over SSH stdin and retries bootstrap.
+	t.Run("same_arch_streams_local_binary", func(t *testing.T) {
+		localBin := filepath.Join(t.TempDir(), "upi-daemon")
+		payload := []byte("ELF-fake-static-upi-daemon-bytes")
+		if err := os.WriteFile(localBin, payload, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var calls []string
+		var uploaded []byte
+		mgr := &SSHTunnelManager{
+			localOS:         "linux",
+			localArch:       "amd64",
+			localBinaryPath: func() (string, error) { return localBin, nil },
+			runSSH: func(_ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+				script := args[len(args)-1]
+				calls = append(calls, script)
+				switch len(calls) {
+				case 1:
+					if script != RemoteBootstrapScript() {
+						t.Fatalf("call 1 expected RemoteBootstrapScript, got %s", script)
+					}
+					return []byte("upi-daemon not found on remote host\n"), errors.New("exit status 127")
+				case 2:
+					if script != RemotePlatformProbeScript() {
+						t.Fatalf("call 2 expected RemotePlatformProbeScript, got %s", script)
+					}
+					return []byte("MOTD banner\nUPI_PLATFORM:Linux:x86_64\n"), nil
+				case 3:
+					if script != RemoteInstallFromStdinScript() {
+						t.Fatalf("call 3 expected RemoteInstallFromStdinScript, got %s", script)
+					}
+					if stdin == nil {
+						t.Fatalf("call 3 expected non-nil stdin")
+					}
+					var err error
+					uploaded, err = io.ReadAll(stdin)
+					if err != nil {
+						t.Fatalf("read stdin: %v", err)
+					}
+					return nil, nil
+				case 4:
+					if script != RemoteBootstrapScript() {
+						t.Fatalf("call 4 expected retry RemoteBootstrapScript, got %s", script)
+					}
+					return []byte(`{"addr":"127.0.0.1:41234","token":"remote-tok"}` + "\n"), nil
+				default:
+					t.Fatalf("unexpected SSH call #%d: %s", len(calls), script)
+					return nil, nil
+				}
+			},
+		}
+
+		disc, err := mgr.runRemoteBootstrap(context.Background(), "inference")
+		if err != nil {
+			t.Fatalf("runRemoteBootstrap unexpected error: %v", err)
+		}
+		if disc.Addr != "127.0.0.1:41234" || disc.Token != "remote-tok" {
+			t.Fatalf("unexpected discovery: %+v", disc)
+		}
+		if len(calls) != 4 {
+			t.Fatalf("expected 4 SSH calls, got %d", len(calls))
+		}
+		if !bytes.Equal(uploaded, payload) {
+			t.Fatalf("uploaded bytes = %q, want %q", uploaded, payload)
+		}
+	})
+
+	// 4. Cross-arch auto-deploy downloads the matching Linux release binary instead of streaming local binary.
+	t.Run("cross_arch_downloads_release_binary", func(t *testing.T) {
+		wantDownload, err := RemoteDownloadScript("arm64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		mgr := &SSHTunnelManager{
+			localOS:   "linux",
+			localArch: "amd64",
+			runSSH: func(_ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+				calls++
+				script := args[len(args)-1]
+				switch calls {
+				case 1:
+					return []byte("upi-daemon not found on remote host\n"), errors.New("exit status 127")
+				case 2:
+					return []byte("UPI_PLATFORM:Linux:aarch64\n"), nil
+				case 3:
+					if stdin != nil {
+						t.Fatalf("cross-arch download should not pass stdin")
+					}
+					if script != wantDownload {
+						t.Fatalf("call 3 expected RemoteDownloadScript(arm64), got %s", script)
+					}
+					return nil, nil
+				case 4:
+					return []byte(`{"addr":"127.0.0.1:45555","token":"arm-tok"}` + "\n"), nil
+				default:
+					t.Fatalf("unexpected call #%d", calls)
+					return nil, nil
+				}
+			},
+		}
+
+		disc, err := mgr.runRemoteBootstrap(context.Background(), "arm-box")
+		if err != nil {
+			t.Fatalf("runRemoteBootstrap cross-arch error: %v", err)
+		}
+		if disc.Addr != "127.0.0.1:45555" || disc.Token != "arm-tok" || calls != 4 {
+			t.Fatalf("unexpected result: disc=%+v calls=%d", disc, calls)
+		}
+	})
+
+	// 5. Unsupported remote OS fails cleanly after probing without attempting install or retry.
+	t.Run("unsupported_remote_os_fails_cleanly", func(t *testing.T) {
+		var calls int
+		mgr := &SSHTunnelManager{
+			localOS:   "linux",
+			localArch: "amd64",
+			runSSH: func(_ context.Context, _ io.Reader, _ ...string) ([]byte, error) {
+				calls++
+				switch calls {
+				case 1:
+					return []byte("upi-daemon not found on remote host\n"), errors.New("exit status 127")
+				case 2:
+					return []byte("UPI_PLATFORM:Darwin:arm64\n"), nil
+				default:
+					t.Fatalf("unexpected call #%d after unsupported OS", calls)
+					return nil, nil
+				}
+			},
+		}
+
+		_, err := mgr.runRemoteBootstrap(context.Background(), "mac-box")
+		if err == nil || !strings.Contains(err.Error(), "Linux only") {
+			t.Fatalf("expected Linux-only error, got %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("expected 2 SSH calls, got %d", calls)
+		}
+	})
+
+	// 6. Auth/network errors on initial bootstrap do not trigger deploy attempts.
+	t.Run("non_missing_error_does_not_deploy", func(t *testing.T) {
+		var calls int
+		mgr := &SSHTunnelManager{
+			localOS:   "linux",
+			localArch: "amd64",
+			runSSH: func(_ context.Context, _ io.Reader, _ ...string) ([]byte, error) {
+				calls++
+				return []byte("Permission denied (publickey)."), errors.New("exit status 255")
+			},
+		}
+
+		_, err := mgr.runRemoteBootstrap(context.Background(), "locked-box")
+		if err == nil || !strings.Contains(err.Error(), "Permission denied") {
+			t.Fatalf("expected Permission denied error, got %v", err)
+		}
+		if calls != 1 {
+			t.Fatalf("expected 1 SSH call, got %d", calls)
+		}
+	})
+}
+
 // TestInstantSessionOpenAndBackgroundHydration guards that GET /api/sessions/{id} returns
 // persisted JSONL messages immediately while AgentSessionServices hydrates asynchronously,
 // emits session_meta over WS (?snapshot=0&meta=1), and gates mutations via waitHydrated.

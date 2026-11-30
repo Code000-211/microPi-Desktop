@@ -49,9 +49,7 @@ interface SidebarProps {
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeWorkspaceId: string | null;
-  hostLabel: string;
   agentDir: string;
-  isRemote: boolean;
   creatingSession?: boolean;
   onNewSession: () => void;
   onNewSessionInWorkspace: (ws: Workspace) => void;
@@ -129,9 +127,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   sessions,
   activeSessionId,
   activeWorkspaceId,
-  hostLabel,
   agentDir,
-  isRemote,
   creatingSession,
   onNewSession,
   onNewSessionInWorkspace,
@@ -746,15 +742,10 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             type="button"
             className={styles.footerHostBtn}
             onClick={onOpenHostModal}
-            title={agentDir}
+            title={`Agent-Verzeichnis: ${agentDir}`}
           >
-            <span
-              className={styles.dot}
-              style={{ background: isRemote ? 'var(--accent)' : 'var(--green)' }}
-            />
-            <span className={styles.footerHostText}>
-              {hostLabel} · {shortAgentDir}
-            </span>
+            <FolderIcon size={12.5} />
+            <span className={styles.footerHostText}>{shortAgentDir}</span>
           </button>
           <button
             type="button"

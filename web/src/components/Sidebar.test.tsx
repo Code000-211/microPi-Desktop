@@ -49,9 +49,7 @@ describe('Sidebar filter and session deletion', () => {
         sessions={SESSIONS}
         activeSessionId="sess-alpha"
         activeWorkspaceId="ws-1"
-        hostLabel="Lokal"
         agentDir="/home/user/.micropi/agent"
-        isRemote={false}
         onNewSession={vi.fn()}
         onNewSessionInWorkspace={vi.fn()}
         onSelectSession={vi.fn()}
@@ -67,6 +65,8 @@ describe('Sidebar filter and session deletion', () => {
       />,
     );
 
+    expect(screen.getByText('~/.micropi/agent')).toBeInTheDocument();
+    expect(screen.queryByText(/Lokal/)).not.toBeInTheDocument();
     expect(screen.getByText('Refactor parser')).toBeInTheDocument();
     expect(screen.getByText('Live CLI session')).toBeInTheDocument();
 
@@ -89,9 +89,7 @@ describe('Sidebar filter and session deletion', () => {
         sessions={SESSIONS}
         activeSessionId={null}
         activeWorkspaceId="ws-1"
-        hostLabel="Lokal"
         agentDir="/home/user/.micropi/agent"
-        isRemote={false}
         onNewSession={vi.fn()}
         onNewSessionInWorkspace={vi.fn()}
         onSelectSession={vi.fn()}
