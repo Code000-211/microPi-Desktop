@@ -1,4 +1,5 @@
 import type {
+  ChecksSnapshot,
   ConfiguredPackage,
   CustomModelConfig,
   CustomProviderSummary,
@@ -6,7 +7,9 @@ import type {
   DiffFile,
   DiscoveredLocalServer,
   FileNode,
+  FSListResponse,
   HubMessage,
+  ImagePayload,
   JobSnapshot,
   ModelSummary,
   PackageUpdate,
@@ -15,6 +18,7 @@ import type {
   PromptsPayload,
   ProviderAuthStatus,
   ProviderProbeResult,
+  ReloadSummary,
   SessionDetail,
   SessionSummary,
   SlashCommandInfo,
@@ -93,9 +97,11 @@ export function setConnection(next: Partial<DaemonConnection>): DaemonConnection
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly data?: Record<string, unknown>;
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -123,11 +129,12 @@ async function request<T>(
     }
   }
   if (!res.ok) {
-    const msg =
-      typeof parsed === 'object' && parsed !== null && 'error' in parsed
-        ? String((parsed as { error: unknown }).error)
-        : `HTTP ${res.status}`;
-    throw new ApiError(res.status, msg);
+    const obj =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as Record<string, unknown>)
+        : undefined;
+    const msg = obj && 'error' in obj ? String(obj.error) : `HTTP ${res.status}`;
+    throw new ApiError(res.status, msg, obj);
   }
   return parsed as T;
 }
@@ -154,6 +161,14 @@ export const api = {
     request<DaemonConnection>('POST', '/api/ssh/connect', { alias }, localConn),
   disconnectSSH: () =>
     request<{ disconnected: boolean }>('POST', '/api/ssh/disconnect', undefined, localConn),
+
+  listDirs: (dirPath?: string, showHidden = false) => {
+    const q = new URLSearchParams();
+    if (dirPath) q.set('path', dirPath);
+    if (showHidden) q.set('showHidden', '1');
+    const qs = q.toString();
+    return request<FSListResponse>('GET', `/api/fs/list${qs ? `?${qs}` : ''}`);
+  },
 
   listWorkspaces: () =>
     request<{ workspaces: Workspace[]; worktrees: WorktreeLink[] }>('GET', '/api/workspaces'),
@@ -211,12 +226,69 @@ export const api = {
       `/api/workspaces/${encodeURIComponent(workspaceId)}/diff${q}`,
     );
   },
-  gitCommit: (workspaceId: string, message: string, paths?: string[], worktree?: string) => {
+  gitStage: (workspaceId: string, paths?: string[], worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ ok: boolean }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/stage${q}`,
+      paths && paths.length > 0 ? { paths } : {},
+    );
+  },
+  gitUnstage: (workspaceId: string, paths?: string[], worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ ok: boolean }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/unstage${q}`,
+      paths && paths.length > 0 ? { paths } : {},
+    );
+  },
+  gitDiscard: (workspaceId: string, paths: string[], worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ discarded: string[] }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/discard${q}`,
+      { paths },
+    );
+  },
+  gitCommit: (
+    workspaceId: string,
+    message: string,
+    paths?: string[],
+    worktree?: string,
+    stagedOnly = false,
+  ) => {
     const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
     return request<{ output: string }>(
       'POST',
       `/api/workspaces/${encodeURIComponent(workspaceId)}/git/commit${q}`,
-      { message, paths },
+      { message, paths, ...(stagedOnly ? { stagedOnly: true } : {}) },
+    );
+  },
+  gitMerge: (
+    workspaceId: string,
+    opts: {
+      worktreePath?: string;
+      branch?: string;
+      targetBranch?: string;
+      squash?: boolean;
+      deleteWorktree?: boolean;
+    },
+  ) =>
+    request<{ merged: boolean; sourceBranch: string; targetBranch: string; output: string }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/merge`,
+      opts,
+    ),
+  gitPush: (
+    workspaceId: string,
+    opts?: { remote?: string; branch?: string; setUpstream?: boolean },
+    worktree?: string,
+  ) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ output: string; remote: string; branch: string }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/push${q}`,
+      opts ?? {},
     );
   },
   workspaceSearch: (workspaceId: string, query: string, worktree?: string) => {
@@ -244,20 +316,29 @@ export const api = {
     }),
   getSession: (id: string) =>
     request<SessionDetail>('GET', `/api/sessions/${encodeURIComponent(id)}`),
+  deleteSession: (id: string) =>
+    request<{ deleted: boolean; id: string }>('DELETE', `/api/sessions/${encodeURIComponent(id)}`),
   takeoverSession: (id: string) =>
     request<SessionDetail>('POST', `/api/sessions/${encodeURIComponent(id)}/takeover`),
-  sendPrompt: (id: string, prompt: string) =>
+  sendPrompt: (id: string, prompt: string, images?: ImagePayload[]) =>
     request<{ accepted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, {
       prompt,
+      ...(images && images.length > 0 ? { images } : {}),
     }),
-  steerSession: (id: string, text: string) =>
-    request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/steer`, { text }),
-  followUpSession: (id: string, text: string) =>
+  steerSession: (id: string, text: string, images?: ImagePayload[]) =>
+    request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/steer`, {
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+    }),
+  followUpSession: (id: string, text: string, images?: ImagePayload[]) =>
     request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/followup`, {
       text,
+      ...(images && images.length > 0 ? { images } : {}),
     }),
   abortSession: (id: string) =>
     request<{ aborted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/abort`),
+  retrySession: (id: string) =>
+    request<{ accepted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/retry`),
   compactSession: (id: string, instructions = '') =>
     request<unknown>('POST', `/api/sessions/${encodeURIComponent(id)}/compact`, { instructions }),
   setSessionModel: (id: string, provider: string, modelId: string) =>
@@ -279,10 +360,14 @@ export const api = {
       patch,
     ),
   getSessionJobs: (id: string) =>
-    request<{ jobs: JobSnapshot[]; checksEnabled: boolean; checksBusy: boolean }>(
-      'GET',
-      `/api/sessions/${encodeURIComponent(id)}/jobs`,
-    ),
+    request<{
+      jobs: JobSnapshot[];
+      checksEnabled: boolean;
+      checksBusy: boolean;
+      checks?: ChecksSnapshot;
+    }>('GET', `/api/sessions/${encodeURIComponent(id)}/jobs`),
+  getSessionChecks: (id: string) =>
+    request<ChecksSnapshot>('GET', `/api/sessions/${encodeURIComponent(id)}/checks`),
   killSessionJob: (id: string, jobId: string) =>
     request<{ killed: boolean }>(
       'POST',
@@ -349,6 +434,17 @@ export const api = {
     return request<{ saved: boolean }>('PUT', `/api/prompts?${q.toString()}`, payload);
   },
   getAuthProviders: () => request<{ providers: ProviderAuthStatus[] }>('GET', '/api/auth/providers'),
+  putAuthProvider: (provider: string, apiKey: string) =>
+    request<{ providers: ProviderAuthStatus[] }>(
+      'PUT',
+      `/api/auth/providers/${encodeURIComponent(provider)}`,
+      { apiKey },
+    ),
+  deleteAuthProvider: (provider: string) =>
+    request<{ providers: ProviderAuthStatus[] }>(
+      'DELETE',
+      `/api/auth/providers/${encodeURIComponent(provider)}`,
+    ),
   getModels: (cwd?: string) => {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
     return request<{ models: ModelSummary[] }>('GET', `/api/models${q}`);
@@ -394,19 +490,23 @@ export const api = {
     return request<{ packages: ConfiguredPackage[] }>('GET', `/api/packages/installed${q}`);
   },
   installPackage: (source: string, local: boolean, cwd?: string) =>
-    request<{ installed: string; packages: ConfiguredPackage[] }>('POST', '/api/packages/install', {
-      source,
-      local,
-      cwd,
-    }),
+    request<{ installed: string; packages: ConfiguredPackage[]; reload?: ReloadSummary }>(
+      'POST',
+      '/api/packages/install',
+      { source, local, cwd },
+    ),
   removePackage: (source: string, local: boolean, cwd?: string) =>
-    request<{ removed: boolean; packages: ConfiguredPackage[] }>('POST', '/api/packages/remove', {
-      source,
-      local,
-      cwd,
-    }),
+    request<{ removed: boolean; packages: ConfiguredPackage[]; reload?: ReloadSummary }>(
+      'POST',
+      '/api/packages/remove',
+      { source, local, cwd },
+    ),
   updatePackage: (source: string, cwd?: string) =>
-    request<{ packages: ConfiguredPackage[] }>('POST', '/api/packages/update', { source, cwd }),
+    request<{ packages: ConfiguredPackage[]; reload?: ReloadSummary }>(
+      'POST',
+      '/api/packages/update',
+      { source, cwd },
+    ),
   checkPackageUpdates: (cwd?: string) => {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
     return request<{ updates: PackageUpdate[] }>('POST', `/api/packages/check-updates${q}`);

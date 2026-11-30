@@ -3,16 +3,19 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -1580,5 +1583,1293 @@ func TestWorkspacePatchAndSessionMetaPersistence(t *testing.T) {
 	reloadedWS, ok := reloaded.GetWorkspace(ws.ID)
 	if !ok || reloadedWS.Name != "Alpha Renamed" || !reloadedWS.Archived || reloadedWS.Pinned {
 		t.Fatalf("unexpected reloaded workspace: ok=%v ws=%+v", ok, reloadedWS)
+	}
+}
+
+func TestCloudAuthProviderPutDeleteAndEnvStatus(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	t.Setenv("OPENAI_API_KEY", "sk-openai-env-secret-value")
+
+	// GET reports env-configured openai without leaking secret value.
+	getResp := doReq(t, http.MethodGet, ts.URL+"/api/auth/providers", "tok", nil)
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/auth/providers = %d", getResp.StatusCode)
+	}
+	rawBody, _ := io.ReadAll(getResp.Body)
+	_ = getResp.Body.Close()
+	if strings.Contains(string(rawBody), "sk-openai-env-secret-value") {
+		t.Fatalf("auth providers response leaked env secret")
+	}
+	var got struct {
+		Providers []ProviderAuthStatus `json:"providers"`
+	}
+	if err := json.Unmarshal(rawBody, &got); err != nil {
+		t.Fatal(err)
+	}
+	foundOpenAI := false
+	for _, p := range got.Providers {
+		if p.Provider == "openai" {
+			foundOpenAI = true
+			if !p.Configured || !p.EnvConfigured || p.Source != "environment" {
+				t.Fatalf("unexpected openai status: %+v", p)
+			}
+		}
+	}
+	if !foundOpenAI {
+		t.Fatalf("expected openai in providers list: %+v", got.Providers)
+	}
+
+	// Reject invalid provider id and empty apiKey.
+	badIDResp := doReq(t, http.MethodPut, ts.URL+"/api/auth/providers/bad$id", "tok", map[string]string{"apiKey": "sk-123"})
+	if badIDResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid provider id, got %d", badIDResp.StatusCode)
+	}
+	_ = badIDResp.Body.Close()
+
+	badKeyResp := doReq(t, http.MethodPut, ts.URL+"/api/auth/providers/anthropic", "tok", map[string]string{"apiKey": "   "})
+	if badKeyResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty apiKey, got %d", badKeyResp.StatusCode)
+	}
+	_ = badKeyResp.Body.Close()
+
+	// PUT stores key in auth.json (0600) and never returns secret.
+	putResp := doReq(t, http.MethodPut, ts.URL+"/api/auth/providers/anthropic", "tok", map[string]string{
+		"apiKey": "sk-ant-secret-999",
+	})
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/auth/providers/anthropic = %d", putResp.StatusCode)
+	}
+	putRaw, _ := io.ReadAll(putResp.Body)
+	_ = putResp.Body.Close()
+	if strings.Contains(string(putRaw), "sk-ant-secret-999") {
+		t.Fatalf("PUT response leaked secret apiKey")
+	}
+	var putParsed struct {
+		Providers []ProviderAuthStatus `json:"providers"`
+	}
+	if err := json.Unmarshal(putRaw, &putParsed); err != nil {
+		t.Fatal(err)
+	}
+	foundAnt := false
+	for _, p := range putParsed.Providers {
+		if p.Provider == "anthropic" {
+			foundAnt = true
+			if !p.Configured || p.Source != "stored" || p.Kind != "api_key" {
+				t.Fatalf("unexpected anthropic status after PUT: %+v", p)
+			}
+		}
+	}
+	if !foundAnt {
+		t.Fatalf("anthropic missing after PUT")
+	}
+	info, err := os.Stat(filepath.Join(agentDir, "auth.json"))
+	if err != nil {
+		t.Fatalf("auth.json not created: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("auth.json mode = %o, want 0600", info.Mode().Perm())
+	}
+
+	// DELETE removes stored key cleanly.
+	delResp := doReq(t, http.MethodDelete, ts.URL+"/api/auth/providers/anthropic", "tok", nil)
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/auth/providers/anthropic = %d", delResp.StatusCode)
+	}
+	var delParsed struct {
+		Providers []ProviderAuthStatus `json:"providers"`
+	}
+	decodeJSON(t, delResp, &delParsed)
+	for _, p := range delParsed.Providers {
+		if p.Provider == "anthropic" && p.Source == "stored" {
+			t.Fatalf("expected anthropic stored credential to be removed: %+v", p)
+		}
+	}
+}
+
+func TestSessionChatImageValidationAndForwarding(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	cwd := t.TempDir()
+
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/sessions = %d", createResp.StatusCode)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, createResp, &created)
+
+	validPNG := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+
+	// Empty text and empty images -> 400.
+	resp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/steer", "tok", map[string]any{"text": ""})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty steer = %d, want 400", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// Disallowed MIME -> 400.
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/steer", "tok", map[string]any{
+		"images": []map[string]string{{"data": validPNG, "mimeType": "image/svg+xml"}},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("disallowed mime = %d, want 400", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// Invalid base64 -> 400.
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/followup", "tok", map[string]any{
+		"images": []map[string]string{{"data": "!!!not-base64!!!", "mimeType": "image/png"}},
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid base64 = %d, want 400", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// Valid image with empty text accepted on /steer, /followup, and /prompt (also accepting "text" on /prompt).
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/steer", "tok", map[string]any{
+		"images": []map[string]string{{"data": validPNG, "mimeType": "image/png"}},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("image-only steer = %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/followup", "tok", map[string]any{
+		"prompt": "follow up via prompt key",
+		"images": []map[string]string{{"data": validPNG, "mimeType": "image/webp"}},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("followup with image = %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/prompt", "tok", map[string]any{
+		"text":   "",
+		"images": []map[string]string{{"data": validPNG, "mimeType": "image/jpeg"}},
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("image-only prompt = %d, want 202", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// Oversized body (> 20 MiB) -> 413 Request Entity Too Large.
+	var bigBuf bytes.Buffer
+	bigBuf.WriteString(`{"text":"`)
+	bigBuf.Write(bytes.Repeat([]byte("A"), (20<<20)+1024))
+	bigBuf.WriteString(`"}`)
+	bigReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/steer", &bigBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigReq.Header.Set("Authorization", "Bearer tok")
+	bigReq.Header.Set("Content-Type", "application/json")
+	bigResp, err := http.DefaultClient.Do(bigReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body = %d, want 413", bigResp.StatusCode)
+	}
+	_ = bigResp.Body.Close()
+}
+
+func TestFSListFolderPicker(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	root := t.TempDir()
+
+	for _, dir := range []string{"Beta", "alpha", "wt-dir", ".hidden-dir"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, "alpha", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "wt-dir", ".git"), []byte("gitdir: ../alpha/.git/worktrees/wt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "plain.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink("/nonexistent/target/for/test", filepath.Join(root, "broken-link"))
+
+	// Unauthenticated -> 401.
+	unauth := doReq(t, http.MethodGet, ts.URL+"/api/fs/list?path="+url.QueryEscape(root), "", nil)
+	if unauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /api/fs/list = %d, want 401", unauth.StatusCode)
+	}
+	_ = unauth.Body.Close()
+
+	// Default showHidden=0 excludes hidden dirs, regular files, and broken symlinks.
+	resp := doReq(t, http.MethodGet, ts.URL+"/api/fs/list?path="+url.QueryEscape(root), "tok", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/fs/list = %d", resp.StatusCode)
+	}
+	var listed struct {
+		Path    string       `json:"path"`
+		Parent  string       `json:"parent"`
+		Home    string       `json:"home"`
+		Entries []FSDirEntry `json:"entries"`
+	}
+	decodeJSON(t, resp, &listed)
+	if listed.Path != filepath.Clean(root) || listed.Parent != filepath.Dir(filepath.Clean(root)) {
+		t.Fatalf("unexpected path/parent: %+v", listed)
+	}
+	if len(listed.Entries) != 3 {
+		t.Fatalf("expected 3 entries, got %+v", listed.Entries)
+	}
+	if listed.Entries[0].Name != "alpha" || !listed.Entries[0].IsGit ||
+		listed.Entries[1].Name != "Beta" || listed.Entries[1].IsGit ||
+		listed.Entries[2].Name != "wt-dir" || !listed.Entries[2].IsGit {
+		t.Fatalf("unexpected entries order/isGit: %+v", listed.Entries)
+	}
+
+	// showHidden=1 includes .hidden-dir.
+	hidResp := doReq(t, http.MethodGet, ts.URL+"/api/fs/list?path="+url.QueryEscape(root)+"&showHidden=1", "tok", nil)
+	if hidResp.StatusCode != http.StatusOK {
+		t.Fatalf("showHidden=1 = %d", hidResp.StatusCode)
+	}
+	var hidListed struct {
+		Entries []FSDirEntry `json:"entries"`
+	}
+	decodeJSON(t, hidResp, &hidListed)
+	if len(hidListed.Entries) != 4 {
+		t.Fatalf("expected 4 entries with showHidden=1, got %+v", hidListed.Entries)
+	}
+
+	// Empty path and ~ resolve to $HOME.
+	home, _ := os.UserHomeDir()
+	for _, q := range []string{"", "?path=~"} {
+		hResp := doReq(t, http.MethodGet, ts.URL+"/api/fs/list"+q, "tok", nil)
+		if hResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/fs/list%s = %d", q, hResp.StatusCode)
+		}
+		var hListed struct {
+			Path string `json:"path"`
+			Home string `json:"home"`
+		}
+		decodeJSON(t, hResp, &hListed)
+		if home != "" && hListed.Path != filepath.Clean(home) {
+			t.Fatalf("GET /api/fs/list%s path=%q, want %q", q, hListed.Path, filepath.Clean(home))
+		}
+	}
+
+	// Root "/" has empty parent.
+	rootResp := doReq(t, http.MethodGet, ts.URL+"/api/fs/list?path=/", "tok", nil)
+	if rootResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/fs/list?path=/ = %d", rootResp.StatusCode)
+	}
+	var rootListed struct {
+		Parent string `json:"parent"`
+	}
+	decodeJSON(t, rootResp, &rootListed)
+	if rootListed.Parent != "" {
+		t.Fatalf("expected empty parent for /, got %q", rootListed.Parent)
+	}
+
+	// Regular file -> 400; nonexistent -> 404.
+	fileResp := doReq(t, http.MethodGet, ts.URL+"/api/fs/list?path="+url.QueryEscape(filepath.Join(root, "plain.txt")), "tok", nil)
+	if fileResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("regular file = %d, want 400", fileResp.StatusCode)
+	}
+	_ = fileResp.Body.Close()
+
+	missingResp := doReq(t, http.MethodGet, ts.URL+"/api/fs/list?path="+url.QueryEscape(filepath.Join(root, "no-such-dir")), "tok", nil)
+	if missingResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing dir = %d, want 404", missingResp.StatusCode)
+	}
+	_ = missingResp.Body.Close()
+}
+
+func TestSessionWSKeepalivePingPong(t *testing.T) {
+	origPing, origPong := wsPingInterval, wsPongWait
+	wsPingInterval = 40 * time.Millisecond
+	wsPongWait = 200 * time.Millisecond
+	t.Cleanup(func() {
+		wsPingInterval = origPing
+		wsPongWait = origPong
+	})
+
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	cwd := t.TempDir()
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, createResp, &created)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/sessions/" + created.ID + "?token=tok&snapshot=0"
+
+	// 1. Client responding with Pong stays alive past wsPongWait and receives >= 2 pings.
+	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws1: %v", err)
+	}
+	defer func() { _ = conn1.Close() }()
+	var pings atomic.Int32
+	conn1.SetPingHandler(func(appData string) error {
+		pings.Add(1)
+		return conn1.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+	})
+	readDone1 := make(chan error, 1)
+	go func() {
+		for {
+			if _, _, err := conn1.ReadMessage(); err != nil {
+				readDone1 <- err
+				return
+			}
+		}
+	}()
+	time.Sleep(320 * time.Millisecond)
+	select {
+	case err := <-readDone1:
+		t.Fatalf("ws1 closed unexpectedly despite pong replies: %v", err)
+	default:
+	}
+	if pings.Load() < 2 {
+		t.Fatalf("expected >= 2 pings, got %d", pings.Load())
+	}
+	_ = conn1.Close()
+
+	// 2. Client ignoring Ping is disconnected by server after wsPongWait.
+	conn2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws2: %v", err)
+	}
+	defer func() { _ = conn2.Close() }()
+	conn2.SetPingHandler(func(string) error { return nil }) // do not send Pong
+	readDone2 := make(chan error, 1)
+	go func() {
+		for {
+			if _, _, err := conn2.ReadMessage(); err != nil {
+				readDone2 <- err
+				return
+			}
+		}
+	}()
+	select {
+	case <-readDone2:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected server to close unresponsive WS after wsPongWait")
+	}
+}
+
+func TestSessionDeleteAndLockEnforcement(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+	cwd := t.TempDir()
+
+	// Create session, pin it, then DELETE -> 200, removed from disk and state.
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	var created struct {
+		ID   string `json:"id"`
+		Path string `json:"path"`
+	}
+	decodeJSON(t, createResp, &created)
+	pinResp := doReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+created.ID+"/meta", "tok", map[string]any{"pinned": true})
+	_ = pinResp.Body.Close()
+
+	delResp := doReq(t, http.MethodDelete, ts.URL+"/api/sessions/"+created.ID, "tok", nil)
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/sessions/%s = %d", created.ID, delResp.StatusCode)
+	}
+	var delOut struct {
+		Deleted bool   `json:"deleted"`
+		ID      string `json:"id"`
+	}
+	decodeJSON(t, delResp, &delOut)
+	if !delOut.Deleted || delOut.ID != created.ID {
+		t.Fatalf("unexpected delete response: %+v", delOut)
+	}
+	if created.Path != "" {
+		if _, err := os.Stat(created.Path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected session JSONL to be removed, stat err=%v", err)
+		}
+		if _, err := os.Stat(LockPath(created.Path)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected lockfile to be removed, stat err=%v", err)
+		}
+	}
+	pinnedMap, _ := srv.state.SessionFlags()
+	if pinnedMap[created.ID] {
+		t.Fatalf("expected deleted session to be cleaned from pinned state")
+	}
+
+	// Missing session -> 404.
+	missingResp := doReq(t, http.MethodDelete, ts.URL+"/api/sessions/does-not-exist", "tok", nil)
+	if missingResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("DELETE missing = %d, want 404", missingResp.StatusCode)
+	}
+	_ = missingResp.Body.Close()
+
+	// Externally locked persisted session (both closed-in-hub and opened read-only) -> 423 Locked.
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: cwd, AgentDir: agentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		svcs.Close()
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("cli active"), Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		svcs.Close()
+		t.Fatal(err)
+	}
+	cliID := sm.ID()
+	cliPath := sm.Path()
+	svcs.Close()
+
+	extLock := flock.New(LockPath(cliPath))
+	ok, err := extLock.TryLock()
+	if err != nil || !ok {
+		t.Fatalf("external flock failed: ok=%v err=%v", ok, err)
+	}
+	defer func() { _ = extLock.Unlock() }()
+
+	// Case A: closed in hub -> 423 Locked, JSONL remains on disk.
+	lockedResp := doReq(t, http.MethodDelete, ts.URL+"/api/sessions/"+cliID, "tok", nil)
+	if lockedResp.StatusCode != http.StatusLocked {
+		t.Fatalf("DELETE closed externally locked = %d, want 423", lockedResp.StatusCode)
+	}
+	_ = lockedResp.Body.Close()
+	if _, err := os.Stat(cliPath); err != nil {
+		t.Fatalf("JSONL must remain intact on 423: %v", err)
+	}
+
+	// Case B: opened read-only in hub -> 423 Locked, JSONL remains on disk.
+	openResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+cliID, "tok", nil)
+	if openResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET locked session = %d, want 200", openResp.StatusCode)
+	}
+	var openDetail map[string]any
+	decodeJSON(t, openResp, &openDetail)
+	if openDetail["readOnly"] != true {
+		t.Fatalf("expected readOnly=true for externally flocked session, got %+v", openDetail)
+	}
+	archResp := doReq(t, http.MethodPatch, ts.URL+"/api/sessions/"+cliID+"/meta", "tok", map[string]any{"archived": true})
+	if archResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH archive cliID = %d, want 200", archResp.StatusCode)
+	}
+	_ = archResp.Body.Close()
+
+	lockedResp2 := doReq(t, http.MethodDelete, ts.URL+"/api/sessions/"+cliID, "tok", nil)
+	if lockedResp2.StatusCode != http.StatusLocked {
+		t.Fatalf("DELETE open read-only = %d, want 423", lockedResp2.StatusCode)
+	}
+	_ = lockedResp2.Body.Close()
+	if _, err := os.Stat(cliPath); err != nil {
+		t.Fatalf("JSONL must remain intact on open read-only 423: %v", err)
+	}
+
+	// Case C: once external flock is released, DELETE re-probes the lock and succeeds without /takeover.
+	if err := extLock.Unlock(); err != nil {
+		t.Fatalf("unlock external flock: %v", err)
+	}
+	delAfterUnlock := doReq(t, http.MethodDelete, ts.URL+"/api/sessions/"+cliID, "tok", nil)
+	if delAfterUnlock.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(delAfterUnlock.Body)
+		_ = delAfterUnlock.Body.Close()
+		t.Fatalf("DELETE previously read-only session after flock release = %d (%s), want 200", delAfterUnlock.StatusCode, string(raw))
+	}
+	var delROOut struct {
+		Deleted bool   `json:"deleted"`
+		ID      string `json:"id"`
+	}
+	decodeJSON(t, delAfterUnlock, &delROOut)
+	if !delROOut.Deleted || delROOut.ID != cliID {
+		t.Fatalf("unexpected delete response after flock release: %+v", delROOut)
+	}
+	if _, err := os.Stat(cliPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected JSONL removed after flock release delete, stat err=%v", err)
+	}
+	if _, err := os.Stat(LockPath(cliPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected lockfile removed after flock release delete, stat err=%v", err)
+	}
+	pinnedMap2, archivedMap2 := srv.state.SessionFlags()
+	if pinnedMap2[cliID] || archivedMap2[cliID] {
+		t.Fatalf("expected deleted session cleaned from pinned/archived state: pinned=%v archived=%v", pinnedMap2[cliID], archivedMap2[cliID])
+	}
+}
+
+// TestConcurrentSessionDelete guards that concurrent DELETE /api/sessions/{id} requests
+// return exactly one 200 OK and 404 Not Found for all other callers, leaving neither
+// .jsonl nor an orphaned .lock file on disk.
+func TestConcurrentSessionDelete(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+	cwd := t.TempDir()
+
+	makePersisted := func(label string) (string, string) {
+		t.Helper()
+		svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+			CWD:      cwd,
+			AgentDir: agentDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svcs.Close()
+		sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sm.AppendMessage(agent.AgentMessage{
+			User: &agent.UserMessage{
+				Role:      agent.RoleUser,
+				Content:   ai.UserText(label),
+				Timestamp: time.Now().UnixMilli(),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sm.ID(), sm.Path()
+	}
+
+	runConcurrentDeletes := func(t *testing.T, id, path string) {
+		t.Helper()
+		const workers = 5
+		statuses := make([]int, workers)
+		errs := make([]error, workers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := range workers {
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				req, err := http.NewRequest(http.MethodDelete, ts.URL+"/api/sessions/"+id, nil)
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				req.Header.Set("Authorization", "Bearer tok")
+				resp, err := ts.Client().Do(req)
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				statuses[idx] = resp.StatusCode
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		okCount, notFoundCount := 0, 0
+		for i := range workers {
+			if errs[i] != nil {
+				t.Fatalf("worker %d request error: %v", i, errs[i])
+			}
+			switch statuses[i] {
+			case http.StatusOK:
+				okCount++
+			case http.StatusNotFound:
+				notFoundCount++
+			default:
+				t.Fatalf("worker %d unexpected status %d (all=%v)", i, statuses[i], statuses)
+			}
+		}
+		if okCount != 1 || notFoundCount != workers-1 {
+			t.Fatalf("concurrent DELETE %s statuses=%v, want 1x200 and %dx404", id, statuses, workers-1)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be absent after concurrent delete, stat err=%v", path, err)
+		}
+		if _, err := os.Stat(LockPath(path)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected lockfile %s to be absent after concurrent delete, stat err=%v", LockPath(path), err)
+		}
+	}
+
+	t.Run("unopened_on_disk", func(t *testing.T) {
+		for round := range 5 {
+			id, path := makePersisted("unopened-concurrent")
+			_ = round
+			runConcurrentDeletes(t, id, path)
+		}
+	})
+
+	t.Run("previously_readonly_after_flock_release", func(t *testing.T) {
+		for round := range 5 {
+			id, path := makePersisted("readonly-concurrent")
+			_ = round
+			extLock := flock.New(LockPath(path))
+			locked, err := extLock.TryLock()
+			if err != nil || !locked {
+				t.Fatalf("external flock failed: locked=%v err=%v", locked, err)
+			}
+
+			// Open session in hub so it is cached as readOnly=true.
+			getResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+id, "tok", nil)
+			if getResp.StatusCode != http.StatusOK {
+				_ = extLock.Unlock()
+				t.Fatalf("GET locked session = %d, want 200", getResp.StatusCode)
+			}
+			var detail map[string]any
+			decodeJSON(t, getResp, &detail)
+			if detail["readOnly"] != true {
+				_ = extLock.Unlock()
+				t.Fatalf("expected readOnly=true, got %+v", detail)
+			}
+
+			// Release external flock without calling /takeover, then race 5 parallel DELETEs.
+			if err := extLock.Unlock(); err != nil {
+				t.Fatalf("unlock external flock: %v", err)
+			}
+			runConcurrentDeletes(t, id, path)
+		}
+	})
+}
+
+func TestSessionRetryValidation(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+	cwd := t.TempDir()
+
+	// Empty session -> 400.
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, createResp, &created)
+
+	retryEmpty := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/retry", "tok", nil)
+	if retryEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("retry empty = %d, want 400", retryEmpty.StatusCode)
+	}
+	_ = retryEmpty.Body.Close()
+
+	// Helper to persist a session with a given final assistant stop reason.
+	makePersisted := func(reason ai.StopReason) (string, string) {
+		t.Helper()
+		svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: cwd, AgentDir: agentDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svcs.Close()
+		sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sm.AppendMessage(agent.AgentMessage{
+			User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("hello"), Timestamp: time.Now().UnixMilli()},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sm.AppendMessage(agent.AgentMessage{
+			Assistant: &agent.AssistantMessage{
+				Role:       agent.RoleAssistant,
+				Provider:   "anthropic",
+				ModelID:    "claude-test",
+				StopReason: reason,
+				Timestamp:  time.Now().UnixMilli(),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return sm.ID(), sm.Path()
+	}
+
+	// Completed normal turn -> 400.
+	okID, _ := makePersisted(ai.StopReasonStop)
+	retryOK := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+okID+"/retry", "tok", nil)
+	if retryOK.StatusCode != http.StatusBadRequest {
+		t.Fatalf("retry StopReasonStop = %d, want 400", retryOK.StatusCode)
+	}
+	_ = retryOK.Body.Close()
+
+	// Externally locked failed session -> 423.
+	lockedID, lockedPath := makePersisted(ai.StopReasonError)
+	extLock := flock.New(LockPath(lockedPath))
+	if ok, err := extLock.TryLock(); err != nil || !ok {
+		t.Fatalf("external lock failed: %v", err)
+	}
+	defer func() { _ = extLock.Unlock() }()
+	retryLocked := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+lockedID+"/retry", "tok", nil)
+	if retryLocked.StatusCode != http.StatusLocked {
+		t.Fatalf("retry locked = %d, want 423", retryLocked.StatusCode)
+	}
+	_ = retryLocked.Body.Close()
+
+	// Failed turn on writable session -> 202 Accepted.
+	failedID, _ := makePersisted(ai.StopReasonError)
+	retryFailed := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+failedID+"/retry", "tok", nil)
+	if retryFailed.StatusCode != http.StatusAccepted {
+		t.Fatalf("retry StopReasonError = %d, want 202", retryFailed.StatusCode)
+	}
+	_ = retryFailed.Body.Close()
+}
+
+func TestGitStageUnstageDiscardCommitMergeAndPush(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	repo := t.TempDir()
+	runCmd := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runCmd(repo, "init", "-b", "main")
+	runCmd(repo, "config", "user.email", "test@example.com")
+	runCmd(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("line1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("beta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(repo, "add", "a.txt", "b.txt")
+	runCmd(repo, "commit", "-m", "initial")
+
+	addResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": repo})
+	var ws Workspace
+	decodeJSON(t, addResp, &ws)
+
+	getDiff := func() []DiffFile {
+		t.Helper()
+		resp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/diff", "tok", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /diff = %d", resp.StatusCode)
+		}
+		var out struct {
+			Files []DiffFile `json:"files"`
+		}
+		decodeJSON(t, resp, &out)
+		return out.Files
+	}
+
+	// 1. Modify a.txt, create untracked new.txt -> check 2-char porcelain fields.
+	_ = os.WriteFile(filepath.Join(repo, "a.txt"), []byte("line1\nline2\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "new.txt"), []byte("brand new\n"), 0o644)
+	files := getDiff()
+	byPath := map[string]DiffFile{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	if byPath["a.txt"].Staged || !byPath["a.txt"].Unstaged || byPath["a.txt"].WorktreeStatus != "M" {
+		t.Fatalf("unexpected unstaged a.txt: %+v", byPath["a.txt"])
+	}
+	if !byPath["new.txt"].Untracked || byPath["new.txt"].Staged || !byPath["new.txt"].Unstaged || byPath["new.txt"].WorktreeStatus != "?" {
+		t.Fatalf("unexpected untracked new.txt: %+v", byPath["new.txt"])
+	}
+
+	// Stage a.txt, modify again -> MM (both staged and unstaged).
+	resp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/stage", "tok", map[string]any{"paths": []string{"a.txt"}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stage a.txt = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	_ = os.WriteFile(filepath.Join(repo, "a.txt"), []byte("line1\nline2\nline3\n"), 0o644)
+	files = getDiff()
+	byPath = map[string]DiffFile{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	if !byPath["a.txt"].Staged || !byPath["a.txt"].Unstaged || byPath["a.txt"].IndexStatus != "M" || byPath["a.txt"].WorktreeStatus != "M" {
+		t.Fatalf("expected MM for a.txt, got %+v", byPath["a.txt"])
+	}
+
+	// Commit stagedOnly -> commits line2 only; line3 remains unstaged and new.txt stays untracked.
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/commit", "tok", map[string]any{
+		"message":    "staged only",
+		"stagedOnly": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stagedOnly commit = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	files = getDiff()
+	byPath = map[string]DiffFile{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	if byPath["a.txt"].Staged || !byPath["a.txt"].Unstaged {
+		t.Fatalf("expected only unstaged diff on a.txt after stagedOnly commit, got %+v", byPath["a.txt"])
+	}
+	if !byPath["new.txt"].Untracked {
+		t.Fatalf("expected new.txt to remain untracked, got %+v", byPath["new.txt"])
+	}
+
+	// Stage all, then unstage new.txt.
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/stage", "tok", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stage all = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	resp = doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/unstage", "tok", map[string]any{"paths": []string{"new.txt"}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unstage new.txt = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	files = getDiff()
+	byPath = map[string]DiffFile{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	if !byPath["a.txt"].Staged || !byPath["new.txt"].Untracked {
+		t.Fatalf("unexpected state after unstage new.txt: a=%+v new=%+v", byPath["a.txt"], byPath["new.txt"])
+	}
+
+	// 2. Discard tracked+staged a.txt, untracked trash.txt, newly staged staged-new.txt; reject traversal & escaping symlink.
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	_ = os.WriteFile(outsideFile, []byte("keep me"), 0o644)
+	_ = os.Symlink(outsideFile, filepath.Join(repo, "escape-link.txt"))
+	_ = os.WriteFile(filepath.Join(repo, "trash.txt"), []byte("trash"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "staged-new.txt"), []byte("staged new"), 0o644)
+	runCmd(repo, "add", "staged-new.txt")
+
+	for _, bad := range [][]string{{"../escape.txt"}, {"escape-link.txt"}, {"."}} {
+		dResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/discard", "tok", map[string]any{"paths": bad})
+		if dResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("discard %v = %d, want 400", bad, dResp.StatusCode)
+		}
+		_ = dResp.Body.Close()
+	}
+	rawOutside, err := os.ReadFile(outsideFile)
+	if err != nil || string(rawOutside) != "keep me" {
+		t.Fatalf("outside file must be untouched")
+	}
+	_ = os.Remove(filepath.Join(repo, "escape-link.txt"))
+
+	dResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/discard", "tok", map[string]any{
+		"paths": []string{"a.txt", "trash.txt", "staged-new.txt", "new.txt"},
+	})
+	if dResp.StatusCode != http.StatusOK {
+		t.Fatalf("discard valid paths = %d", dResp.StatusCode)
+	}
+	_ = dResp.Body.Close()
+	if got := runCmd(repo, "status", "--porcelain"); got != "" {
+		t.Fatalf("expected clean repo after discard, got %q", got)
+	}
+
+	// 3. Unborn HEAD stage/diff/unstage.
+	unborn := t.TempDir()
+	runCmd(unborn, "init", "-b", "main")
+	_ = os.WriteFile(filepath.Join(unborn, "first.txt"), []byte("hello unborn\n"), 0o644)
+	uAdd := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": unborn})
+	var uWS Workspace
+	decodeJSON(t, uAdd, &uWS)
+
+	stResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+uWS.ID+"/git/stage", "tok", map[string]any{"paths": []string{"first.txt"}})
+	if stResp.StatusCode != http.StatusOK {
+		t.Fatalf("unborn stage = %d", stResp.StatusCode)
+	}
+	_ = stResp.Body.Close()
+	uDiffResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+uWS.ID+"/diff", "tok", nil)
+	var uDiff struct {
+		Files []DiffFile `json:"files"`
+	}
+	decodeJSON(t, uDiffResp, &uDiff)
+	if len(uDiff.Files) != 1 || uDiff.Files[0].Path != "first.txt" || !uDiff.Files[0].Staged || uDiff.Files[0].IndexStatus != "A" || uDiff.Files[0].Patch == "" {
+		t.Fatalf("unborn staged diff missing/invalid: %+v", uDiff.Files)
+	}
+	unResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+uWS.ID+"/git/unstage", "tok", map[string]any{"paths": []string{"first.txt"}})
+	if unResp.StatusCode != http.StatusOK {
+		t.Fatalf("unborn unstage = %d", unResp.StatusCode)
+	}
+	_ = unResp.Body.Close()
+
+	// 4. Worktree merge: clean squash + deleteWorktree, and conflict auto-abort (409).
+	wt1Resp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]string{"branch": "feat/clean"})
+	if wt1Resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create wt1 = %d", wt1Resp.StatusCode)
+	}
+	var wt1 WorktreeLink
+	decodeJSON(t, wt1Resp, &wt1)
+	_ = os.WriteFile(filepath.Join(wt1.Path, "feature.txt"), []byte("clean feature\n"), 0o644)
+	runCmd(wt1.Path, "add", "feature.txt")
+	runCmd(wt1.Path, "commit", "-m", "add feature")
+
+	mResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath":   wt1.Path,
+		"squash":         true,
+		"deleteWorktree": true,
+	})
+	if mResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(mResp.Body)
+		_ = mResp.Body.Close()
+		t.Fatalf("merge wt1 = %d: %s", mResp.StatusCode, string(raw))
+	}
+	var mOut struct {
+		Merged       bool   `json:"merged"`
+		SourceBranch string `json:"sourceBranch"`
+		TargetBranch string `json:"targetBranch"`
+	}
+	decodeJSON(t, mResp, &mOut)
+	if !mOut.Merged || mOut.SourceBranch != "feat/clean" || mOut.TargetBranch != "main" {
+		t.Fatalf("unexpected merge response: %+v", mOut)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "feature.txt")); err != nil {
+		t.Fatalf("expected feature.txt merged into main: %v", err)
+	}
+	if _, err := os.Stat(wt1.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected wt1 removed after deleteWorktree, stat err=%v", err)
+	}
+
+	// Conflicting worktree merge -> 409 Conflict with auto-abort leaving parent clean.
+	wt2Resp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]string{"branch": "feat/conflict"})
+	var wt2 WorktreeLink
+	decodeJSON(t, wt2Resp, &wt2)
+	_ = os.WriteFile(filepath.Join(wt2.Path, "a.txt"), []byte("wt2 change\n"), 0o644)
+	runCmd(wt2.Path, "add", "a.txt")
+	runCmd(wt2.Path, "commit", "-m", "wt2 edit")
+
+	_ = os.WriteFile(filepath.Join(repo, "a.txt"), []byte("main change\n"), 0o644)
+	runCmd(repo, "add", "a.txt")
+	runCmd(repo, "commit", "-m", "main edit")
+
+	cResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath": wt2.Path,
+	})
+	if cResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict, got %d", cResp.StatusCode)
+	}
+	var cOut struct {
+		Error     string   `json:"error"`
+		Conflicts []string `json:"conflicts"`
+	}
+	decodeJSON(t, cResp, &cOut)
+	if len(cOut.Conflicts) == 0 || cOut.Conflicts[0] != "a.txt" {
+		t.Fatalf("expected a.txt in conflicts, got %+v", cOut)
+	}
+	if st := runCmd(repo, "status", "--porcelain", "--untracked-files=no"); st != "" {
+		t.Fatalf("parent repo must have no tracked/staged changes after conflict auto-abort, got %q", st)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".git", "MERGE_HEAD")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("MERGE_HEAD must not exist after auto-abort")
+	}
+
+	// Flag injection rejected on merge and push.
+	for _, bad := range []map[string]any{{"branch": "--exec=id"}, {"branch": "feat/conflict", "targetBranch": "-f"}} {
+		bResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", bad)
+		if bResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("merge flag injection %v = %d, want 400", bad, bResp.StatusCode)
+		}
+		_ = bResp.Body.Close()
+	}
+
+	// 5. Push to local bare remote + flag injection rejection.
+	bare := t.TempDir()
+	runCmd(bare, "init", "--bare")
+	runCmd(repo, "remote", "add", "origin", bare)
+
+	for _, bad := range []map[string]any{{"remote": "--upload-pack=id"}, {"branch": "--force"}} {
+		pResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/push", "tok", bad)
+		if pResp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("push flag injection %v = %d, want 400", bad, pResp.StatusCode)
+		}
+		_ = pResp.Body.Close()
+	}
+
+	pResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/push", "tok", map[string]any{
+		"remote":      "origin",
+		"setUpstream": true,
+	})
+	if pResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(pResp.Body)
+		_ = pResp.Body.Close()
+		t.Fatalf("push = %d: %s", pResp.StatusCode, string(raw))
+	}
+	var pOut struct {
+		Remote string `json:"remote"`
+		Branch string `json:"branch"`
+	}
+	decodeJSON(t, pResp, &pOut)
+	if pOut.Remote != "origin" || pOut.Branch != "main" {
+		t.Fatalf("unexpected push response: %+v", pOut)
+	}
+	if runCmd(bare, "rev-parse", "refs/heads/main") != runCmd(repo, "rev-parse", "HEAD") {
+		t.Fatalf("bare remote HEAD does not match workspace HEAD")
+	}
+}
+
+// TestGitDiscardAndPushSecurityGuards guards that /git/discard never deletes .git metadata
+// or ignored/non-HEAD paths, and /git/push rejects +branch (force-push) and :branch (delete) refspecs.
+func TestGitDiscardAndPushSecurityGuards(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	repo := t.TempDir()
+	runCmd := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runCmd(repo, "init", "-b", "main")
+	runCmd(repo, "config", "user.email", "test@example.com")
+	runCmd(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored.env\nignored-dir/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(repo, "add", ".gitignore", "a.txt")
+	runCmd(repo, "commit", "-m", "initial")
+
+	// Create ignored files/dirs that must never be deleted by /git/discard.
+	if err := os.WriteFile(filepath.Join(repo, "ignored.env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "ignored-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "ignored-dir", "keep.txt"), []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	addResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": repo})
+	var ws Workspace
+	decodeJSON(t, addResp, &ws)
+
+	for _, bad := range [][]string{
+		{".git"},
+		{".git/HEAD"},
+		{"sub/.git/config"},
+		{"ignored.env"},
+		{"ignored-dir"},
+		{"does-not-exist.txt"},
+	} {
+		resp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/discard", "tok", map[string]any{"paths": bad})
+		if resp.StatusCode != http.StatusBadRequest {
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			t.Fatalf("POST /git/discard %v = %d (%s), want 400", bad, resp.StatusCode, string(raw))
+		}
+		_ = resp.Body.Close()
+	}
+	for _, mustExist := range []string{
+		filepath.Join(repo, ".git", "HEAD"),
+		filepath.Join(repo, "ignored.env"),
+		filepath.Join(repo, "ignored-dir", "keep.txt"),
+	} {
+		if _, err := os.Stat(mustExist); err != nil {
+			t.Fatalf("expected %s to remain intact after rejected discard: %v", mustExist, err)
+		}
+	}
+
+	// Set up a diverged bare remote and verify +main (force-push) and :main (delete) are rejected with 400.
+	bare := t.TempDir()
+	runCmd(bare, "init", "--bare", "-b", "main")
+	runCmd(repo, "remote", "add", "origin", bare)
+	runCmd(repo, "push", "-u", "origin", "main")
+
+	clone2 := t.TempDir()
+	runCmd(clone2, "clone", "-b", "main", bare, ".")
+	runCmd(clone2, "config", "user.email", "test@example.com")
+	runCmd(clone2, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(clone2, "a.txt"), []byte("remote-v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(clone2, "add", "a.txt")
+	runCmd(clone2, "commit", "-m", "remote commit")
+	runCmd(clone2, "push", "origin", "main")
+	remoteHeadBefore := runCmd(bare, "rev-parse", "refs/heads/main")
+
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("local-diverged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(repo, "add", "a.txt")
+	runCmd(repo, "commit", "-m", "local diverged")
+
+	for _, badBranch := range []string{"+main", ":main", "main:main", "+refs/heads/main:refs/heads/main"} {
+		resp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/push", "tok", map[string]any{
+			"remote": "origin",
+			"branch": badBranch,
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			t.Fatalf("POST /git/push branch=%q = %d (%s), want 400", badBranch, resp.StatusCode, string(raw))
+		}
+		_ = resp.Body.Close()
+	}
+	if remoteHeadAfter := runCmd(bare, "rev-parse", "refs/heads/main"); remoteHeadAfter != remoteHeadBefore {
+		t.Fatalf("bare remote HEAD changed from %s to %s after rejected refspecs", remoteHeadBefore, remoteHeadAfter)
+	}
+}
+
+func TestSessionChecksEndpointAndSnapshot(t *testing.T) {
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	cwd := t.TempDir()
+
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+	var created struct {
+		ID     string                `json:"id"`
+		Checks coding.ChecksSnapshot `json:"checks"`
+	}
+	decodeJSON(t, createResp, &created)
+	if created.Checks.Diagnostics == nil {
+		t.Fatalf("expected non-nil checks.diagnostics in session detail")
+	}
+
+	chkResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+created.ID+"/checks", "tok", nil)
+	if chkResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /checks = %d", chkResp.StatusCode)
+	}
+	raw, _ := io.ReadAll(chkResp.Body)
+	_ = chkResp.Body.Close()
+	if !strings.Contains(string(raw), `"diagnostics":[]`) {
+		t.Fatalf("expected non-null diagnostics array, got %s", string(raw))
+	}
+
+	jobsResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+created.ID+"/jobs", "tok", nil)
+	if jobsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /jobs = %d", jobsResp.StatusCode)
+	}
+	var jobsOut struct {
+		Checks coding.ChecksSnapshot `json:"checks"`
+	}
+	decodeJSON(t, jobsResp, &jobsOut)
+	if jobsOut.Checks.Diagnostics == nil {
+		t.Fatalf("expected checks in GET /jobs response")
+	}
+
+	missingResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/missing-id/checks", "tok", nil)
+	if missingResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET missing /checks = %d, want 404", missingResp.StatusCode)
+	}
+	_ = missingResp.Body.Close()
+}
+
+func TestSessionHubReloadSessionsAndWSNotification(t *testing.T) {
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+	cwdA := t.TempDir()
+	cwdB := t.TempDir()
+
+	create := func(cwd string) string {
+		t.Helper()
+		resp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": cwd})
+		var out struct {
+			ID string `json:"id"`
+		}
+		decodeJSON(t, resp, &out)
+		return out.ID
+	}
+	idA := create(cwdA)
+	_ = create(cwdB)
+
+	// Create a read-only session in cwdA via external flock.
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: cwdA, AgentDir: agentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		svcs.Close()
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("ro"), Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		svcs.Close()
+		t.Fatal(err)
+	}
+	roID, roPath := sm.ID(), sm.Path()
+	svcs.Close()
+	extLock := flock.New(LockPath(roPath))
+	if ok, err := extLock.TryLock(); err != nil || !ok {
+		t.Fatalf("external lock: %v", err)
+	}
+	defer func() { _ = extLock.Unlock() }()
+	roResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+roID, "tok", nil)
+	_ = roResp.Body.Close()
+
+	// Subscribe WS to session A and trigger scoped reload for cwdA.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/sessions/" + idA + "?token=tok&snapshot=0"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	summaryA := srv.hub.ReloadSessions(context.Background(), cwdA)
+	if summaryA.Reloaded != 1 || summaryA.Skipped != 1 {
+		t.Fatalf("scoped reload cwdA = %+v, want reloaded=1 skipped=1 (read-only)", summaryA)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected session_reloaded WS event: %v", err)
+	}
+	var env struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Commands []extension.SlashCommandInfo `json:"commands"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Type != "session_reloaded" || env.Payload.Commands == nil {
+		t.Fatalf("unexpected WS event: %s", string(raw))
+	}
+
+	// Mark session A running and trigger global reload -> A and RO skipped, B reloaded.
+	msA, _ := srv.hub.Get(idA)
+	msA.mu.Lock()
+	msA.running = true
+	msA.mu.Unlock()
+	summaryAll := srv.hub.ReloadSessions(context.Background(), "")
+	msA.mu.Lock()
+	msA.running = false
+	msA.mu.Unlock()
+	if summaryAll.Reloaded != 1 || summaryAll.Skipped != 2 {
+		t.Fatalf("global reload = %+v, want reloaded=1 skipped=2", summaryAll)
+	}
+}
+
+func TestUIPrefsRightPanelWidthPersistence(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	_, ts := newTestServer(t, Options{StatePath: statePath, Token: "tok"})
+
+	resp := doReq(t, http.MethodPatch, ts.URL+"/api/settings", "tok", map[string]any{
+		"prefs": map[string]any{"rightPanelWidth": 520},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/settings = %d", resp.StatusCode)
+	}
+	var out struct {
+		Prefs UIPrefs `json:"prefs"`
+	}
+	decodeJSON(t, resp, &out)
+	if out.Prefs.RightPanelWidth != 520 {
+		t.Fatalf("rightPanelWidth = %d, want 520", out.Prefs.RightPanelWidth)
+	}
+
+	// Partial update preserves rightPanelWidth and persists across reload.
+	resp2 := doReq(t, http.MethodPatch, ts.URL+"/api/settings", "tok", map[string]any{
+		"prefs": map[string]any{"fontSize": 15},
+	})
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("second PATCH /api/settings = %d", resp2.StatusCode)
+	}
+	decodeJSON(t, resp2, &out)
+	if out.Prefs.RightPanelWidth != 520 || out.Prefs.FontSize != 15 {
+		t.Fatalf("unexpected prefs after partial patch: %+v", out.Prefs)
+	}
+
+	reloaded, err := NewStateStore(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Snapshot().Prefs.RightPanelWidth != 520 {
+		t.Fatalf("reloaded rightPanelWidth = %d, want 520", reloaded.Snapshot().Prefs.RightPanelWidth)
 	}
 }

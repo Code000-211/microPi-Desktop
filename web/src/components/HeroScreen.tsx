@@ -1,6 +1,8 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
-import type { ModelSummary, Workspace } from '../lib/types';
-import { ArrowUpIcon, PlusIcon } from './Icons';
+import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
+import type { ImageAttachment, ImagePayload, ModelSummary, Workspace } from '../lib/types';
+import { ArrowUpIcon, ImageIcon, PlusIcon } from './Icons';
+import { ImageAttachmentsBar } from './ImageAttachmentsBar';
 import { ModelPicker, type SelectedModelRef } from './ModelPicker';
 import styles from './Chat.module.css';
 
@@ -24,7 +26,8 @@ interface HeroScreenProps {
   onSelectThinking: (level: string) => void;
   onReloadModels: () => void;
   onManageProviders: () => void;
-  onStartSession: (prompt: string) => void;
+  onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
+  onStartSession: (prompt: string, images?: ImagePayload[]) => void;
 }
 
 const GLYPHS = ['·', ':', 'µ', '0', '1', '+', '—'];
@@ -47,9 +50,13 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
   onSelectThinking,
   onReloadModels,
   onManageProviders,
+  onToast,
   onStartSession,
 }) => {
   const [draft, setDraft] = useState('');
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animRef = useRef<number>(0);
 
@@ -57,6 +64,17 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
     const idx = THINKING_LEVELS.indexOf(thinkingLevel);
     const next = THINKING_LEVELS[(idx + 1) % THINKING_LEVELS.length];
     onSelectThinking(next);
+  };
+
+  const addImageFiles = async (files: Iterable<File>) => {
+    const existingBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
+    const { attachments, errors } = await filesToImageAttachments(files, existingBytes);
+    if (attachments.length > 0) {
+      setImages((prev) => [...prev, ...attachments]);
+    }
+    if (errors.length > 0) {
+      onToast(errors[0], 'warning');
+    }
   };
 
   const drawGrid = (cx?: number, cy?: number, t?: number) => {
@@ -132,9 +150,12 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
 
   const submit = () => {
     const text = draft.trim();
-    if (!text || busy) return;
+    if ((!text && images.length === 0) || busy) return;
+    const payloadImages: ImagePayload[] | undefined =
+      images.length > 0 ? images.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
     setDraft('');
-    onStartSession(text);
+    setImages([]);
+    onStartSession(text, payloadImages);
   };
 
   return (
@@ -169,7 +190,28 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
           )}
         </div>
 
-        <div className={styles.composerCard} data-composer-card>
+        <div
+          className={styles.composerCard}
+          data-composer-card
+          style={dragOver ? { boxShadow: '0 0 0 1.5px var(--accent), var(--elevation-composer)' } : undefined}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes('Files')) {
+              e.preventDefault();
+              setDragOver(true);
+            }
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            const dropped = extractClipboardImages(e.dataTransfer);
+            if (dropped.length > 0) void addImageFiles(dropped);
+          }}
+        >
+          <ImageAttachmentsBar
+            attachments={images}
+            onRemove={(id) => setImages((prev) => prev.filter((img) => img.id !== id))}
+          />
           <textarea
             className={styles.textarea}
             rows={2}
@@ -177,14 +219,34 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
             value={draft}
             placeholder={
               workspace
-                ? `Aufgabe für ${workspace.name} beschreiben…`
+                ? `Aufgabe für ${workspace.name} beschreiben (oder Screenshot einfügen)…`
                 : 'Erst oben einen Workspace wählen, dann Aufgabe schreiben…'
             }
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={(e) => {
+              const pasted = extractClipboardImages(e.clipboardData);
+              if (pasted.length > 0) {
+                e.preventDefault();
+                void addImageFiles(pasted);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 submit();
+              }
+            }}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void addImageFiles(e.target.files);
+                e.target.value = '';
               }
             }}
           />
@@ -202,6 +264,15 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
                 onClick={onOpenHostModal}
               >
                 <PlusIcon size={14} />
+              </button>
+              <button
+                type="button"
+                className="dsh-icon-btn"
+                title="Bild anhängen (PNG, JPEG, WebP, GIF)"
+                aria-label="Bild anhängen"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <ImageIcon size={14} />
               </button>
               <button type="button" className="dsh-chip" onClick={onOpenPromptSettings}>
                 System-Prompt
@@ -228,7 +299,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
               <button
                 type="button"
                 className={styles.sendBtn}
-                disabled={!draft.trim() || busy}
+                disabled={(!draft.trim() && images.length === 0) || busy}
                 title="Session starten (Enter)"
                 onClick={submit}
               >

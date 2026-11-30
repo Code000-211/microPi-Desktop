@@ -29,6 +29,57 @@ export interface UIPrefs {
   notifications?: boolean;
   sidebarHidden?: boolean;
   rightPanelOpen?: boolean;
+  rightPanelWidth?: number;
+}
+
+export type WSConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline';
+
+export interface ImagePayload {
+  data: string;
+  mimeType: string;
+}
+
+export interface ImageAttachment extends ImagePayload {
+  id: string;
+  name: string;
+  previewUrl: string;
+}
+
+export interface FSDirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isGit?: boolean;
+}
+
+export interface FSListResponse {
+  path: string;
+  parent: string;
+  home: string;
+  entries: FSDirEntry[];
+}
+
+export interface CheckDiagnostic {
+  checker: string;
+  file: string;
+  line: number;
+  column: number;
+  severity: string;
+  code?: string;
+  message: string;
+}
+
+export interface ChecksSnapshot {
+  enabled: boolean;
+  busy: boolean;
+  updatedAt?: string;
+  diagnostics: CheckDiagnostic[];
+}
+
+export interface ReloadSummary {
+  reloaded: number;
+  skipped: number;
+  errors?: string[];
 }
 
 export interface SessionSummary {
@@ -259,6 +310,8 @@ export interface ContentBlock {
   type: string;
   text?: string;
   thinking?: string;
+  data?: string;
+  mimeType?: string;
   id?: string;
   name?: string;
   arguments?: Record<string, unknown>;
@@ -268,13 +321,21 @@ export interface AgentMessage {
   role?: string;
   content?: string | ContentBlock[];
   timestamp?: number;
+  stopReason?: string;
+  errorMessage?: string;
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
   customType?: string;
   // Tagged Go union fallback when serialized directly from agent.AgentMessage
   User?: { role: string; content: string | ContentBlock[]; timestamp?: number };
-  Assistant?: { role: string; content: ContentBlock[]; timestamp?: number };
+  Assistant?: {
+    role: string;
+    content: ContentBlock[];
+    timestamp?: number;
+    stopReason?: string;
+    errorMessage?: string;
+  };
   ToolResult?: {
     role: string;
     toolCallId: string;
@@ -304,6 +365,7 @@ export interface SessionDetail {
   workflow?: WorkflowSnapshot;
   checksEnabled?: boolean;
   checksBusy?: boolean;
+  checks?: ChecksSnapshot;
   ui?: UISnapshot;
 }
 
@@ -322,6 +384,10 @@ export interface DiffFile {
   removed: number;
   patch: string;
   untracked?: boolean;
+  staged?: boolean;
+  unstaged?: boolean;
+  indexStatus?: string;
+  worktreeStatus?: string;
 }
 
 export interface ProjectSearchHit {
@@ -364,6 +430,8 @@ export interface ProviderAuthStatus {
   provider: string;
   configured: boolean;
   kind?: string;
+  source?: string;
+  envConfigured?: boolean;
 }
 
 export interface CustomModelConfig {

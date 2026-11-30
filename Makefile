@@ -1,4 +1,4 @@
-.PHONY: all web web-typecheck daemon desktop install-linux test vet fmt check clean
+.PHONY: all web web-typecheck web-test daemon desktop install-linux test vet fmt check clean
 
 all: desktop
 
@@ -7,6 +7,9 @@ web:
 
 web-typecheck:
 	pnpm --dir web typecheck
+
+web-test:
+	pnpm --dir web test
 
 daemon:
 	CGO_ENABLED=0 go build -o bin/upi-daemon ./cmd/upi-daemon
@@ -29,7 +32,7 @@ vet:
 fmt:
 	@test -z "$$(gofmt -l cmd internal)" || (echo "unformatted files:"; gofmt -l cmd internal; exit 1)
 
-check: fmt vet web-typecheck test
+check: fmt vet web-typecheck web-test test
 
 clean:
 	rm -rf bin/

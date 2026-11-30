@@ -8,8 +8,10 @@ import {
 } from './lib/keybindings';
 import type {
   AgentMessage,
+  ChecksSnapshot,
   DaemonInfo,
   DiffFile,
+  ImagePayload,
   JobSnapshot,
   ModelSummary,
   RightTab,
@@ -27,6 +29,7 @@ import type {
   WorkflowSnapshot,
   Workspace,
   WorktreeLink,
+  WSConnectionState,
   WSEnvelope,
 } from './lib/types';
 import { ChatView, type ActiveToolState, type ExternalDraftUpdate } from './components/ChatView';
@@ -40,6 +43,7 @@ import { TopBar } from './components/TopBar';
 import styles from './components/AppShell.module.css';
 
 const EMPTY_JOBS: JobSnapshot[] = [];
+const WS_RECONNECT_BACKOFF_MS = [800, 1600, 3200, 6000, 10000];
 
 function resolveTheme(pref?: UIPrefs['theme']): 'dark' | 'light' {
   if (pref === 'light') return 'light';
@@ -105,11 +109,16 @@ export const App: React.FC = () => {
   const [thinkingActive, setThinkingActive] = useState(false);
   const [turnThinkingSec, setTurnThinkingSec] = useState<Record<number, number>>({});
   const [activeTools, setActiveTools] = useState<ActiveToolState[]>([]);
+  const [queuedSteering, setQueuedSteering] = useState<string[]>([]);
+  const [queuedFollowUp, setQueuedFollowUp] = useState<string[]>([]);
+  const [compacting, setCompacting] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [composerRefs, setComposerRefs] = useState<string[]>([]);
   const [externalDraft, setExternalDraft] = useState<ExternalDraftUpdate | null>(null);
   const [composerFocusSeq, setComposerFocusSeq] = useState(0);
   const [startingSession, setStartingSession] = useState(false);
   const [wsReconnectSeq, setWsReconnectSeq] = useState(0);
+  const [wsState, setWsState] = useState<WSConnectionState>('idle');
 
   const [toastState, setToastState] = useState<{
     visible: boolean;
@@ -293,22 +302,31 @@ export const App: React.FC = () => {
   const wsDepsRef = useRef({ notifyDesktop, refreshDiff, refreshSessions, showToast });
   wsDepsRef.current = { notifyDesktop, refreshDiff, refreshSessions, showToast };
 
-  // Connect live WebSocket whenever activeSession.id changes
+  // Close in-chat search when leaving chat or switching sessions
   const activeSessionId = activeSession?.id ?? null;
   useEffect(() => {
+    setChatSearchOpen(false);
+    setQueuedSteering([]);
+    setQueuedFollowUp([]);
+    setCompacting(false);
+  }, [activeSessionId, screen]);
+
+  // Connect live WebSocket with exponential-backoff auto-reconnect whenever activeSession.id changes
+  useEffect(() => {
     if (!activeSessionId) {
-      wsRef.current?.close();
-      wsRef.current = null;
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setWsState('idle');
       return;
     }
 
-    const skipInitialSnapshot = skipSnapshotRef.current;
-    skipSnapshotRef.current = false;
-    const wsParams: Record<string, string> = {};
-    if (skipInitialSnapshot) wsParams.snapshot = '0';
-    if (keyStateRef.current.activeSession?.hydrating) wsParams.meta = '1';
-    const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}`, wsParams));
-    wsRef.current = ws;
+    let disposed = false;
+    let retryAttempt = 0;
+    let retryTimer = 0;
+    let activeWs: WebSocket | null = null;
 
     // Batch streaming token deltas to at most one React state update per animation frame.
     let pendingText = '';
@@ -375,7 +393,7 @@ export const App: React.FC = () => {
       });
     };
 
-    ws.onmessage = (ev) => {
+    const handleMessage = (ev: MessageEvent) => {
       let env: WSEnvelope;
       try {
         env = JSON.parse(String(ev.data)) as WSEnvelope;
@@ -395,6 +413,9 @@ export const App: React.FC = () => {
           setStreamingThinking('');
           setThinkingActive(false);
           setActiveTools([]);
+          setQueuedSteering([]);
+          setQueuedFollowUp([]);
+          setCompacting(false);
           break;
         }
         case 'session_meta': {
@@ -414,6 +435,7 @@ export const App: React.FC = () => {
               workflow: meta.workflow ?? prev.workflow,
               checksEnabled: meta.checksEnabled ?? prev.checksEnabled,
               checksBusy: meta.checksBusy ?? prev.checksBusy,
+              checks: meta.checks ?? prev.checks,
               model: meta.model ?? prev.model,
             };
           });
@@ -421,6 +443,30 @@ export const App: React.FC = () => {
             .getSessionCommands(activeSessionId)
             .then((res) => setSessionCommands(res.commands ?? []))
             .catch(() => {});
+          break;
+        }
+        case 'check_report': {
+          const payload = env.payload as { checks?: ChecksSnapshot } | undefined;
+          if (payload?.checks) {
+            const snap = payload.checks;
+            setActiveSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    checksEnabled: snap.enabled,
+                    checksBusy: snap.busy,
+                    checks: snap,
+                  }
+                : prev,
+            );
+          }
+          break;
+        }
+        case 'session_reloaded': {
+          const payload = env.payload as { commands?: SlashCommandInfo[] } | undefined;
+          if (Array.isArray(payload?.commands)) {
+            setSessionCommands(payload.commands);
+          }
           break;
         }
         case 'agent_event': {
@@ -485,12 +531,31 @@ export const App: React.FC = () => {
             if (toolName === 'edit' || toolName === 'write' || toolName === 'bash') {
               void deps.refreshDiff();
             }
+          } else if (kind === 'queue_update') {
+            const steering = Array.isArray(ae.steering)
+              ? ae.steering.filter((s): s is string => typeof s === 'string')
+              : [];
+            const followUp = Array.isArray(ae.followUp)
+              ? ae.followUp.filter((s): s is string => typeof s === 'string')
+              : [];
+            setQueuedSteering(steering);
+            setQueuedFollowUp(followUp);
+          } else if (kind === 'compaction_start') {
+            setCompacting(true);
+          } else if (kind === 'compaction_end') {
+            setCompacting(false);
+            api
+              .getSession(activeSessionId)
+              .then((fresh) => setActiveSession(fresh))
+              .catch(() => {});
           } else if (kind === 'agent_end' || kind === 'agent_settled') {
             finishThinking();
             clearPendingStream();
             setStreamingText('');
             setStreamingThinking('');
             setActiveTools([]);
+            setQueuedSteering([]);
+            setQueuedFollowUp([]);
             api
               .getSession(activeSessionId)
               .then((fresh) => setActiveSession(fresh))
@@ -622,11 +687,79 @@ export const App: React.FC = () => {
       }
     };
 
+    const connect = (isReconnect: boolean) => {
+      if (disposed) return;
+      window.clearTimeout(retryTimer);
+      retryTimer = 0;
+
+      if (activeWs) {
+        activeWs.onclose = null;
+        activeWs.close();
+        if (wsRef.current === activeWs) wsRef.current = null;
+        activeWs = null;
+      }
+
+      const skipInitialSnapshot = !isReconnect && skipSnapshotRef.current;
+      skipSnapshotRef.current = false;
+      const wsParams: Record<string, string> = {};
+      if (skipInitialSnapshot) wsParams.snapshot = '0';
+      if (!isReconnect && keyStateRef.current.activeSession?.hydrating) wsParams.meta = '1';
+
+      setWsState(isReconnect ? 'reconnecting' : 'connecting');
+      const ws = new WebSocket(wsUrl(`/ws/sessions/${encodeURIComponent(activeSessionId)}`, wsParams));
+      activeWs = ws;
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed || activeWs !== ws) return;
+        retryAttempt = 0;
+        setWsState('connected');
+      };
+      ws.onmessage = handleMessage;
+      ws.onclose = () => {
+        if (disposed || activeWs !== ws) return;
+        activeWs = null;
+        if (wsRef.current === ws) wsRef.current = null;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setWsState('offline');
+          return;
+        }
+        setWsState('reconnecting');
+        const delay = WS_RECONNECT_BACKOFF_MS[Math.min(retryAttempt, WS_RECONNECT_BACKOFF_MS.length - 1)];
+        retryAttempt += 1;
+        retryTimer = window.setTimeout(() => connect(true), delay);
+      };
+    };
+
+    const recoverNow = () => {
+      if (disposed) return;
+      if (activeWs && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      retryAttempt = 0;
+      connect(true);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') recoverNow();
+    };
+
+    window.addEventListener('online', recoverNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    connect(false);
+
     return () => {
+      disposed = true;
+      window.clearTimeout(retryTimer);
+      window.removeEventListener('online', recoverNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       clearPendingStream();
       setThinkingActive(false);
-      ws.close();
-      if (wsRef.current === ws) wsRef.current = null;
+      if (activeWs) {
+        activeWs.onclose = null;
+        activeWs.close();
+        if (wsRef.current === activeWs) wsRef.current = null;
+      }
     };
   }, [activeSessionId, wsReconnectSeq]);
 
@@ -695,7 +828,7 @@ export const App: React.FC = () => {
   );
 
   const startSessionFromHero = useCallback(
-    async (promptText: string) => {
+    async (promptText: string, images?: ImagePayload[]) => {
       if (!activeWorkspace) {
         setModal('host');
         showToast('Bitte zuerst einen Workspace hinzufügen', 'warning');
@@ -723,7 +856,7 @@ export const App: React.FC = () => {
         setActiveTools([]);
         setActiveSession(created);
         setScreen('chat');
-        await api.sendPrompt(created.id, promptText);
+        await api.sendPrompt(created.id, promptText, images);
         void refreshSessions();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Session-Start fehlgeschlagen', 'error');
@@ -765,8 +898,24 @@ export const App: React.FC = () => {
   }, []);
 
   // Configurable global shortcuts (read from keybindings.json — attached once via ref)
-  const keyStateRef = useRef({ bindings, modal, activeSession, prefs, handleUIResponse, updatePrefs });
-  keyStateRef.current = { bindings, modal, activeSession, prefs, handleUIResponse, updatePrefs };
+  const keyStateRef = useRef({
+    bindings,
+    modal,
+    screen,
+    activeSession,
+    prefs,
+    handleUIResponse,
+    updatePrefs,
+  });
+  keyStateRef.current = {
+    bindings,
+    modal,
+    screen,
+    activeSession,
+    prefs,
+    handleUIResponse,
+    updatePrefs,
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -806,6 +955,14 @@ export const App: React.FC = () => {
         e.preventDefault();
         setSettingsScope('global');
         setModal('settings');
+      } else if (
+        matchBinding(e, s.bindings, 'searchChat') &&
+        s.screen === 'chat' &&
+        !s.modal &&
+        s.activeSession
+      ) {
+        e.preventDefault();
+        setChatSearchOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -986,6 +1143,24 @@ export const App: React.FC = () => {
     [showToast],
   );
 
+  const handleDeleteSession = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteSession(id);
+        sessionCacheRef.current.delete(id);
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+        if (keyStateRef.current.activeSession?.id === id) {
+          setActiveSession(null);
+          setScreen('hero');
+        }
+        showToast('Session gelöscht');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
+      }
+    },
+    [showToast],
+  );
+
   const handleSelectSession = useCallback((s: SessionSummary) => {
     void openSession(s);
   }, [openSession]);
@@ -994,8 +1169,8 @@ export const App: React.FC = () => {
     setHeroUseWorktree((v) => !v);
   }, []);
 
-  const handleStartSession = useCallback((prompt: string) => {
-    void startSessionFromHero(prompt);
+  const handleStartSession = useCallback((prompt: string, images?: ImagePayload[]) => {
+    void startSessionFromHero(prompt, images);
   }, [startSessionFromHero]);
 
   const handleRemoveRef = useCallback((ref: string) => {
@@ -1007,22 +1182,41 @@ export const App: React.FC = () => {
     showToast(`${ref} in Composer eingefügt`);
   }, [showToast]);
 
-  const handleSend = useCallback((text: string) => {
+  const handleSend = useCallback((text: string, images?: ImagePayload[]) => {
     const id = keyStateRef.current.activeSession?.id;
     if (!id) return;
     setComposerRefs([]);
-    void api.sendPrompt(id, text).catch((err) => {
+    void api.sendPrompt(id, text, images).catch((err) => {
       showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
     });
   }, [showToast]);
 
-  const handleSteer = useCallback((text: string) => {
+  const handleSteer = useCallback((text: string, images?: ImagePayload[]) => {
     const id = keyStateRef.current.activeSession?.id;
     if (!id) return;
     setComposerRefs([]);
-    void api.steerSession(id, text).then(() => {
-      showToast('Steer eingereiht');
-    });
+    void api
+      .steerSession(id, text, images)
+      .then(() => {
+        showToast('Steer eingereiht');
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Steer fehlgeschlagen', 'error');
+      });
+  }, [showToast]);
+
+  const handleFollowUp = useCallback((text: string, images?: ImagePayload[]) => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    setComposerRefs([]);
+    void api
+      .followUpSession(id, text, images)
+      .then(() => {
+        showToast('Follow-up eingereiht');
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Follow-up fehlgeschlagen', 'error');
+      });
   }, [showToast]);
 
   const handleAbort = useCallback(() => {
@@ -1031,6 +1225,74 @@ export const App: React.FC = () => {
     void api.abortSession(id);
     showToast('Lauf abgebrochen');
   }, [showToast]);
+
+  const handleRetry = useCallback(() => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    void api.retrySession(id).catch((err) => {
+      showToast(err instanceof Error ? err.message : 'Wiederholung fehlgeschlagen', 'error');
+    });
+  }, [showToast]);
+
+  const handleCompact = useCallback((instructions?: string) => {
+    const id = keyStateRef.current.activeSession?.id;
+    if (!id) return;
+    setCompacting(true);
+    void api
+      .compactSession(id, instructions ?? '')
+      .then(() => api.getSession(id))
+      .then((fresh) => {
+        setActiveSession(fresh);
+        showToast('Kontext komprimiert');
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Komprimierung fehlgeschlagen', 'error');
+      })
+      .finally(() => {
+        setCompacting(false);
+      });
+  }, [showToast]);
+
+  const handleReconnectWS = useCallback(() => {
+    skipSnapshotRef.current = false;
+    setWsReconnectSeq((n) => n + 1);
+  }, []);
+
+  const handleResizeRightPanel = useCallback(
+    (width: number) => {
+      void updatePrefs({ rightPanelWidth: width });
+    },
+    [updatePrefs],
+  );
+
+  const handleMergeWorktree = useCallback(
+    async (
+      workspaceId: string,
+      wtPath: string,
+      opts?: { squash?: boolean; deleteWorktree?: boolean },
+    ) => {
+      try {
+        const res = await api.gitMerge(workspaceId, { worktreePath: wtPath, ...opts });
+        if (opts?.deleteWorktree) {
+          setWorktrees((prev) => prev.filter((w) => w.path !== wtPath));
+          if (activeWorktreePath === wtPath) setActiveWorktreePath(undefined);
+        }
+        void refreshDiff(workspaceId, activeWorktreePath);
+        showToast(`Gemergt: ${res.sourceBranch} -> ${res.targetBranch}`);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          const conflicts = Array.isArray(err.data?.conflicts)
+            ? (err.data?.conflicts as unknown[]).filter((c): c is string => typeof c === 'string')
+            : [];
+          const list = conflicts.length > 0 ? `: ${conflicts.slice(0, 4).join(', ')}` : '';
+          showToast(`Merge-Konflikt (automatisch abgebrochen)${list}`, 'error');
+        } else {
+          showToast(err instanceof Error ? err.message : 'Merge fehlgeschlagen', 'error');
+        }
+      }
+    },
+    [activeWorktreePath, refreshDiff, showToast],
+  );
 
   const handleTakeover = useCallback(() => {
     const id = keyStateRef.current.activeSession?.id;
@@ -1180,10 +1442,12 @@ export const App: React.FC = () => {
         hostLabel={hostLabel}
         isRemote={hostLabel !== 'Lokal'}
         runningJobs={runningJobs}
+        wsState={wsState}
         bindings={bindings}
         onToggleSidebar={handleToggleSidebar}
         onOpenHostModal={handleOpenHostModal}
         onOpenJobs={handleOpenJobs}
+        onReconnectWS={handleReconnectWS}
         onToggleRight={handleToggleRight}
         onOpenSettings={handleOpenSettings}
       />
@@ -1208,6 +1472,7 @@ export const App: React.FC = () => {
           onOpenWorkspaceSettings={handleOpenWorkspaceSettings}
           onUpdateSessionMeta={handleUpdateSessionMeta}
           onRenameSession={handleRenameSession}
+          onDeleteSession={handleDeleteSession}
           onOpenHostModal={handleOpenHostModal}
           onOpenSettings={handleOpenSettings}
         />
@@ -1233,6 +1498,7 @@ export const App: React.FC = () => {
                 onSelectThinking={setHeroThinking}
                 onReloadModels={handleReloadModels}
                 onManageProviders={handleOpenModelSettings}
+                onToast={showToast}
                 onStartSession={handleStartSession}
               />
             ) : (
@@ -1249,6 +1515,10 @@ export const App: React.FC = () => {
                 thinkingActive={thinkingActive}
                 turnThinkingSec={turnThinkingSec}
                 activeTools={activeTools}
+                queuedSteering={queuedSteering}
+                queuedFollowUp={queuedFollowUp}
+                compacting={compacting}
+                searchOpen={chatSearchOpen}
                 composerRefs={composerRefs}
                 externalDraft={externalDraft}
                 composerFocusSeq={composerFocusSeq}
@@ -1257,7 +1527,11 @@ export const App: React.FC = () => {
                 onRemoveRef={handleRemoveRef}
                 onSend={handleSend}
                 onSteer={handleSteer}
+                onFollowUp={handleFollowUp}
                 onAbort={handleAbort}
+                onRetry={handleRetry}
+                onCompact={handleCompact}
+                onToggleSearch={setChatSearchOpen}
                 onTakeover={handleTakeover}
                 onSelectModel={handleSelectModel}
                 onSelectThinking={handleSelectThinking}
@@ -1267,6 +1541,7 @@ export const App: React.FC = () => {
                 onOpenHostModal={handleOpenHostModal}
                 onUIResponse={handleUIResponse}
                 onWorkflowAction={handleWorkflowAction}
+                onToast={showToast}
               />
             )}
           </main>
@@ -1280,15 +1555,19 @@ export const App: React.FC = () => {
               isGitRepo={isGitRepo}
               activeTab={rightTab}
               theme={resolvedTheme}
+              width={prefs.rightPanelWidth}
               diffFiles={diffFiles}
               jobs={activeSession?.jobs ?? EMPTY_JOBS}
               workflow={activeSession?.workflow}
               checksEnabled={Boolean(activeSession?.checksEnabled)}
               checksBusy={Boolean(activeSession?.checksBusy)}
+              checks={activeSession?.checks}
               selectedFile={selectedRightFile}
               onSelectTab={setRightTab}
+              onResizeWidth={handleResizeRightPanel}
               onClose={handleCloseRight}
               onRefreshDiff={handleRefreshDiffClick}
+              onMergeWorktree={handleMergeWorktree}
               onInsertRef={handleInsertRef}
               onKillJob={handleKillJob}
               onMessageJob={handleMessageJob}
@@ -1378,6 +1657,7 @@ export const App: React.FC = () => {
               showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
             }
           }}
+          onMergeWorktree={handleMergeWorktree}
           onConnectLocal={() => {
             void api
               .disconnectSSH()

@@ -3,6 +3,7 @@ import type { SessionSummary, Workspace, WorktreeLink } from '../lib/types';
 import {
   ArchiveIcon,
   ChevronDownIcon,
+  CloseIcon,
   EditIcon,
   FolderIcon,
   GearIcon,
@@ -11,6 +12,7 @@ import {
   PinIcon,
   PlusIcon,
   PromptIcon,
+  SearchIcon,
   ServerIcon,
   TrashIcon,
 } from './Icons';
@@ -66,6 +68,7 @@ interface SidebarProps {
     patch: { pinned?: boolean; archived?: boolean },
   ) => void | Promise<void>;
   onRenameSession: (id: string, name: string) => void | Promise<void>;
+  onDeleteSession: (id: string) => void | Promise<void>;
   onOpenHostModal: () => void;
   onOpenSettings: () => void;
 }
@@ -139,12 +142,15 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onOpenWorkspaceSettings,
   onUpdateSessionMeta,
   onRenameSession,
+  onDeleteSession,
   onOpenHostModal,
   onOpenSettings,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
   const [openMenu, setOpenMenu] = useState<OpenMenu | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingTarget | null>(null);
   const [editValue, setEditValue] = useState('');
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -171,6 +177,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   }, []);
 
   useEffect(() => {
+    setConfirmDeleteId(null);
     if (!openMenu) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -220,9 +227,10 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   const handleOpenMenu = useCallback(
     (kind: 'workspace' | 'session', id: string, e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      setConfirmDeleteId(null);
       setOpenMenu((prev) => {
         if (prev && prev.kind === kind && prev.id === id) return null;
-        const estHeight = kind === 'workspace' ? 256 : 122;
+        const estHeight = kind === 'workspace' ? 256 : 168;
         const pos = computeMenuPos(e.currentTarget, estHeight);
         return { kind, id, ...pos };
       });
@@ -230,14 +238,30 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     [],
   );
 
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const isFiltering = normalizedFilter.length > 0;
+
   const grouped = useMemo(() => {
     const wtByPath = new Map<string, string>();
     for (const wt of worktrees) wtByPath.set(wt.path, wt.workspaceId);
 
-    const activeWorkspaces = [...workspaces]
-      .filter((w) => !w.archived)
-      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-    const archivedWorkspaces = workspaces.filter((w) => w.archived);
+    const sessionMatches = (s: SessionSummary): boolean => {
+      if (!normalizedFilter) return true;
+      return (
+        sessionLabel(s).toLowerCase().includes(normalizedFilter) ||
+        (s.firstMessage ?? '').toLowerCase().includes(normalizedFilter) ||
+        s.cwd.toLowerCase().includes(normalizedFilter) ||
+        s.id.toLowerCase().includes(normalizedFilter)
+      );
+    };
+
+    const workspaceMatches = (w: Workspace): boolean => {
+      if (!normalizedFilter) return true;
+      return (
+        w.name.toLowerCase().includes(normalizedFilter) ||
+        w.path.toLowerCase().includes(normalizedFilter)
+      );
+    };
 
     const byWorkspace = new Map<string, SessionSummary[]>();
     const ungrouped: SessionSummary[] = [];
@@ -245,7 +269,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
 
     for (const sess of sessions) {
       if (sess.archived) {
-        archivedSessions.push(sess);
+        if (sessionMatches(sess)) archivedSessions.push(sess);
         continue;
       }
       let matchedWs = workspaces.find((w) => sess.cwd === w.path || sess.cwd.startsWith(w.path + '/'));
@@ -254,10 +278,12 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         if (wsId) matchedWs = workspaces.find((w) => w.id === wsId);
       }
       if (matchedWs) {
-        const list = byWorkspace.get(matchedWs.id) ?? [];
-        list.push(sess);
-        byWorkspace.set(matchedWs.id, list);
-      } else {
+        if (!normalizedFilter || sessionMatches(sess) || workspaceMatches(matchedWs)) {
+          const list = byWorkspace.get(matchedWs.id) ?? [];
+          list.push(sess);
+          byWorkspace.set(matchedWs.id, list);
+        }
+      } else if (sessionMatches(sess)) {
         ungrouped.push(sess);
       }
     }
@@ -266,6 +292,20 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
       byWorkspace.set(wsId, sortSessions(list));
     }
 
+    const activeWorkspaces = [...workspaces]
+      .filter((w) => {
+        if (w.archived) return false;
+        if (!normalizedFilter) return true;
+        return workspaceMatches(w) || (byWorkspace.get(w.id)?.length ?? 0) > 0;
+      })
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+
+    const archivedWorkspaces = workspaces.filter((w) => {
+      if (!w.archived) return false;
+      if (!normalizedFilter) return true;
+      return workspaceMatches(w);
+    });
+
     return {
       activeWorkspaces,
       archivedWorkspaces,
@@ -273,12 +313,13 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
       ungrouped: sortSessions(ungrouped),
       archivedSessions: sortSessions(archivedSessions),
     };
-  }, [workspaces, worktrees, sessions]);
+  }, [workspaces, worktrees, sessions, normalizedFilter]);
 
   const shortAgentDir = agentDir ? agentDir.replace(/^\/home\/[^/]+/, '~') : '~/.micropi';
-  const ungroupedCollapsed = collapsedGroups.has(UNGROUPED_KEY);
+  const ungroupedCollapsed = !isFiltering && collapsedGroups.has(UNGROUPED_KEY);
   const ungroupedRunning = grouped.ungrouped.some((s) => s.running);
   const archiveTotal = grouped.archivedWorkspaces.length + grouped.archivedSessions.length;
+  const effectiveArchiveOpen = archiveOpen || (isFiltering && archiveTotal > 0);
 
   const menuWorkspace =
     openMenu?.kind === 'workspace' ? workspaces.find((w) => w.id === openMenu.id) ?? null : null;
@@ -401,6 +442,35 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           <span>New session</span>
         </button>
 
+        <div className={styles.sidebarFilter}>
+          <SearchIcon size={12.5} />
+          <input
+            type="text"
+            className={styles.sidebarFilterInput}
+            placeholder="Sessions filtern…"
+            aria-label="Sessions filtern"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && filterQuery) {
+                e.stopPropagation();
+                setFilterQuery('');
+              }
+            }}
+          />
+          {filterQuery && (
+            <button
+              type="button"
+              className={styles.sidebarFilterClear}
+              title="Filter leeren"
+              aria-label="Filter leeren"
+              onClick={() => setFilterQuery('')}
+            >
+              <CloseIcon size={10.5} />
+            </button>
+          )}
+        </div>
+
         <div
           className={`${styles.sessionList} dsh-scroll`}
           onScroll={() => {
@@ -411,19 +481,25 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             grouped.ungrouped.length === 0 &&
             archiveTotal === 0 && (
               <div className={styles.emptyHint}>
-                Noch kein Repository hinzugefügt.
-                <div style={{ marginTop: 8 }}>
-                  <button type="button" className="dsh-chip" onClick={onOpenHostModal}>
-                    <PlusIcon size={12} />
-                    <span>Workspace hinzufügen</span>
-                  </button>
-                </div>
+                {isFiltering ? (
+                  <>Keine Treffer für „{filterQuery.trim()}“.</>
+                ) : (
+                  <>
+                    Noch kein Repository hinzugefügt.
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" className="dsh-chip" onClick={onOpenHostModal}>
+                        <PlusIcon size={12} />
+                        <span>Workspace hinzufügen</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
           {grouped.activeWorkspaces.map((ws) => {
             const list = grouped.byWorkspace.get(ws.id) ?? [];
-            const collapsed = collapsedGroups.has(ws.id);
+            const collapsed = !isFiltering && collapsedGroups.has(ws.id);
             const hasRunning = list.some((s) => s.running);
             const isHighlighted =
               activeWorkspaceId === ws.id || list.some((s) => s.id === activeSessionId);
@@ -568,13 +644,13 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
 
           {archiveTotal > 0 && (
             <div className={styles.archiveSection}>
-              <div className={styles.projHeader} data-collapsed={String(!archiveOpen)}>
+              <div className={styles.projHeader} data-collapsed={String(!effectiveArchiveOpen)}>
                 <button
                   type="button"
                   className={styles.projToggle}
-                  aria-expanded={archiveOpen}
+                  aria-expanded={effectiveArchiveOpen}
                   onClick={() => setArchiveOpen((v) => !v)}
-                  title={archiveOpen ? 'Archiv zuklappen' : 'Archiv aufklappen'}
+                  title={effectiveArchiveOpen ? 'Archiv zuklappen' : 'Archiv aufklappen'}
                 >
                   <span className={styles.projIconWrap}>
                     <ArchiveIcon size={12.5} className={styles.folderIdle} />
@@ -585,7 +661,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                 </button>
               </div>
 
-              {archiveOpen && (
+              {effectiveArchiveOpen && (
                 <>
                   {grouped.archivedWorkspaces.length > 0 && (
                     <>
@@ -867,6 +943,38 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               <ArchiveIcon size={13} />
             </span>
             <span>{menuSession.archived ? 'Aus Archiv holen' : 'Archivieren'}</span>
+          </button>
+
+          <div className={styles.contextMenuSep} />
+
+          <button
+            type="button"
+            role="menuitem"
+            disabled={menuSession.readOnly}
+            title={
+              menuSession.readOnly
+                ? 'Im upi-CLI aktiv — erst übernehmen oder CLI schließen'
+                : confirmDeleteId === menuSession.id
+                  ? 'Erneut klicken zum endgültigen Löschen'
+                  : 'Session endgültig löschen'
+            }
+            className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
+            style={menuSession.readOnly ? { opacity: 0.45, cursor: 'default' } : undefined}
+            onClick={() => {
+              if (menuSession.readOnly) return;
+              if (confirmDeleteId !== menuSession.id) {
+                setConfirmDeleteId(menuSession.id);
+                return;
+              }
+              setConfirmDeleteId(null);
+              setOpenMenu(null);
+              void onDeleteSession(menuSession.id);
+            }}
+          >
+            <span className={styles.contextMenuItemIcon}>
+              <TrashIcon size={13} />
+            </span>
+            <span>{confirmDeleteId === menuSession.id ? 'Wirklich löschen?' : 'Löschen'}</span>
           </button>
         </div>
       )}

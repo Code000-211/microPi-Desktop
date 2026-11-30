@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { SSHHost, Workspace, WorktreeLink } from '../lib/types';
-import { CloseIcon } from './Icons';
+import { DirectoryPicker } from './DirectoryPicker';
+import { CloseIcon, FolderIcon, MergeIcon } from './Icons';
 import styles from './SettingsModal.module.css';
 
 interface HostWorktreeModalProps {
@@ -18,6 +19,11 @@ interface HostWorktreeModalProps {
   onCreateWorktree: (workspaceId: string, branch: string) => Promise<void>;
   onSelectWorktree: (path?: string) => void;
   onRemoveWorktree: (workspaceId: string, path: string) => Promise<void>;
+  onMergeWorktree: (
+    workspaceId: string,
+    wtPath: string,
+    opts?: { squash?: boolean; deleteWorktree?: boolean },
+  ) => Promise<void>;
   onConnectLocal: () => void;
   onConnectSSHHost: (alias: string) => void;
 }
@@ -37,10 +43,12 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
   onCreateWorktree,
   onSelectWorktree,
   onRemoveWorktree,
+  onMergeWorktree,
   onConnectLocal,
   onConnectSSHHost,
 }) => {
   const [newPath, setNewPath] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [newBranch, setNewBranch] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -48,13 +56,14 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
     ? worktrees.filter((w) => w.workspaceId === activeWorkspace.id)
     : [];
 
-  const handleAddWorkspace = async () => {
-    const p = newPath.trim();
+  const handleAddWorkspace = async (overridePath?: string) => {
+    const p = (overridePath ?? newPath).trim();
     if (!p || busy) return;
     setBusy(true);
     try {
       await onAddWorkspace(p);
       setNewPath('');
+      setPickerOpen(false);
     } finally {
       setBusy(false);
     }
@@ -71,6 +80,16 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
     }
   };
 
+  const handleMergeWT = async (wtPath: string) => {
+    if (!activeWorkspace || busy) return;
+    setBusy(true);
+    try {
+      await onMergeWorktree(activeWorkspace.id, wtPath);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div
       className={styles.backdrop}
@@ -80,7 +99,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
     >
       <div className={styles.glassModal}>
         <div className={styles.glassHead}>
-          <span className={styles.heading}>Host, Workspaces & Worktrees</span>
+          <span className={styles.heading}>Host, Workspaces &amp; Worktrees</span>
           <button type="button" className="dsh-icon-btn" onClick={onClose}>
             <CloseIcon />
           </button>
@@ -171,7 +190,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   </div>
                 </div>
               ))}
-              <div className={styles.row}>
+              <div className={styles.row} style={{ gap: 6 }}>
                 <input
                   type="text"
                   className="dsh-input mono"
@@ -185,6 +204,16 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                 />
                 <button
                   type="button"
+                  className="dsh-chip"
+                  data-on={String(pickerOpen)}
+                  onClick={() => setPickerOpen((v) => !v)}
+                  title="Ordner auf aktivem Host durchsuchen"
+                >
+                  <FolderIcon size={12.5} />
+                  <span>Ordner…</span>
+                </button>
+                <button
+                  type="button"
                   className="dsh-primary-btn"
                   disabled={!newPath.trim() || busy}
                   onClick={() => void handleAddWorkspace()}
@@ -192,6 +221,14 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   Hinzufügen
                 </button>
               </div>
+              {pickerOpen && (
+                <DirectoryPicker
+                  initialPath={newPath.trim() || activeWorkspace?.path}
+                  busy={busy}
+                  onSelect={(dirPath) => handleAddWorkspace(dirPath)}
+                  onClose={() => setPickerOpen(false)}
+                />
+              )}
             </div>
           </div>
 
@@ -226,7 +263,19 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                       <button
                         type="button"
                         className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--accent)' }}
+                        disabled={busy}
+                        title={`${wt.branch} in Haupt-Branch mergen`}
+                        onClick={() => void handleMergeWT(wt.path)}
+                      >
+                        <MergeIcon size={11} />
+                        <span>Mergen</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-chip"
                         style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                        disabled={busy}
                         onClick={() => void onRemoveWorktree(activeWorkspace.id, wt.path)}
                       >
                         Löschen

@@ -31,6 +31,7 @@ import {
   TerminalIcon,
   ThemeIcon,
 } from './Icons';
+import { CloudProvidersSection } from './CloudProvidersSection';
 import { LocalProvidersSection } from './LocalProvidersSection';
 import styles from './SettingsModal.module.css';
 
@@ -65,6 +66,13 @@ function formatDownloads(n?: number): string {
   if (!n) return '';
   if (n >= 1000) return `${(n / 1000).toFixed(1).replace('.', ',')}k/Wo.`;
   return `${n}/Wo.`;
+}
+
+function formatReloadSuffix(reload?: { reloaded: number; skipped: number }): string {
+  if (!reload || reload.reloaded <= 0) return '';
+  return reload.reloaded === 1
+    ? ' · 1 Session neu geladen'
+    : ` · ${reload.reloaded} Sessions neu geladen`;
 }
 
 function kindIcon(kind?: string): React.ReactNode {
@@ -215,7 +223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const local = pkgScope === 'project' && Boolean(workspace);
       const res = await api.installPackage(source, local, workspace?.path);
       setInstalled(res.packages ?? []);
-      onToast(`${source} installiert`);
+      onToast(`${source} installiert${formatReloadSuffix(res.reload)}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Installation fehlgeschlagen', 'error');
     } finally {
@@ -228,7 +236,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const res = await api.removePackage(pkg.source, pkg.scope === 'project', workspace?.path);
       setInstalled(res.packages ?? []);
-      onToast(`${pkg.source} entfernt`);
+      onToast(`${pkg.source} entfernt${formatReloadSuffix(res.reload)}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Entfernen fehlgeschlagen', 'error');
     } finally {
@@ -242,7 +250,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await api.updatePackage(source, workspace?.path);
       setInstalled(res.packages ?? []);
       setUpdates((prev) => prev.filter((u) => u.source !== source));
-      onToast(`${source} aktualisiert`);
+      onToast(`${source} aktualisiert${formatReloadSuffix(res.reload)}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Update fehlgeschlagen', 'error');
     } finally {
@@ -469,37 +477,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onToast={onToast}
               />
 
-              <div>
-                <div className={styles.groupTitle}>Konfigurierte Provider (~/.micropi/agent/auth.json)</div>
-                <div className={styles.card}>
-                  {providers.length === 0 ? (
-                    <div className={styles.row}>
-                      <div className={styles.desc}>
-                        Noch kein Provider in auth.json. Einrichtung per <span className="mono">upi /login</span>.
-                      </div>
-                    </div>
-                  ) : (
-                    providers.map((p) => (
-                      <div key={p.provider} className={styles.row}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span
-                            style={{
-                              width: 6,
-                              height: 6,
-                              borderRadius: '50%',
-                              background: p.configured ? 'var(--green)' : 'var(--ink-caption)',
-                            }}
-                          />
-                          <span className={styles.label}>{p.provider}</span>
-                        </div>
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                          {p.kind ?? 'configured'}
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
+              <CloudProvidersSection
+                providers={providers}
+                onProvidersChanged={setProviders}
+                onModelsChanged={onModelsChanged}
+                onToast={onToast}
+              />
 
               <div>
                 <button type="button" className={styles.advToggle} onClick={() => toggleAdv('models')}>

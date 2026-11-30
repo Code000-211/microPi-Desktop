@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,31 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/gorilla/websocket"
 )
+
+const maxChatInputBodyBytes = 20 << 20 // 20 MiB
+
+var (
+	wsPingInterval = 25 * time.Second
+	wsPongWait     = 60 * time.Second
+	wsWriteWait    = 10 * time.Second
+
+	allowedImageMIMEs = map[string]bool{
+		"image/png":  true,
+		"image/jpeg": true,
+		"image/webp": true,
+		"image/gif":  true,
+	}
+
+	errSessionNotFound = errors.New("session not found")
+	errSessionLocked   = errors.New("session is currently active in upi CLI (read-only)")
+)
+
+func normalizeChecksSnapshot(snap coding.ChecksSnapshot) coding.ChecksSnapshot {
+	if snap.Diagnostics == nil {
+		snap.Diagnostics = []coding.CheckDiagnostic{}
+	}
+	return snap
+}
 
 // SessionSummary describes a persisted or active session returned by GET /api/sessions.
 type SessionSummary struct {
@@ -71,6 +97,7 @@ type managedSession struct {
 	unsubAgent    func()
 	unsubJobs     func()
 	unsubWorkflow func()
+	unsubChecks   func()
 	stopWatch     context.CancelFunc
 	closed        bool
 
@@ -156,10 +183,14 @@ func (m *managedSession) startPumps(sess *coding.Session) {
 	unsubWorkflow := sess.SubscribeWorkflow(func(wf coding.WorkflowSnapshot) {
 		m.broadcast("workflow_event", wf)
 	})
+	unsubChecks := sess.SubscribeChecks(func(snap coding.ChecksSnapshot) {
+		m.broadcast("check_report", map[string]any{"checks": normalizeChecksSnapshot(snap)})
+	})
 	m.mu.Lock()
 	m.unsubAgent = unsubAgent
 	m.unsubJobs = unsubJobs
 	m.unsubWorkflow = unsubWorkflow
+	m.unsubChecks = unsubChecks
 	m.mu.Unlock()
 }
 
@@ -355,6 +386,7 @@ func (m *managedSession) metaPayload(sess *coding.Session) map[string]any {
 		"workflow":                sess.WorkflowSnapshot(),
 		"checksEnabled":           sess.ChecksEnabled(),
 		"checksBusy":              sess.ChecksBusy(),
+		"checks":                  normalizeChecksSnapshot(sess.ChecksSnapshot()),
 	}
 	if model := sess.Model(); model != nil && model.ID != "" && !(model.ID == "unknown" && model.ProviderID() == "unknown") {
 		name := model.DisplayName
@@ -438,12 +470,14 @@ func (m *managedSession) close(locker *SessionLocker) {
 	unsubAgent := m.unsubAgent
 	unsubJobs := m.unsubJobs
 	unsubWorkflow := m.unsubWorkflow
+	unsubChecks := m.unsubChecks
 	stopWatch := m.stopWatch
 	sess := m.sess
 	services := m.services
 	m.unsubAgent = nil
 	m.unsubJobs = nil
 	m.unsubWorkflow = nil
+	m.unsubChecks = nil
 	m.stopWatch = nil
 	m.sess = nil
 	m.services = nil
@@ -460,6 +494,9 @@ func (m *managedSession) close(locker *SessionLocker) {
 	}
 	if unsubWorkflow != nil {
 		unsubWorkflow()
+	}
+	if unsubChecks != nil {
+		unsubChecks()
 	}
 	if m.ui != nil {
 		m.ui.CancelAll()
@@ -505,6 +542,7 @@ func (m *managedSession) detailPayload() map[string]any {
 		out["workflow"] = sess.WorkflowSnapshot()
 		out["checksEnabled"] = sess.ChecksEnabled()
 		out["checksBusy"] = sess.ChecksBusy()
+		out["checks"] = normalizeChecksSnapshot(sess.ChecksSnapshot())
 		if model := sess.Model(); model != nil && model.ID != "" && !(model.ID == "unknown" && model.ProviderID() == "unknown") {
 			name := model.DisplayName
 			if name == "" {
@@ -514,6 +552,7 @@ func (m *managedSession) detailPayload() map[string]any {
 		}
 		return out
 	}
+	out["checks"] = coding.ChecksSnapshot{Diagnostics: []coding.CheckDiagnostic{}}
 	if m.readOnly && m.path != "" {
 		out["hydrating"] = false
 		if sm, err := coding.LoadSessionFile(m.path); err == nil {
@@ -627,6 +666,7 @@ type SessionHub struct {
 	byID       map[string]*managedSession
 	pathToID   map[string]string
 	idToPath   map[string]string
+	deleting   map[string]bool
 	listFP     sessionsDirFingerprint
 	listCached []coding.SessionInfo
 	listValid  bool
@@ -640,6 +680,7 @@ func NewSessionHub(agentDir string, locker *SessionLocker) *SessionHub {
 		byID:     make(map[string]*managedSession),
 		pathToID: make(map[string]string),
 		idToPath: make(map[string]string),
+		deleting: make(map[string]bool),
 	}
 }
 
@@ -1008,6 +1049,147 @@ func (h *SessionHub) Takeover(ctx context.Context, id string) (*managedSession, 
 	return h.Open(ctx, path)
 }
 
+// Delete closes and deletes a session JSONL and its sidecar lockfile, rejecting sessions
+// that are currently locked by an active CLI process.
+func (h *SessionHub) Delete(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errSessionNotFound
+	}
+
+	h.mu.Lock()
+	if h.deleting[id] {
+		h.mu.Unlock()
+		return errSessionNotFound
+	}
+	h.deleting[id] = true
+	defer func() {
+		h.mu.Lock()
+		delete(h.deleting, id)
+		h.mu.Unlock()
+	}()
+	if ms, open := h.byID[id]; open {
+		if ms.readOnly {
+			path := ms.path
+			h.mu.Unlock()
+			if path == "" {
+				return errSessionLocked
+			}
+			locked, err := h.locker.TryAcquire(path)
+			if err != nil {
+				return err
+			}
+			if !locked {
+				return errSessionLocked
+			}
+
+			h.mu.Lock()
+			cur, stillOpen := h.byID[id]
+			if !stillOpen {
+				h.mu.Unlock()
+				h.locker.Release(path)
+				return errSessionNotFound
+			}
+			delete(h.byID, id)
+			if cur.path != "" {
+				delete(h.pathToID, filepath.Clean(cur.path))
+			}
+			delete(h.idToPath, id)
+			h.listValid = false
+			h.mu.Unlock()
+
+			if cur.readOnly {
+				cur.close(nil)
+				rmErr := os.Remove(path)
+				h.locker.Release(path)
+				_ = os.Remove(LockPath(path))
+				if rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					return rmErr
+				}
+				return nil
+			}
+			cur.close(h.locker)
+			if cur.path != "" {
+				if err := os.Remove(cur.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				_ = os.Remove(LockPath(cur.path))
+			}
+			return nil
+		}
+		path := ms.path
+		delete(h.byID, id)
+		if path != "" {
+			delete(h.pathToID, filepath.Clean(path))
+		}
+		delete(h.idToPath, id)
+		h.listValid = false
+		h.mu.Unlock()
+
+		ms.close(h.locker)
+		if path != "" {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			_ = os.Remove(LockPath(path))
+		}
+		return nil
+	}
+	indexedPath := h.idToPath[id]
+	h.mu.Unlock()
+
+	sessionPath := ""
+	if indexedPath != "" {
+		if _, err := os.Stat(indexedPath); err == nil {
+			sessionPath = indexedPath
+		}
+	}
+	if sessionPath == "" {
+		all, err := h.listAllCached()
+		if err != nil {
+			return err
+		}
+		for _, info := range all {
+			if info.ID == id {
+				sessionPath = info.Path
+				break
+			}
+		}
+	}
+	if sessionPath == "" {
+		return errSessionNotFound
+	}
+
+	locked, err := h.locker.TryAcquire(sessionPath)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return errSessionLocked
+	}
+	rmErr := os.Remove(sessionPath)
+	h.locker.Release(sessionPath)
+	_ = os.Remove(LockPath(sessionPath))
+	if rmErr != nil {
+		if errors.Is(rmErr, os.ErrNotExist) {
+			h.mu.Lock()
+			delete(h.idToPath, id)
+			delete(h.pathToID, filepath.Clean(sessionPath))
+			h.listValid = false
+			h.mu.Unlock()
+			return errSessionNotFound
+		}
+		return rmErr
+	}
+
+	h.mu.Lock()
+	delete(h.idToPath, id)
+	delete(h.pathToID, filepath.Clean(sessionPath))
+	h.listValid = false
+	h.mu.Unlock()
+	return nil
+}
+
 // Get returns an open session by ID.
 func (h *SessionHub) Get(id string) (*managedSession, bool) {
 	h.mu.RLock()
@@ -1032,6 +1214,63 @@ func (h *SessionHub) RefreshModels(ctx context.Context) {
 			reg.Refresh(ctx, ai.ModelsRefreshOptions{})
 		}
 	}
+}
+
+// ReloadSummary reports how many open sessions were reloaded or skipped after a package change.
+type ReloadSummary struct {
+	Reloaded int      `json:"reloaded"`
+	Skipped  int      `json:"skipped"`
+	Errors   []string `json:"errors,omitempty"`
+}
+
+// ReloadSessions reloads extensions/skills/commands in idle writable sessions matching scopeCWD
+// (or all open sessions when scopeCWD is empty).
+func (h *SessionHub) ReloadSessions(ctx context.Context, scopeCWD string) ReloadSummary {
+	cleanScope := ""
+	if strings.TrimSpace(scopeCWD) != "" {
+		cleanScope = filepath.Clean(scopeCWD)
+	}
+	h.mu.RLock()
+	targets := make([]*managedSession, 0, len(h.byID))
+	for _, ms := range h.byID {
+		if cleanScope != "" && filepath.Clean(ms.cwd) != cleanScope {
+			continue
+		}
+		targets = append(targets, ms)
+	}
+	h.mu.RUnlock()
+
+	var summary ReloadSummary
+	for _, ms := range targets {
+		if ms.readOnly {
+			summary.Skipped++
+			continue
+		}
+		sess := ms.liveSession()
+		if sess == nil {
+			summary.Skipped++
+			continue
+		}
+		ms.mu.Lock()
+		running := ms.running
+		ms.mu.Unlock()
+		if running || sess.IsStreaming() || sess.IsCompacting() {
+			summary.Skipped++
+			continue
+		}
+		if err := sess.Reload(ctx); err != nil {
+			summary.Errors = append(summary.Errors, fmt.Sprintf("%s: %v", ms.id, err))
+			continue
+		}
+		summary.Reloaded++
+		cmds := sess.SlashCommands()
+		if cmds == nil {
+			cmds = []extension.SlashCommandInfo{}
+		}
+		ms.broadcast("session_reloaded", map[string]any{"commands": cmds})
+		ms.broadcast("session_meta", ms.metaPayload(sess))
+	}
+	return summary
 }
 
 // Close shuts down every open session and releases all locks.
@@ -1138,6 +1377,26 @@ func (s *Server) handleSessionGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ms.detailPayload())
 }
 
+func (s *Server) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.hub.Delete(id); err != nil {
+		switch {
+		case errors.Is(err, errSessionNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errSessionLocked):
+			writeError(w, http.StatusLocked, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	if err := s.state.RemoveSessionMeta(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
 func (s *Server) handleSessionTakeover(w http.ResponseWriter, r *http.Request) {
 	ms, err := s.hub.Takeover(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -1169,20 +1428,64 @@ func (s *Server) requireWritableSession(w http.ResponseWriter, r *http.Request) 
 	return ms, sess, true
 }
 
+func decodeChatInput(w http.ResponseWriter, r *http.Request) (string, []ai.ImageContent, int, string) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxChatInputBodyBytes)
+	var req struct {
+		Prompt string            `json:"prompt"`
+		Text   string            `json:"text"`
+		Images []ai.ImageContent `json:"images"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return "", nil, http.StatusRequestEntityTooLarge, "request body too large"
+		}
+		return "", nil, http.StatusBadRequest, "invalid json body"
+	}
+	text := req.Prompt
+	if text == "" {
+		text = req.Text
+	}
+	var images []ai.ImageContent
+	if len(req.Images) > 0 {
+		images = make([]ai.ImageContent, 0, len(req.Images))
+		for _, img := range req.Images {
+			mime := strings.ToLower(strings.TrimSpace(img.MimeType))
+			if !allowedImageMIMEs[mime] {
+				return "", nil, http.StatusBadRequest, "unsupported image mimeType"
+			}
+			data := strings.TrimSpace(img.Data)
+			if data == "" {
+				return "", nil, http.StatusBadRequest, "image data is required"
+			}
+			if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+				return "", nil, http.StatusBadRequest, "invalid base64 image data"
+			}
+			images = append(images, ai.ImageContent{Data: data, MimeType: mime})
+		}
+	}
+	if text == "" && len(images) == 0 {
+		return "", nil, http.StatusBadRequest, "prompt or images is required"
+	}
+	return text, images, 0, ""
+}
+
 func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
 	ms, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
-	var req struct {
-		Prompt string `json:"prompt"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Prompt == "" {
-		writeError(w, http.StatusBadRequest, "prompt is required")
+	text, images, status, errMsg := decodeChatInput(w, r)
+	if status != 0 {
+		writeError(w, status, errMsg)
 		return
 	}
+	var opts []*coding.PromptOptions
+	if len(images) > 0 {
+		opts = []*coding.PromptOptions{{Images: images}}
+	}
 	go func() {
-		if err := sess.Prompt(context.Background(), req.Prompt); err != nil {
+		if err := sess.Prompt(context.Background(), text, opts...); err != nil {
 			ms.broadcast("prompt_error", map[string]string{"error": err.Error()})
 		}
 	}()
@@ -1194,14 +1497,12 @@ func (s *Server) handleSessionSteer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
-		writeError(w, http.StatusBadRequest, "text is required")
+	text, images, status, errMsg := decodeChatInput(w, r)
+	if status != 0 {
+		writeError(w, status, errMsg)
 		return
 	}
-	sess.QueueSteer(req.Text, nil)
+	sess.QueueSteer(text, images)
 	writeJSON(w, http.StatusOK, map[string]any{"queued": "steer"})
 }
 
@@ -1210,14 +1511,12 @@ func (s *Server) handleSessionFollowUp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Text string `json:"text"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
-		writeError(w, http.StatusBadRequest, "text is required")
+	text, images, status, errMsg := decodeChatInput(w, r)
+	if status != 0 {
+		writeError(w, status, errMsg)
 		return
 	}
-	sess.QueueFollowUp(req.Text, nil)
+	sess.QueueFollowUp(text, images)
 	writeJSON(w, http.StatusOK, map[string]any{"queued": "followUp"})
 }
 
@@ -1228,6 +1527,51 @@ func (s *Server) handleSessionAbort(w http.ResponseWriter, r *http.Request) {
 	}
 	sess.RequestAbort()
 	writeJSON(w, http.StatusOK, map[string]any{"aborted": true})
+}
+
+func (s *Server) handleSessionRetry(w http.ResponseWriter, r *http.Request) {
+	ms, sess, ok := s.requireWritableSession(w, r)
+	if !ok {
+		return
+	}
+	ms.mu.Lock()
+	running := ms.running
+	ms.mu.Unlock()
+	if running || sess.IsStreaming() || sess.IsCompacting() {
+		writeError(w, http.StatusBadRequest, "session is currently busy")
+		return
+	}
+	msgs := sess.Messages()
+	idx := len(msgs) - 1
+	for idx >= 0 && msgs[idx].ToolResult != nil {
+		idx--
+	}
+	if idx < 0 || msgs[idx].Assistant == nil {
+		writeError(w, http.StatusBadRequest, "no retryable failed turn")
+		return
+	}
+	last := msgs[idx].Assistant
+	if last.StopReason != ai.StopReasonError && last.StopReason != ai.StopReasonAborted {
+		writeError(w, http.StatusBadRequest, "last turn is not a failed or aborted response")
+		return
+	}
+	hasContinuable := false
+	for _, m := range msgs[:idx] {
+		if m.System == nil {
+			hasContinuable = true
+			break
+		}
+	}
+	if !hasContinuable {
+		writeError(w, http.StatusBadRequest, "no preceding message to retry")
+		return
+	}
+	go func() {
+		if err := sess.RetryLast(context.Background()); err != nil {
+			ms.broadcast("prompt_error", map[string]string{"error": err.Error()})
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
 }
 
 func (s *Server) handleSessionCompact(w http.ResponseWriter, r *http.Request) {
@@ -1319,10 +1663,12 @@ func (s *Server) handleSessionJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	var jobs []coding.JobSnapshot
 	var checksEnabled, checksBusy bool
+	checksSnap := coding.ChecksSnapshot{Diagnostics: []coding.CheckDiagnostic{}}
 	if sess := ms.liveSession(); sess != nil {
 		jobs = sess.JobsSnapshot()
 		checksEnabled = sess.ChecksEnabled()
 		checksBusy = sess.ChecksBusy()
+		checksSnap = normalizeChecksSnapshot(sess.ChecksSnapshot())
 	}
 	if jobs == nil {
 		jobs = []coding.JobSnapshot{}
@@ -1331,7 +1677,21 @@ func (s *Server) handleSessionJobs(w http.ResponseWriter, r *http.Request) {
 		"jobs":          jobs,
 		"checksEnabled": checksEnabled,
 		"checksBusy":    checksBusy,
+		"checks":        checksSnap,
 	})
+}
+
+func (s *Server) handleSessionChecks(w http.ResponseWriter, r *http.Request) {
+	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	snap := coding.ChecksSnapshot{Diagnostics: []coding.CheckDiagnostic{}}
+	if sess := ms.liveSession(); sess != nil {
+		snap = normalizeChecksSnapshot(sess.ChecksSnapshot())
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleSessionJobKill(w http.ResponseWriter, r *http.Request) {
@@ -1453,14 +1813,28 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 	sub := ms.addSubscriber()
 	defer ms.removeSubscriber(sub)
 
+	var writeMu sync.Mutex
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
+
 	// Send initial snapshot immediately upon subscribe unless caller already fetched REST detail.
 	if r.URL.Query().Get("snapshot") != "0" {
-		if err := conn.WriteJSON(wsEnvelope{Type: "snapshot", Payload: ms.detailPayload()}); err != nil {
+		writeMu.Lock()
+		_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		writeErr := conn.WriteJSON(wsEnvelope{Type: "snapshot", Payload: ms.detailPayload()})
+		writeMu.Unlock()
+		if writeErr != nil {
 			return
 		}
 	} else if r.URL.Query().Get("meta") == "1" {
 		if sess := ms.liveSession(); sess != nil {
-			if err := conn.WriteJSON(wsEnvelope{Type: "session_meta", Payload: ms.metaPayload(sess)}); err != nil {
+			writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			writeErr := conn.WriteJSON(wsEnvelope{Type: "session_meta", Payload: ms.metaPayload(sess)})
+			writeMu.Unlock()
+			if writeErr != nil {
 				return
 			}
 		}
@@ -1469,9 +1843,31 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for raw := range sub.ch {
-			if err := conn.WriteMessage(websocket.TextMessage, raw); err != nil {
-				return
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case raw, ok := <-sub.ch:
+				if !ok {
+					return
+				}
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+				writeErr := conn.WriteMessage(websocket.TextMessage, raw)
+				writeMu.Unlock()
+				if writeErr != nil {
+					_ = conn.Close()
+					return
+				}
+			case <-ticker.C:
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+				writeErr := conn.WriteMessage(websocket.PingMessage, nil)
+				writeMu.Unlock()
+				if writeErr != nil {
+					_ = conn.Close()
+					return
+				}
 			}
 		}
 	}()

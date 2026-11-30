@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,14 +32,35 @@ type FileNode struct {
 	Status string `json:"status,omitempty"` // git status short code ("M", "A", "?", "D")
 }
 
+// FSDirEntry describes one directory entry returned by GET /api/fs/list.
+type FSDirEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir"`
+	IsGit bool   `json:"isGit"`
+}
+
 // DiffFile describes one changed file in a workspace or worktree.
 type DiffFile struct {
-	Path      string `json:"path"`
-	Status    string `json:"status"`
-	Added     int    `json:"added"`
-	Removed   int    `json:"removed"`
-	Patch     string `json:"patch"`
-	Untracked bool   `json:"untracked,omitempty"`
+	Path           string `json:"path"`
+	Status         string `json:"status"`
+	Added          int    `json:"added"`
+	Removed        int    `json:"removed"`
+	Patch          string `json:"patch"`
+	Untracked      bool   `json:"untracked,omitempty"`
+	Staged         bool   `json:"staged,omitempty"`
+	Unstaged       bool   `json:"unstaged,omitempty"`
+	IndexStatus    string `json:"indexStatus,omitempty"`
+	WorktreeStatus string `json:"worktreeStatus,omitempty"`
+}
+
+type gitFileStatus struct {
+	Status         string
+	IndexStatus    string
+	WorktreeStatus string
+	Staged         bool
+	Unstaged       bool
+	Untracked      bool
 }
 
 func (s *Server) resolveWorkspaceRoot(r *http.Request) (Workspace, string, error) {
@@ -96,6 +118,98 @@ func safeSubpath(root, rel string) (string, error) {
 
 func isWithinRoot(cleanRoot, candidate string) bool {
 	return candidate == cleanRoot || strings.HasPrefix(candidate, cleanRoot+string(filepath.Separator))
+}
+
+func (s *Server) handleFSList(w http.ResponseWriter, r *http.Request) {
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = filepath.Clean(home)
+	}
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	var target string
+	switch {
+	case rawPath == "" || rawPath == "~":
+		if home != "" {
+			target = home
+		} else {
+			target = "/"
+		}
+	case strings.HasPrefix(rawPath, "~/") || strings.HasPrefix(rawPath, "~"+string(filepath.Separator)):
+		if home == "" {
+			writeError(w, http.StatusBadRequest, "home directory unavailable")
+			return
+		}
+		target = filepath.Join(home, rawPath[2:])
+	default:
+		target = rawPath
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	abs = filepath.Clean(abs)
+	info, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !info.IsDir() {
+		writeError(w, http.StatusBadRequest, "path is not a directory")
+		return
+	}
+	dirEntries, err := os.ReadDir(abs)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	showHidden := r.URL.Query().Get("showHidden") == "1" || strings.EqualFold(r.URL.Query().Get("showHidden"), "true")
+	entries := make([]FSDirEntry, 0, len(dirEntries))
+	for _, entry := range dirEntries {
+		name := entry.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		fullPath := filepath.Join(abs, name)
+		isDir := entry.IsDir()
+		if !isDir && entry.Type()&os.ModeSymlink != 0 {
+			targetInfo, statErr := os.Stat(fullPath)
+			if statErr != nil {
+				continue
+			}
+			isDir = targetInfo.IsDir()
+		}
+		if !isDir {
+			continue
+		}
+		_, gitErr := os.Stat(filepath.Join(fullPath, ".git"))
+		entries = append(entries, FSDirEntry{
+			Name:  name,
+			Path:  fullPath,
+			IsDir: true,
+			IsGit: gitErr == nil,
+		})
+	}
+	slices.SortFunc(entries, func(a, b FSDirEntry) int {
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	parent := filepath.Dir(abs)
+	if parent == abs {
+		parent = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":    abs,
+		"parent":  parent,
+		"home":    home,
+		"entries": entries,
+	})
 }
 
 func (s *Server) handleWorkspacesList(w http.ResponseWriter, _ *http.Request) {
@@ -281,7 +395,7 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 			Path:   relPath,
 			IsDir:  entry.IsDir(),
 			Size:   size,
-			Status: statusMap[relPath],
+			Status: statusMap[relPath].Status,
 		})
 	}
 	slices.SortFunc(nodes, func(a, b FileNode) int {
@@ -390,51 +504,79 @@ func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	statusMap := gitStatusMap(r.Context(), root)
-	patchOut, diffErr := runGit(r.Context(), root, "diff", "--no-color", "--unified=3", "HEAD")
-	if diffErr != nil {
-		// Fallback when repository has no commits yet.
-		if fallback, fbErr := runGit(r.Context(), root, "diff", "--no-color", "--unified=3"); fbErr == nil {
-			patchOut = fallback
+	var patchOut string
+	if hasHeadCommit(r.Context(), root) {
+		patchOut, _ = runGit(r.Context(), root, "-c", "core.quotepath=false", "diff", "--no-color", "--unified=3", "HEAD")
+	} else {
+		// Unborn HEAD: diff against the empty tree so staged and staged+modified files remain visible.
+		if emptyTree, err := runGit(r.Context(), root, "hash-object", "-t", "tree", "/dev/null"); err == nil && strings.TrimSpace(emptyTree) != "" {
+			patchOut, _ = runGit(r.Context(), root, "-c", "core.quotepath=false", "diff", "--no-color", "--unified=3", strings.TrimSpace(emptyTree))
 		} else {
-			patchOut = ""
+			patchOut, _ = runGit(r.Context(), root, "-c", "core.quotepath=false", "diff", "--no-color", "--unified=3", "--cached")
 		}
 	}
 	files := splitUnifiedDiff(patchOut, statusMap)
 	if files == nil {
 		files = []DiffFile{}
 	}
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		seen[f.Path] = true
+	}
 
-	// Append untracked files as added diffs so review catches newly created files.
+	// Append untracked files and any staged-only entries missed by working-tree diff.
 	for path, st := range statusMap {
-		if st != "?" {
+		if st.Untracked {
+			full, err := safeSubpath(root, path)
+			if err != nil {
+				continue
+			}
+			info, err := os.Stat(full)
+			if err != nil || info.IsDir() || info.Size() > 256*1024 {
+				continue
+			}
+			raw, err := os.ReadFile(full)
+			if err != nil {
+				continue
+			}
+			lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+			var b strings.Builder
+			fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
+			for _, line := range lines {
+				b.WriteByte('+')
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+			files = append(files, DiffFile{
+				Path:           path,
+				Status:         "A",
+				Added:          len(lines),
+				Patch:          b.String(),
+				Untracked:      true,
+				Staged:         false,
+				Unstaged:       true,
+				WorktreeStatus: "?",
+			})
 			continue
 		}
-		full, err := safeSubpath(root, path)
-		if err != nil {
+		if seen[path] {
 			continue
 		}
-		info, err := os.Stat(full)
-		if err != nil || info.IsDir() || info.Size() > 256*1024 {
-			continue
-		}
-		raw, err := os.ReadFile(full)
-		if err != nil {
-			continue
-		}
-		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-		var b strings.Builder
-		fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-		for _, line := range lines {
-			b.WriteByte('+')
-			b.WriteString(line)
-			b.WriteByte('\n')
+		if st.Staged {
+			stagedPatch, _ := runGit(r.Context(), root, "-c", "core.quotepath=false", "diff", "--no-color", "--unified=3", "--cached", "--", path)
+			parsed := splitUnifiedDiff(stagedPatch, statusMap)
+			if len(parsed) > 0 {
+				files = append(files, parsed...)
+				continue
+			}
 		}
 		files = append(files, DiffFile{
-			Path:      path,
-			Status:    "A",
-			Added:     len(lines),
-			Patch:     b.String(),
-			Untracked: true,
+			Path:           path,
+			Status:         st.Status,
+			Staged:         st.Staged,
+			Unstaged:       st.Unstaged,
+			IndexStatus:    st.IndexStatus,
+			WorktreeStatus: st.WorktreeStatus,
 		})
 	}
 	slices.SortFunc(files, func(a, b DiffFile) int { return strings.Compare(a.Path, b.Path) })
@@ -445,15 +587,254 @@ func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	err := json.NewDecoder(r.Body).Decode(dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func hasHeadCommit(ctx context.Context, root string) bool {
+	_, err := runGit(ctx, root, "rev-parse", "--verify", "HEAD")
+	return err == nil
+}
+
+func validateGitPaths(root string, paths []string) ([]string, error) {
+	cleanRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		cleanRoot = filepath.Clean(root)
+	}
+	seen := make(map[string]bool, len(paths))
+	relPaths := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" || strings.ContainsRune(p, 0) || filepath.IsAbs(p) {
+			return nil, errors.New("invalid relative path")
+		}
+		full, err := safeSubpath(root, p)
+		if err != nil {
+			return nil, err
+		}
+		if full == cleanRoot {
+			return nil, errors.New("path must refer to a file inside workspace")
+		}
+		rel, err := filepath.Rel(cleanRoot, full)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return nil, errors.New("path escapes workspace root")
+		}
+		slashed := filepath.ToSlash(rel)
+		if slices.Contains(strings.Split(slashed, "/"), ".git") {
+			return nil, errors.New("path inside .git is not allowed")
+		}
+		if !seen[slashed] {
+			seen[slashed] = true
+			relPaths = append(relPaths, slashed)
+		}
+	}
+	return relPaths, nil
+}
+
+func validateGitRef(name string) error {
+	if name == "" {
+		return errors.New("git ref is required")
+	}
+	if strings.HasPrefix(name, "-") {
+		return errors.New("git ref must not start with '-'")
+	}
+	if strings.HasPrefix(name, "+") {
+		return errors.New("git ref must not start with '+'")
+	}
+	for _, r := range name {
+		if r <= 0x20 || r == 0x7f {
+			return errors.New("git ref contains invalid whitespace or control characters")
+		}
+	}
+	if strings.ContainsAny(name, "~^:?*[\\") ||
+		strings.Contains(name, "..") ||
+		strings.Contains(name, "@{") ||
+		strings.HasPrefix(name, "/") ||
+		strings.HasSuffix(name, "/") ||
+		strings.HasSuffix(name, ".") ||
+		strings.HasSuffix(name, ".lock") {
+		return errors.New("invalid git ref name")
+	}
+	return nil
+}
+
+func (s *Server) handleWorkspaceGitStage(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	var (
+		out    string
+		gitErr error
+	)
+	if len(req.Paths) == 0 {
+		out, gitErr = runGit(r.Context(), root, "add", "--all", "--", ".")
+	} else {
+		relPaths, vErr := validateGitPaths(root, req.Paths)
+		if vErr != nil {
+			writeError(w, http.StatusBadRequest, vErr.Error())
+			return
+		}
+		args := append([]string{"add", "--"}, relPaths...)
+		out, gitErr = runGit(r.Context(), root, args...)
+	}
+	if gitErr != nil {
+		writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWorkspaceGitUnstage(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	var relPaths []string
+	if len(req.Paths) > 0 {
+		relPaths, err = validateGitPaths(root, req.Paths)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	var (
+		out    string
+		gitErr error
+	)
+	if hasHeadCommit(r.Context(), root) {
+		if len(relPaths) == 0 {
+			out, gitErr = runGit(r.Context(), root, "reset", "HEAD", "--")
+		} else {
+			args := append([]string{"reset", "HEAD", "--"}, relPaths...)
+			out, gitErr = runGit(r.Context(), root, args...)
+		}
+	} else {
+		if len(relPaths) == 0 {
+			out, gitErr = runGit(r.Context(), root, "rm", "--cached", "-r", "--ignore-unmatch", "--", ".")
+		} else {
+			args := append([]string{"rm", "--cached", "-r", "--ignore-unmatch", "--"}, relPaths...)
+			out, gitErr = runGit(r.Context(), root, args...)
+		}
+	}
+	if gitErr != nil {
+		writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWorkspaceGitDiscard(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if len(req.Paths) == 0 {
+		writeError(w, http.StatusBadRequest, "paths is required")
+		return
+	}
+	relPaths, err := validateGitPaths(root, req.Paths)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	statusMap := gitStatusMap(r.Context(), root)
+	hasHead := hasHeadCommit(r.Context(), root)
+	discarded := make([]string, 0, len(relPaths))
+	for _, rel := range relPaths {
+		st, ok := statusMap[rel]
+		inHead := false
+		if hasHead {
+			_, catErr := runGit(r.Context(), root, "cat-file", "-e", "HEAD:"+rel)
+			inHead = catErr == nil
+		}
+		if inHead {
+			if out, coErr := runGit(r.Context(), root, "checkout", "HEAD", "--", rel); coErr != nil {
+				writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+				return
+			}
+		} else {
+			if !ok || (!st.Untracked && !st.Staged) {
+				writeError(w, http.StatusBadRequest, "path is not an untracked or staged file")
+				return
+			}
+			if st.Staged {
+				if out, rmErr := runGit(r.Context(), root, "rm", "--cached", "-f", "--ignore-unmatch", "--", rel); rmErr != nil {
+					writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+					return
+				}
+			}
+			full, subErr := safeSubpath(root, rel)
+			if subErr != nil {
+				writeError(w, http.StatusBadRequest, subErr.Error())
+				return
+			}
+			if rmErr := os.RemoveAll(full); rmErr != nil {
+				writeError(w, http.StatusInternalServerError, rmErr.Error())
+				return
+			}
+		}
+		discarded = append(discarded, rel)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"discarded": discarded})
+}
+
 func (s *Server) handleWorkspaceGitCommit(w http.ResponseWriter, r *http.Request) {
 	_, root, err := s.resolveWorkspaceRoot(r)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	if !isGitRepo(r.Context(), root) {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
 	var req struct {
-		Message string   `json:"message"`
-		Paths   []string `json:"paths"`
+		Message    string   `json:"message"`
+		Paths      []string `json:"paths"`
+		StagedOnly bool     `json:"stagedOnly"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
@@ -464,16 +845,23 @@ func (s *Server) handleWorkspaceGitCommit(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "commit message is required")
 		return
 	}
-	if len(req.Paths) == 0 {
-		if out, err := runGit(r.Context(), root, "add", "-A"); err != nil {
-			writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
-			return
-		}
-	} else {
-		addArgs := append([]string{"add", "--"}, req.Paths...)
-		if out, err := runGit(r.Context(), root, addArgs...); err != nil {
-			writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
-			return
+	if !req.StagedOnly {
+		if len(req.Paths) == 0 {
+			if out, err := runGit(r.Context(), root, "add", "--all", "--", "."); err != nil {
+				writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+				return
+			}
+		} else {
+			relPaths, vErr := validateGitPaths(root, req.Paths)
+			if vErr != nil {
+				writeError(w, http.StatusBadRequest, vErr.Error())
+				return
+			}
+			addArgs := append([]string{"add", "--"}, relPaths...)
+			if out, err := runGit(r.Context(), root, addArgs...); err != nil {
+				writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+				return
+			}
 		}
 	}
 	out, err := runGit(r.Context(), root, "commit", "-m", msg)
@@ -482,6 +870,202 @@ func (s *Server) handleWorkspaceGitCommit(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"output": strings.TrimSpace(out)})
+}
+
+func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.state.GetWorkspace(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "workspace not found")
+		return
+	}
+	if !isGitRepo(r.Context(), ws.Path) {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
+	var req struct {
+		WorktreePath   string `json:"worktreePath"`
+		Branch         string `json:"branch"`
+		TargetBranch   string `json:"targetBranch"`
+		Squash         bool   `json:"squash"`
+		DeleteWorktree bool   `json:"deleteWorktree"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	var (
+		sourceBranch string
+		cleanWT      string
+	)
+	if wt := strings.TrimSpace(req.WorktreePath); wt != "" {
+		cleanWT = filepath.Clean(wt)
+		var matched *WorktreeLink
+		for _, link := range s.state.Snapshot().Worktrees {
+			if link.WorkspaceID == ws.ID && filepath.Clean(link.Path) == cleanWT {
+				l := link
+				matched = &l
+				break
+			}
+		}
+		if matched == nil {
+			writeError(w, http.StatusBadRequest, "unknown worktree for workspace")
+			return
+		}
+		sourceBranch = strings.TrimSpace(req.Branch)
+		if sourceBranch == "" {
+			sourceBranch = strings.TrimSpace(matched.Branch)
+		}
+		if sourceBranch == "" {
+			sourceBranch = gitBranch(r.Context(), cleanWT)
+		}
+	} else {
+		sourceBranch = strings.TrimSpace(req.Branch)
+	}
+	if sourceBranch == "" {
+		writeError(w, http.StatusBadRequest, "source branch or worktreePath is required")
+		return
+	}
+	if err := validateGitRef(sourceBranch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	currentBranch := gitBranch(r.Context(), ws.Path)
+	targetBranch := strings.TrimSpace(req.TargetBranch)
+	if targetBranch == "" {
+		targetBranch = currentBranch
+	}
+	if targetBranch == "" {
+		writeError(w, http.StatusBadRequest, "could not determine target branch")
+		return
+	}
+	if err := validateGitRef(targetBranch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if sourceBranch == targetBranch {
+		writeError(w, http.StatusBadRequest, "source and target branches must differ")
+		return
+	}
+	if targetBranch != currentBranch {
+		if out, err := runGit(r.Context(), ws.Path, "checkout", targetBranch); err != nil {
+			writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+			return
+		}
+	}
+
+	var args []string
+	if req.Squash {
+		args = []string{"merge", "--squash", sourceBranch}
+	} else {
+		args = []string{"merge", "--no-edit", sourceBranch}
+	}
+	out, mergeErr := runGit(r.Context(), ws.Path, args...)
+	if mergeErr != nil {
+		confOut, _ := runGit(r.Context(), ws.Path, "diff", "--name-only", "--diff-filter=U")
+		var conflicts []string
+		for line := range strings.SplitSeq(confOut, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				conflicts = append(conflicts, trimmed)
+			}
+		}
+		if len(conflicts) > 0 {
+			if _, abortErr := runGit(r.Context(), ws.Path, "merge", "--abort"); abortErr != nil {
+				_, _ = runGit(r.Context(), ws.Path, "reset", "--merge")
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":     "merge conflict",
+				"conflicts": conflicts,
+			})
+			return
+		}
+		_, _ = runGit(r.Context(), ws.Path, "merge", "--abort")
+		writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+		return
+	}
+
+	if req.Squash {
+		if _, stagedErr := runGit(r.Context(), ws.Path, "diff", "--cached", "--quiet"); stagedErr != nil {
+			commitOut, commitErr := runGit(r.Context(), ws.Path, "commit", "-m", fmt.Sprintf("Merge %s (squash)", sourceBranch))
+			if commitErr != nil {
+				writeError(w, http.StatusBadRequest, strings.TrimSpace(commitOut))
+				return
+			}
+			if strings.TrimSpace(commitOut) != "" {
+				out = strings.TrimSpace(out) + "\n" + strings.TrimSpace(commitOut)
+			}
+		}
+	}
+	if req.DeleteWorktree && cleanWT != "" {
+		if _, rmErr := runGit(r.Context(), ws.Path, "worktree", "remove", cleanWT); rmErr == nil {
+			_ = s.state.RemoveWorktreeRecord(cleanWT)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"merged":       true,
+		"sourceBranch": sourceBranch,
+		"targetBranch": targetBranch,
+		"output":       strings.TrimSpace(out),
+	})
+}
+
+func (s *Server) handleWorkspaceGitPush(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) {
+		writeError(w, http.StatusBadRequest, "not a git repository")
+		return
+	}
+	var req struct {
+		Remote      string `json:"remote"`
+		Branch      string `json:"branch"`
+		SetUpstream bool   `json:"setUpstream"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	branch := strings.TrimSpace(req.Branch)
+	if branch == "" {
+		branch = gitBranch(r.Context(), root)
+	}
+	if branch == "" || branch == "HEAD" {
+		writeError(w, http.StatusBadRequest, "cannot determine branch to push")
+		return
+	}
+	if err := validateGitRef(branch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	remote := strings.TrimSpace(req.Remote)
+	if remote == "" {
+		if cfgRemote, cfgErr := runGit(r.Context(), root, "config", "--get", "branch."+branch+".remote"); cfgErr == nil && strings.TrimSpace(cfgRemote) != "" {
+			remote = strings.TrimSpace(cfgRemote)
+		} else {
+			remote = "origin"
+		}
+	}
+	if err := validateGitRef(remote); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	args := []string{"push"}
+	if req.SetUpstream {
+		args = append(args, "-u")
+	}
+	args = append(args, "--", remote, branch)
+	out, pushErr := runGit(r.Context(), root, args...)
+	if pushErr != nil {
+		writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"output": strings.TrimSpace(out),
+		"remote": remote,
+		"branch": branch,
+	})
 }
 
 func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
@@ -524,31 +1108,57 @@ func gitBranch(ctx context.Context, root string) string {
 	return ""
 }
 
-func gitStatusMap(ctx context.Context, root string) map[string]string {
-	out, err := runGit(ctx, root, "status", "--porcelain=v1", "-uall")
-	res := make(map[string]string)
+func gitStatusMap(ctx context.Context, root string) map[string]gitFileStatus {
+	out, err := runGit(ctx, root, "status", "--porcelain=v1", "-uall", "-z")
+	res := make(map[string]gitFileStatus)
 	if err != nil {
 		return res
 	}
-	for line := range strings.SplitSeq(out, "\n") {
-		if len(line) < 4 {
+	tokens := strings.Split(out, "\x00")
+	for i := 0; i < len(tokens); i++ {
+		entry := tokens[i]
+		if len(entry) < 4 {
 			continue
 		}
-		code := strings.TrimSpace(line[:2])
-		path := strings.TrimSpace(line[3:])
-		if idx := strings.Index(path, " -> "); idx >= 0 {
-			path = path[idx+4:]
+		x, y := entry[0], entry[1]
+		path := entry[3:]
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++
 		}
-		if code == "??" {
-			res[path] = "?"
-		} else if len(code) > 0 {
-			res[path] = code[:1]
+		if x == '?' && y == '?' {
+			res[path] = gitFileStatus{
+				Status:         "?",
+				WorktreeStatus: "?",
+				Staged:         false,
+				Unstaged:       true,
+				Untracked:      true,
+			}
+			continue
+		}
+		idx := ""
+		if x != ' ' {
+			idx = string(x)
+		}
+		wt := ""
+		if y != ' ' {
+			wt = string(y)
+		}
+		summary := idx
+		if summary == "" {
+			summary = wt
+		}
+		res[path] = gitFileStatus{
+			Status:         summary,
+			IndexStatus:    idx,
+			WorktreeStatus: wt,
+			Staged:         x != ' ' && x != '!',
+			Unstaged:       y != ' ' && y != '!',
 		}
 	}
 	return res
 }
 
-func splitUnifiedDiff(raw string, statusMap map[string]string) []DiffFile {
+func splitUnifiedDiff(raw string, statusMap map[string]gitFileStatus) []DiffFile {
 	var files []DiffFile
 	var cur *DiffFile
 	var buf strings.Builder
@@ -567,10 +1177,18 @@ func splitUnifiedDiff(raw string, statusMap map[string]string) []DiffFile {
 				path = line[idx+3:]
 			}
 			st := statusMap[path]
-			if st == "" {
-				st = "M"
+			summary := st.Status
+			if summary == "" {
+				summary = "M"
 			}
-			cur = &DiffFile{Path: path, Status: st}
+			cur = &DiffFile{
+				Path:           path,
+				Status:         summary,
+				Staged:         st.Staged,
+				Unstaged:       st.Unstaged,
+				IndexStatus:    st.IndexStatus,
+				WorktreeStatus: st.WorktreeStatus,
+			}
 			continue
 		}
 		if cur == nil {

@@ -5,6 +5,7 @@ export type KeyAction =
   | 'openHostModal'
   | 'openSettings'
   | 'saveFile'
+  | 'searchChat'
   | 'abort';
 
 export type KeybindingMap = Record<KeyAction, string>;
@@ -16,6 +17,7 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   openHostModal: 'ctrl+k',
   openSettings: 'ctrl+,',
   saveFile: 'ctrl+s',
+  searchChat: 'ctrl+f',
   abort: 'escape',
 };
 
@@ -26,6 +28,7 @@ export const KEYBINDING_LABELS: Record<KeyAction, string> = {
   openHostModal: 'Host / Worktree wechseln',
   openSettings: 'Einstellungen öffnen',
   saveFile: 'Datei speichern',
+  searchChat: 'Im Chat suchen',
   abort: 'Lauf abbrechen / Dialog schließen',
 };
 

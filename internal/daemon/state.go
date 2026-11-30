@@ -42,11 +42,12 @@ type WorktreeLink struct {
 
 // UIPrefs stores lightweight desktop preferences outside microPi's CLI settings.json.
 type UIPrefs struct {
-	Theme          string `json:"theme,omitempty"`          // "system" | "dark" | "light"
-	FontSize       int    `json:"fontSize,omitempty"`       // 12..18
-	Notifications  *bool  `json:"notifications,omitempty"`  // default true
-	SidebarHidden  *bool  `json:"sidebarHidden,omitempty"`  // default false
-	RightPanelOpen *bool  `json:"rightPanelOpen,omitempty"` // default true
+	Theme           string `json:"theme,omitempty"`           // "system" | "dark" | "light"
+	FontSize        int    `json:"fontSize,omitempty"`        // 12..18
+	Notifications   *bool  `json:"notifications,omitempty"`   // default true
+	SidebarHidden   *bool  `json:"sidebarHidden,omitempty"`   // default false
+	RightPanelOpen  *bool  `json:"rightPanelOpen,omitempty"`  // default true
+	RightPanelWidth int    `json:"rightPanelWidth,omitempty"` // default 440
 }
 
 // AppState is the persisted sidecar state stored under ~/.micropi/app/state.json.
@@ -248,6 +249,24 @@ func (s *StateStore) UpdateSessionMeta(id string, pinned, archived *bool) (bool,
 	isPinned := slices.Contains(s.data.PinnedSessions, id)
 	isArchived := slices.Contains(s.data.ArchivedSessions, id)
 	return isPinned, isArchived, s.saveLocked()
+}
+
+// RemoveSessionMeta removes a deleted session ID from pinned and archived lists.
+func (s *StateStore) RemoveSessionMeta(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	beforePinned := len(s.data.PinnedSessions)
+	beforeArchived := len(s.data.ArchivedSessions)
+	s.data.PinnedSessions = slices.DeleteFunc(s.data.PinnedSessions, func(v string) bool { return v == id })
+	s.data.ArchivedSessions = slices.DeleteFunc(s.data.ArchivedSessions, func(v string) bool { return v == id })
+	if len(s.data.PinnedSessions) == beforePinned && len(s.data.ArchivedSessions) == beforeArchived {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // SessionFlags returns lookup sets of pinned and archived session IDs.

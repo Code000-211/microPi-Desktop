@@ -211,7 +211,16 @@ func (s *Server) handlePackagesInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"installed": req.Source, "packages": pm.ListConfiguredPackages()})
+	scopeCWD := ""
+	if req.Local {
+		scopeCWD = svcs.CWD()
+	}
+	reload := s.hub.ReloadSessions(r.Context(), scopeCWD)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed": req.Source,
+		"packages":  pm.ListConfiguredPackages(),
+		"reload":    reload,
+	})
 }
 
 func (s *Server) handlePackagesRemove(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +244,19 @@ func (s *Server) handlePackagesRemove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "packages": pm.ListConfiguredPackages()})
+	var reload ReloadSummary
+	if removed {
+		scopeCWD := ""
+		if req.Local {
+			scopeCWD = svcs.CWD()
+		}
+		reload = s.hub.ReloadSessions(r.Context(), scopeCWD)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"removed":  removed,
+		"packages": pm.ListConfiguredPackages(),
+		"reload":   reload,
+	})
 }
 
 func (s *Server) handlePackagesUpdate(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +278,11 @@ func (s *Server) handlePackagesUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"packages": pm.ListConfiguredPackages()})
+	reload := s.hub.ReloadSessions(r.Context(), "")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"packages": pm.ListConfiguredPackages(),
+		"reload":   reload,
+	})
 }
 
 func (s *Server) handlePackagesCheckUpdates(w http.ResponseWriter, r *http.Request) {

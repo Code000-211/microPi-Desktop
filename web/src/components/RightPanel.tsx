@@ -1,7 +1,10 @@
-import React, { Suspense, lazy, memo, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import { escapeHtml, highlightLineByPath } from '../lib/highlight';
+import { renderMarkdown } from '../lib/markdown';
+import { handleRenderedMarkdownClick } from '../lib/markdownActions';
 import type {
+  ChecksSnapshot,
   DiffFile,
   FileNode,
   HubMessage,
@@ -11,11 +14,13 @@ import type {
   TranscriptEntry,
   WorkflowSnapshot,
 } from '../lib/types';
-import { CloseIcon, FileIcon, FolderIcon, SearchIcon } from './Icons';
+import { CloseIcon, FileIcon, FolderIcon, MergeIcon, SearchIcon, UndoIcon, UploadIcon } from './Icons';
 import styles from './RightPanel.module.css';
 
 const CodeEditor = lazy(() => import('./CodeEditor'));
 const TerminalTab = lazy(() => import('./TerminalTab'));
+
+const DEFAULT_PANEL_WIDTH = 440;
 
 interface RightPanelProps {
   sessionId: string | null;
@@ -25,15 +30,19 @@ interface RightPanelProps {
   isGitRepo: boolean;
   activeTab: RightTab;
   theme: 'dark' | 'light';
+  width?: number;
   diffFiles: DiffFile[];
   jobs: JobSnapshot[];
   workflow?: WorkflowSnapshot;
   checksEnabled: boolean;
   checksBusy: boolean;
+  checks?: ChecksSnapshot;
   selectedFile: string | null;
   onSelectTab: (tab: RightTab) => void;
+  onResizeWidth?: (px: number) => void;
   onClose: () => void;
   onRefreshDiff: () => void;
+  onMergeWorktree?: (workspaceId: string, wtPath: string) => Promise<void>;
   onInsertRef: (ref: string) => void;
   onKillJob: (jobId: string) => void;
   onMessageJob: (jobId: string, text: string) => Promise<void>;
@@ -128,15 +137,19 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   isGitRepo,
   activeTab,
   theme,
+  width,
   diffFiles,
   jobs,
   workflow,
   checksEnabled,
   checksBusy,
+  checks,
   selectedFile,
   onSelectTab,
+  onResizeWidth,
   onClose,
   onRefreshDiff,
+  onMergeWorktree,
   onInsertRef,
   onKillJob,
   onMessageJob,
@@ -144,9 +157,13 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   onSendCommand,
   onToast,
 }) => {
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [activeDiffPath, setActiveDiffPath] = useState<string | null>(null);
   const [commitMsg, setCommitMsg] = useState('');
+  const [stagedOnly, setStagedOnly] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [gitBusy, setGitBusy] = useState(false);
+  const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null);
 
   // Files & docsearch state
   const [treePath, setTreePath] = useState('');
@@ -165,12 +182,46 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const [steerInput, setSteerInput] = useState('');
   const [sendingSteer, setSendingSteer] = useState(false);
 
+  const effectiveWidth =
+    dragWidth ?? (width && width >= 320 && width <= 760 ? width : DEFAULT_PANEL_WIDTH);
+
+  const startResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = effectiveWidth;
+      let latestW = startW;
+      setDragWidth(startW);
+
+      const onMove = (ev: PointerEvent) => {
+        const maxW = Math.max(360, Math.min(760, window.innerWidth - 380));
+        latestW = Math.round(Math.min(maxW, Math.max(320, startW + (startX - ev.clientX))));
+        setDragWidth(latestW);
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        setDragWidth(null);
+        if (latestW !== startW) {
+          onResizeWidth?.(latestW);
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [effectiveWidth, onResizeWidth],
+  );
+
   useEffect(() => {
     setInspectedAgentId(null);
     setTranscriptEntries([]);
     setHubMessages([]);
     setSteerInput('');
   }, [sessionId]);
+
+  useEffect(() => {
+    setConfirmDiscardPath(null);
+  }, [activeDiffPath, workspaceId]);
 
   useEffect(() => {
     if (!sessionId || !inspectedAgentId || activeTab !== 'jobs') return;
@@ -265,18 +316,87 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     }
   };
 
+  const runStage = async (paths?: string[]) => {
+    if (!workspaceId || gitBusy) return;
+    setGitBusy(true);
+    try {
+      await api.gitStage(workspaceId, paths, worktreePath);
+      onRefreshDiff();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Stage fehlgeschlagen', 'error');
+    } finally {
+      setGitBusy(false);
+    }
+  };
+
+  const runUnstage = async (paths?: string[]) => {
+    if (!workspaceId || gitBusy) return;
+    setGitBusy(true);
+    try {
+      await api.gitUnstage(workspaceId, paths, worktreePath);
+      onRefreshDiff();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unstage fehlgeschlagen', 'error');
+    } finally {
+      setGitBusy(false);
+    }
+  };
+
+  const runDiscard = async (path: string) => {
+    if (!workspaceId || gitBusy) return;
+    setGitBusy(true);
+    try {
+      await api.gitDiscard(workspaceId, [path], worktreePath);
+      setConfirmDiscardPath(null);
+      onRefreshDiff();
+      onToast(`${path} verworfen`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Verwerfen fehlgeschlagen', 'error');
+    } finally {
+      setGitBusy(false);
+    }
+  };
+
+  const hasStagedFiles = diffFiles.some((f) => Boolean(f.staged));
+  const hasUnstagedFiles = diffFiles.some((f) => Boolean(f.unstaged || f.untracked));
+  const effectiveStagedOnly = stagedOnly && hasStagedFiles;
+
   const runCommit = async () => {
-    if (!workspaceId || !commitMsg.trim() || committing) return;
+    if (!workspaceId || !commitMsg.trim() || committing || gitBusy) return;
     setCommitting(true);
     try {
-      await api.gitCommit(workspaceId, commitMsg.trim(), undefined, worktreePath);
+      await api.gitCommit(workspaceId, commitMsg.trim(), undefined, worktreePath, effectiveStagedOnly);
       setCommitMsg('');
+      setStagedOnly(false);
       onRefreshDiff();
-      onToast('Commit erstellt');
+      onToast(effectiveStagedOnly ? 'Gestagete Änderungen committet' : 'Commit erstellt');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Commit fehlgeschlagen', 'error');
     } finally {
       setCommitting(false);
+    }
+  };
+
+  const runPush = async () => {
+    if (!workspaceId || gitBusy) return;
+    setGitBusy(true);
+    try {
+      const res = await api.gitPush(workspaceId, { setUpstream: true }, worktreePath);
+      onToast(`Gepusht (${res.remote}/${res.branch})`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Push fehlgeschlagen', 'error');
+    } finally {
+      setGitBusy(false);
+    }
+  };
+
+  const runMerge = async () => {
+    if (!workspaceId || !worktreePath || !onMergeWorktree || gitBusy) return;
+    setGitBusy(true);
+    try {
+      await onMergeWorktree(workspaceId, worktreePath);
+    } finally {
+      setGitBusy(false);
     }
   };
 
@@ -306,6 +426,16 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     [currentDiff],
   );
   const { agents, bashJobs } = useMemo(() => buildHubTree(jobs), [jobs]);
+  const planHtml = useMemo(
+    () => (workflow?.plan?.markdown ? renderMarkdown(workflow.plan.markdown) : ''),
+    [workflow?.plan?.markdown],
+  );
+
+  const diagnostics = checks?.diagnostics ?? [];
+  const checkErrors = diagnostics.filter((d) => d.severity === 'error').length;
+  const checkWarnings = diagnostics.length - checkErrors;
+  const checksEffectiveEnabled = Boolean(checksEnabled || checks?.enabled);
+  const checksEffectiveBusy = Boolean(checksBusy || checks?.busy);
 
   const runningJobs = jobs.filter((j) => j.status === 'running').length;
   const activeWorkflow = Boolean(workflow?.activeMode || workflow?.deepReasoning);
@@ -322,10 +452,12 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
         : activeTab === 'jobs'
           ? agents.length > 0
             ? `${agents.length} Subagent${agents.length === 1 ? '' : 's'} · ${bashJobs.length} Bash-Jobs`
-            : checksEnabled
-              ? checksBusy
+            : checksEffectiveEnabled
+              ? checksEffectiveBusy
                 ? 'Compiler-Checks laufen…'
-                : 'Compiler-Checks aktiv'
+                : checkErrors > 0
+                  ? `${checkErrors} Fehler in Checks`
+                  : 'Compiler-Checks aktiv'
               : 'Agent & Job Hub'
           : activeTab === 'workflow'
             ? workflow?.activeMode
@@ -336,7 +468,14 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
             : cwd || '~';
 
   return (
-    <aside className={styles.panel}>
+    <aside className={styles.panel} style={{ width: effectiveWidth }}>
+      <div
+        className={styles.resizeHandle}
+        data-dragging={String(dragWidth !== null)}
+        title="Breite anpassen (Doppelklick: Standard)"
+        onPointerDown={startResize}
+        onDoubleClick={() => onResizeWidth?.(DEFAULT_PANEL_WIDTH)}
+      />
       {/* 40px dock tab strip (aligned with 40px chat header hairline) */}
       <div className={styles.tabStrip}>
         <div className={styles.tabRow}>
@@ -471,10 +610,115 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     title={f.path}
                   >
                     <span>{f.path.split('/').pop()}</span>
+                    {f.staged && (
+                      <span
+                        className={`${styles.diffStageBadge} ${styles.diffStageBadgeStaged}`}
+                        title="Gestaged"
+                      >
+                        S
+                      </span>
+                    )}
+                    {(f.unstaged || f.untracked) && (
+                      <span
+                        className={`${styles.diffStageBadge} ${styles.diffStageBadgeUnstaged}`}
+                        title={f.untracked ? 'Ungetrackt' : 'Ungestaged'}
+                      >
+                        {f.untracked ? '?' : 'U'}
+                      </span>
+                    )}
                     <span style={{ color: 'var(--green)' }}>+{f.added}</span>
                     {f.removed > 0 && <span style={{ color: 'var(--red)' }}>-{f.removed}</span>}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {workspaceId && isGitRepo && diffFiles.length > 0 && (
+              <div className={styles.diffActionBar}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  {currentDiff && (currentDiff.unstaged || currentDiff.untracked || !currentDiff.staged) && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 22, fontSize: 11 }}
+                      disabled={gitBusy}
+                      onClick={() => void runStage([currentDiff.path])}
+                    >
+                      Stage
+                    </button>
+                  )}
+                  {currentDiff?.staged && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 22, fontSize: 11 }}
+                      disabled={gitBusy}
+                      onClick={() => void runUnstage([currentDiff.path])}
+                    >
+                      Unstage
+                    </button>
+                  )}
+                  {currentDiff && (
+                    confirmDiscardPath === currentDiff.path ? (
+                      <>
+                        <button
+                          type="button"
+                          className="dsh-chip"
+                          style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                          disabled={gitBusy}
+                          onClick={() => void runDiscard(currentDiff.path)}
+                        >
+                          Wirklich verwerfen?
+                        </button>
+                        <button
+                          type="button"
+                          className="dsh-chip"
+                          style={{ height: 22, fontSize: 11 }}
+                          disabled={gitBusy}
+                          onClick={() => setConfirmDiscardPath(null)}
+                        >
+                          Abbrechen
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                        disabled={gitBusy}
+                        title="Änderungen an dieser Datei verwerfen"
+                        onClick={() => setConfirmDiscardPath(currentDiff.path)}
+                      >
+                        <UndoIcon size={11} />
+                        <span>Verwerfen</span>
+                      </button>
+                    )
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {hasUnstagedFiles && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 22, fontSize: 11 }}
+                      disabled={gitBusy}
+                      onClick={() => void runStage()}
+                    >
+                      Alle stagen
+                    </button>
+                  )}
+                  {hasStagedFiles && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 22, fontSize: 11 }}
+                      disabled={gitBusy}
+                      onClick={() => void runUnstage()}
+                    >
+                      Alle unstagen
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -530,27 +774,79 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               )}
             </div>
 
-            {workspaceId && diffFiles.length > 0 && (
+            {workspaceId && isGitRepo && diffFiles.length > 0 && (
               <div className={styles.commitBar}>
-                <input
-                  type="text"
-                  className="dsh-input"
-                  style={{ flex: 1 }}
-                  placeholder="Commit-Nachricht…"
-                  value={commitMsg}
-                  onChange={(e) => setCommitMsg(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void runCommit();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="dsh-primary-btn"
-                  disabled={!commitMsg.trim() || committing}
-                  onClick={() => void runCommit()}
-                >
-                  Commit
-                </button>
+                <div className={styles.commitRow}>
+                  <input
+                    type="text"
+                    className="dsh-input"
+                    style={{ flex: 1 }}
+                    placeholder={effectiveStagedOnly ? 'Commit-Nachricht (nur gestaged)…' : 'Commit-Nachricht…'}
+                    value={commitMsg}
+                    onChange={(e) => setCommitMsg(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void runCommit();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="dsh-primary-btn"
+                    disabled={!commitMsg.trim() || committing || gitBusy}
+                    onClick={() => void runCommit()}
+                  >
+                    {committing ? '…' : 'Commit'}
+                  </button>
+                </div>
+                {hasStagedFiles && (
+                  <div className={styles.commitRow} style={{ justifyContent: 'space-between' }}>
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 21, fontSize: 11 }}
+                      data-on={String(effectiveStagedOnly)}
+                      onClick={() => setStagedOnly((v) => !v)}
+                    >
+                      {effectiveStagedOnly ? 'Nur gestaged aktiv' : 'Nur gestaged committen'}
+                    </button>
+                    <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                      {diffFiles.filter((f) => f.staged).length} / {diffFiles.length} gestaged
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {workspaceId && isGitRepo && (
+              <div className={styles.gitFooterBar}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    style={{ height: 23, fontSize: 11.5 }}
+                    disabled={gitBusy}
+                    title="Aktuellen Branch zum Remote pushen"
+                    onClick={() => void runPush()}
+                  >
+                    <UploadIcon size={11.5} />
+                    <span>Push</span>
+                  </button>
+                  {worktreePath && onMergeWorktree && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 23, fontSize: 11.5, color: 'var(--accent)' }}
+                      disabled={gitBusy}
+                      title="Worktree-Branch in Basis-Repo mergen"
+                      onClick={() => void runMerge()}
+                    >
+                      <MergeIcon size={11.5} />
+                      <span>Worktree mergen</span>
+                    </button>
+                  )}
+                </div>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-caption)' }}>
+                  {worktreePath ? 'Worktree' : 'Repo'}
+                </span>
               </div>
             )}
           </>
@@ -654,7 +950,88 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
         {activeTab === 'jobs' && (
           <div className={`${styles.scrollBody} dsh-scroll`}>
             <div className={styles.jobsList}>
-              {agents.length === 0 && bashJobs.length === 0 ? (
+              {(checksEffectiveEnabled || diagnostics.length > 0) && (
+                <>
+                  <div className={styles.hubSectionLabel}>Compiler-Checks</div>
+                  <div className={styles.jobCard}>
+                    <div className={styles.jobTop}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <span
+                          className={checksEffectiveBusy ? 'dot-live' : undefined}
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            flex: 'none',
+                            background: checksEffectiveBusy
+                              ? 'var(--accent)'
+                              : checkErrors > 0
+                                ? 'var(--red)'
+                                : checkWarnings > 0
+                                  ? 'var(--amber)'
+                                  : 'var(--green)',
+                          }}
+                        />
+                        <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-primary)' }}>
+                          {checksEffectiveBusy
+                            ? 'Prüfe Änderungen…'
+                            : diagnostics.length === 0
+                              ? 'Keine Probleme gefunden'
+                              : `${checkErrors} Fehler${checkWarnings > 0 ? `, ${checkWarnings} Warnungen` : ''}`}
+                        </span>
+                      </div>
+                      {checks?.updatedAt && (
+                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-caption)' }}>
+                          {new Date(checks.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                        </span>
+                      )}
+                    </div>
+                    {diagnostics.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        {diagnostics.map((d, idx) => (
+                          <div key={`${d.checker}:${d.file}:${d.line}:${idx}`} className={styles.checkDiagRow}>
+                            <div className={styles.checkDiagHead}>
+                              <span
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: '50%',
+                                  flex: 'none',
+                                  background: d.severity === 'error' ? 'var(--red)' : 'var(--amber)',
+                                }}
+                              />
+                              <span className={styles.hubBadge}>{d.checker}</span>
+                              {d.file && (
+                                <button
+                                  type="button"
+                                  className={styles.checkDiagLoc}
+                                  title="Datei im Editor öffnen"
+                                  onClick={() => {
+                                    onSelectTab('files');
+                                    void loadFile(d.file);
+                                  }}
+                                >
+                                  {d.file}
+                                  {d.line > 0 ? `:${d.line}` : ''}
+                                  {d.column > 0 ? `:${d.column}` : ''}
+                                </button>
+                              )}
+                              {d.code && (
+                                <span className="mono" style={{ fontSize: 10, color: 'var(--ink-caption)', marginLeft: 'auto' }}>
+                                  {d.code}
+                                </span>
+                              )}
+                            </div>
+                            <div className={styles.checkDiagMsg}>{d.message}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {agents.length === 0 && bashJobs.length === 0 && !checksEffectiveEnabled && diagnostics.length === 0 ? (
                 <div className={styles.emptyPane}>
                   Keine Subagents oder Hintergrund-Jobs in dieser Session.
                 </div>
@@ -934,8 +1311,17 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       ))}
                     </div>
                   )}
-                  {workflow.plan.markdown && (
-                    <pre className={`${styles.wfMarkdown} dsh-scroll`}>{workflow.plan.markdown}</pre>
+                  {planHtml && (
+                    <div
+                      className={`${styles.wfMarkdown} dsh-markdown dsh-markdown-compact dsh-scroll`}
+                      onClick={(e) =>
+                        handleRenderedMarkdownClick(e, (file) => {
+                          onSelectTab('files');
+                          void loadFile(file);
+                        })
+                      }
+                      dangerouslySetInnerHTML={{ __html: planHtml }}
+                    />
                   )}
                   {(workflow.plan.active || workflow.plan.awaitApprove) && (
                     <div className={styles.wfBtnRow}>

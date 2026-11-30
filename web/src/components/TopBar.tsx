@@ -1,6 +1,7 @@
 import React, { memo } from 'react';
 import { formatShortcut, type KeybindingMap } from '../lib/keybindings';
-import { GearIcon, RightPanelIcon, SidebarIcon } from './Icons';
+import type { WSConnectionState } from '../lib/types';
+import { GearIcon, RefreshIcon, RightPanelIcon, SidebarIcon } from './Icons';
 import styles from './AppShell.module.css';
 
 interface TopBarProps {
@@ -11,10 +12,12 @@ interface TopBarProps {
   hostLabel: string;
   isRemote: boolean;
   runningJobs: number;
+  wsState?: WSConnectionState;
   bindings: KeybindingMap;
   onToggleSidebar: () => void;
   onOpenHostModal: () => void;
   onOpenJobs: () => void;
+  onReconnectWS?: () => void;
   onToggleRight: () => void;
   onOpenSettings: () => void;
 }
@@ -27,10 +30,12 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   hostLabel,
   isRemote,
   runningJobs,
+  wsState = 'idle',
   bindings,
   onToggleSidebar,
   onOpenHostModal,
   onOpenJobs,
+  onReconnectWS,
   onToggleRight,
   onOpenSettings,
 }) => (
@@ -69,6 +74,18 @@ export const TopBar: React.FC<TopBarProps> = memo(({
     </button>
 
     <div className={styles.topRight}>
+      {(wsState === 'reconnecting' || wsState === 'offline') && (
+        <button
+          type="button"
+          className={`dsh-icon-btn ${styles.jobsBtn}`}
+          style={{ color: wsState === 'offline' ? 'var(--red)' : 'var(--amber)' }}
+          onClick={onReconnectWS}
+          title="WebSocket-Verbindung jetzt neu aufbauen"
+        >
+          <RefreshIcon size={11.5} />
+          <span>{wsState === 'offline' ? 'Offline' : 'Verbinde neu…'}</span>
+        </button>
+      )}
       {runningJobs > 0 && (
         <button
           type="button"

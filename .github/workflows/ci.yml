@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: microPi-Desktop
+
+    steps:
+      - name: Checkout microPi-Desktop
+        uses: actions/checkout@v4
+        with:
+          path: microPi-Desktop
+          persist-credentials: false
+
+      - name: Checkout sibling microPi
+        uses: actions/checkout@v4
+        with:
+          repository: Code000-211/microPi
+          ref: PiG
+          path: microPi
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: microPi-Desktop/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: microPi-Desktop/web/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Run checks
+        run: make check
+
+      - name: Build desktop binary
+        run: |
+          make desktop
+          test -x bin/upi-daemon
+          test -L bin/upi-desktop

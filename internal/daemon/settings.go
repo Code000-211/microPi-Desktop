@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 )
 
@@ -161,6 +163,9 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			if req.Prefs.RightPanelOpen != nil {
 				p.RightPanelOpen = req.Prefs.RightPanelOpen
 			}
+			if req.Prefs.RightPanelWidth > 0 {
+				p.RightPanelWidth = req.Prefs.RightPanelWidth
+			}
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -252,31 +257,159 @@ func (s *Server) handlePromptsPut(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true})
 }
 
-func (s *Server) handleAuthProvidersGet(w http.ResponseWriter, _ *http.Request) {
-	// Read provider keys from ~/.micropi/agent/auth.json without ever returning secret values.
+// ProviderAuthStatus reports whether a cloud provider has stored or env credentials
+// without ever exposing secret values.
+type ProviderAuthStatus struct {
+	Provider      string `json:"provider"`
+	Configured    bool   `json:"configured"`
+	Kind          string `json:"kind,omitempty"`
+	Source        string `json:"source,omitempty"`
+	EnvConfigured bool   `json:"envConfigured,omitempty"`
+}
+
+var wellKnownCloudProviders = []string{
+	"anthropic",
+	"deepseek",
+	"google",
+	"groq",
+	"mistral",
+	"openai",
+	"openrouter",
+	"xai",
+}
+
+func (s *Server) listAuthProviders(ctx context.Context) ([]ProviderAuthStatus, error) {
 	authPath := filepath.Join(s.agentDir, "auth.json")
-	obj, err := readJSONObject(authPath)
+	store, err := ai.NewAuthStorage(authPath)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	storedByID := make(map[string]ai.CredentialType, len(stored))
+	seen := make(map[string]bool, len(wellKnownCloudProviders)+len(stored))
+	ids := make([]string, 0, len(wellKnownCloudProviders)+len(stored))
+	for _, id := range wellKnownCloudProviders {
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	for _, info := range stored {
+		storedByID[info.ProviderID] = info.Type
+		if !seen[info.ProviderID] {
+			seen[info.ProviderID] = true
+			ids = append(ids, info.ProviderID)
+		}
+	}
+	out := make([]ProviderAuthStatus, 0, len(ids))
+	for _, id := range ids {
+		envConfigured := ai.GetEnvAPIKey(id, nil) != ""
+		if credType, ok := storedByID[id]; ok {
+			kind := string(credType)
+			if kind == "" {
+				kind = string(ai.CredentialAPIKey)
+			}
+			out = append(out, ProviderAuthStatus{
+				Provider:      id,
+				Configured:    true,
+				Kind:          kind,
+				Source:        string(ai.AuthSourceStored),
+				EnvConfigured: envConfigured,
+			})
+			continue
+		}
+		if envConfigured {
+			out = append(out, ProviderAuthStatus{
+				Provider:      id,
+				Configured:    true,
+				Kind:          "env",
+				Source:        string(ai.AuthSourceEnvironment),
+				EnvConfigured: true,
+			})
+			continue
+		}
+		out = append(out, ProviderAuthStatus{
+			Provider:   id,
+			Configured: false,
+		})
+	}
+	slices.SortFunc(out, func(a, b ProviderAuthStatus) int { return strings.Compare(a.Provider, b.Provider) })
+	return out, nil
+}
+
+func (s *Server) handleAuthProvidersGet(w http.ResponseWriter, r *http.Request) {
+	list, err := s.listAuthProviders(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	type providerStatus struct {
-		Provider   string `json:"provider"`
-		Configured bool   `json:"configured"`
-		Kind       string `json:"kind,omitempty"`
+	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
+}
+
+func (s *Server) handleAuthProviderPut(w http.ResponseWriter, r *http.Request) {
+	provider := strings.TrimSpace(r.PathValue("provider"))
+	if !isValidProviderID(provider) {
+		writeError(w, http.StatusBadRequest, "invalid provider id")
+		return
 	}
-	out := make([]providerStatus, 0, len(obj))
-	for name, raw := range obj {
-		kind := "api_key"
-		if m, ok := raw.(map[string]any); ok {
-			if t, ok := m["type"].(string); ok && t != "" {
-				kind = t
-			}
-		}
-		out = append(out, providerStatus{Provider: name, Configured: true, Kind: kind})
+	var req struct {
+		APIKey string `json:"apiKey"`
+		Env    string `json:"env"`
 	}
-	slices.SortFunc(out, func(a, b providerStatus) int { return strings.Compare(a.Provider, b.Provider) })
-	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	apiKey := strings.TrimSpace(req.APIKey)
+	if apiKey == "" {
+		writeError(w, http.StatusBadRequest, "apiKey is required")
+		return
+	}
+	store, err := ai.NewAuthStorage(filepath.Join(s.agentDir, "auth.json"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cred := ai.Credential{
+		Type: ai.CredentialAPIKey,
+		Key:  apiKey,
+	}
+	if err := store.Set(provider, cred); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.hub.RefreshModels(r.Context())
+	list, err := s.listAuthProviders(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
+}
+
+func (s *Server) handleAuthProviderDelete(w http.ResponseWriter, r *http.Request) {
+	provider := strings.TrimSpace(r.PathValue("provider"))
+	if !isValidProviderID(provider) {
+		writeError(w, http.StatusBadRequest, "invalid provider id")
+		return
+	}
+	store, err := ai.NewAuthStorage(filepath.Join(s.agentDir, "auth.json"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := store.Delete(r.Context(), provider); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.hub.RefreshModels(r.Context())
+	list, err := s.listAuthProviders(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
 }
 
 func (s *Server) handleModelsGet(w http.ResponseWriter, r *http.Request) {

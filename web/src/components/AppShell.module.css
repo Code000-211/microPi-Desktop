@@ -136,6 +136,53 @@
   border-color: var(--border-l4);
 }
 
+.sidebarFilter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-layer-2);
+  padding: 0 6px 0 8px;
+  gap: 6px;
+  margin-bottom: 10px;
+  color: var(--ink-tertiary);
+}
+.sidebarFilter:focus-within {
+  border-color: var(--accent);
+  color: var(--ink-secondary);
+}
+.sidebarFilterInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12px;
+}
+.sidebarFilterInput::placeholder {
+  color: var(--ink-caption);
+}
+.sidebarFilterClear {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.sidebarFilterClear:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
 .sessionList {
   flex: 1;
   min-height: 0;

@@ -1,0 +1,256 @@
+/* Shared rendered markdown & syntax-highlighted code blocks (ChatView + Workflow Plan) */
+.dsh-markdown {
+  font-size: var(--font-size-chat);
+  line-height: 22px;
+  color: var(--ink-primary);
+  word-break: break-word;
+}
+.dsh-markdown.dsh-markdown-compact {
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.dsh-markdown p { margin: 0 0 10px; }
+.dsh-markdown p:last-child { margin-bottom: 0; }
+.dsh-markdown h1, .dsh-markdown h2, .dsh-markdown h3, .dsh-markdown h4 {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-primary);
+}
+.dsh-markdown h1:first-child, .dsh-markdown h2:first-child, .dsh-markdown h3:first-child { margin-top: 0; }
+.dsh-markdown h1 { font-size: 1.25em; }
+.dsh-markdown h2 { font-size: 1.12em; }
+.dsh-markdown h3 { font-size: 1.03em; }
+.dsh-markdown h4 { font-size: 0.96em; color: var(--ink-secondary); }
+.dsh-markdown blockquote {
+  margin: 8px 0 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 2.5px solid var(--border-l4);
+  color: var(--ink-secondary);
+}
+.dsh-markdown hr {
+  border: 0;
+  border-top: 0.5px solid var(--border-l2);
+  margin: 14px 0;
+}
+.dsh-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.dsh-markdown th, .dsh-markdown td {
+  padding: 6px 10px;
+  border: 0.5px solid var(--border-l2);
+  text-align: left;
+  vertical-align: top;
+}
+.dsh-markdown th {
+  background: var(--bg-layer-2);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.dsh-markdown code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-code);
+  border: 0.5px solid var(--border-l1);
+}
+.dsh-markdown pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-code);
+  border: 0.5px solid var(--border-l2);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+.dsh-markdown pre code {
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.dsh-markdown .upi-code-block {
+  margin: 10px 0;
+  border-radius: 10px;
+  background: var(--bg-code);
+  border: 0.5px solid var(--border-l2);
+  overflow: hidden;
+}
+.dsh-markdown .upi-code-block:last-child {
+  margin-bottom: 0;
+}
+.dsh-markdown .upi-code-head {
+  height: 32px;
+  padding: 0 8px 0 12px;
+  border-bottom: 0.5px solid var(--border-l1);
+  background: var(--bg-layer-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  user-select: none;
+}
+.dsh-markdown .upi-code-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+}
+.dsh-markdown .upi-code-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  flex: none;
+}
+.dsh-markdown .upi-code-sep {
+  color: var(--ink-caption);
+  flex: none;
+}
+.dsh-markdown .upi-code-file {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-markdown .upi-code-file:hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.dsh-markdown .upi-code-count {
+  font-size: 10.5px;
+  color: var(--ink-caption);
+  flex: none;
+}
+.dsh-markdown .upi-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.dsh-markdown .upi-code-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.dsh-markdown .upi-code-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+.dsh-markdown .upi-code-btn[data-active="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.dsh-markdown .upi-code-btn[data-copied="true"] {
+  color: var(--green);
+}
+.dsh-markdown .upi-code-pre {
+  margin: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 19px;
+  tab-size: 2;
+}
+.dsh-markdown .upi-code-pre code {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+  counter-reset: upi-code-line;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.dsh-markdown .upi-code-block[data-wrap="true"] .upi-code-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dsh-markdown .upi-code-block[data-wrap="true"] .upi-code-pre code {
+  width: 100%;
+}
+.dsh-markdown .upi-code-line {
+  display: block;
+  position: relative;
+  min-height: 19px;
+  padding: 0 14px;
+}
+.dsh-markdown .upi-code-block[data-line-numbers="true"] .upi-code-line {
+  padding-left: 44px;
+  counter-increment: upi-code-line;
+}
+.dsh-markdown .upi-code-block[data-line-numbers="true"] .upi-code-line::before {
+  content: counter(upi-code-line);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  text-align: right;
+  color: var(--ink-caption);
+  font-size: 11px;
+  user-select: none;
+  pointer-events: none;
+}
+.dsh-markdown .upi-code-line[data-diff="add"] {
+  background: var(--diff-add-bg);
+  box-shadow: inset 2px 0 0 0 var(--diff-add-bar);
+}
+.dsh-markdown .upi-code-line[data-diff="del"] {
+  background: var(--diff-del-bg);
+  box-shadow: inset 2px 0 0 0 var(--diff-del-bar);
+}
+.dsh-markdown .upi-code-line[data-diff="hunk"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.dsh-markdown ul, .dsh-markdown ol {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+.dsh-markdown li + li {
+  margin-top: 2px;
+}
+.dsh-markdown a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.dsh-markdown a:hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.dsh-markdown .upi-file-link {
+  color: var(--accent);
+  font-weight: 500;
+  cursor: pointer;
+}
+.dsh-markdown .upi-file-link:hover {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}

@@ -1,9 +1,13 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
 import { renderMarkdown } from '../lib/markdown';
+import { handleRenderedMarkdownClick } from '../lib/markdownActions';
 import type {
   AgentMessage,
   ContentBlock,
   DiffFile,
+  ImageAttachment,
+  ImagePayload,
   ModelSummary,
   RightTab,
   SessionDetail,
@@ -13,16 +17,20 @@ import type {
 } from '../lib/types';
 import { ExtensionUIDock } from './ExtensionUIDock';
 import {
+  AlertIcon,
   ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
   EditIcon,
+  ImageIcon,
   PlusIcon,
+  RefreshIcon,
   SearchIcon,
   StopIcon,
   TerminalIcon,
 } from './Icons';
+import { ImageAttachmentsBar } from './ImageAttachmentsBar';
 import { ModelPicker } from './ModelPicker';
 import styles from './Chat.module.css';
 
@@ -53,15 +61,23 @@ interface ChatViewProps {
   thinkingActive: boolean;
   turnThinkingSec: Record<number, number>;
   activeTools: ActiveToolState[];
+  queuedSteering: string[];
+  queuedFollowUp: string[];
+  compacting: boolean;
+  searchOpen: boolean;
   composerRefs: string[];
   externalDraft: ExternalDraftUpdate | null;
   composerFocusSeq?: number;
   collapseThinkingDefault: boolean;
   onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
-  onSend: (text: string) => void;
-  onSteer: (text: string) => void;
+  onSend: (text: string, images?: ImagePayload[]) => void;
+  onSteer: (text: string, images?: ImagePayload[]) => void;
+  onFollowUp: (text: string, images?: ImagePayload[]) => void;
   onAbort: () => void;
+  onRetry: () => void;
+  onCompact: (instructions?: string) => void;
+  onToggleSearch: (open: boolean) => void;
   onTakeover: () => void;
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
@@ -71,6 +87,7 @@ interface ChatViewProps {
   onOpenHostModal: () => void;
   onUIResponse: (resp: UIResponse) => void;
   onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
+  onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
 interface ProcessStep {
@@ -87,10 +104,13 @@ interface DisplayTurn {
   id: string;
   index: number;
   userText: string;
+  userImages: ImagePayload[];
   thinkingBlocks: string[];
   thinkingLive?: boolean;
   steps: ProcessStep[];
   assistantMarkdown: string;
+  stopReason?: string;
+  errorMessage?: string;
   running?: boolean;
 }
 
@@ -100,9 +120,18 @@ function normalizeMessage(m: AgentMessage): {
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
+  stopReason?: string;
+  errorMessage?: string;
 } {
   if (m.User) return { role: 'user', content: m.User.content };
-  if (m.Assistant) return { role: 'assistant', content: m.Assistant.content };
+  if (m.Assistant) {
+    return {
+      role: 'assistant',
+      content: m.Assistant.content,
+      stopReason: m.Assistant.stopReason,
+      errorMessage: m.Assistant.errorMessage,
+    };
+  }
   if (m.ToolResult) {
     return {
       role: 'toolResult',
@@ -118,6 +147,8 @@ function normalizeMessage(m: AgentMessage): {
     toolCallId: m.toolCallId,
     toolName: m.toolName,
     isError: m.isError,
+    stopReason: m.stopReason,
+    errorMessage: m.errorMessage,
   };
 }
 
@@ -128,6 +159,17 @@ function extractPlainText(content: string | ContentBlock[]): string {
     .filter((b) => b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text)
     .join('\n');
+}
+
+function extractImages(content: string | ContentBlock[]): ImagePayload[] {
+  if (!Array.isArray(content)) return [];
+  const out: ImagePayload[] = [];
+  for (const b of content) {
+    if (b.type === 'image' && typeof b.data === 'string' && typeof b.mimeType === 'string' && b.data) {
+      out.push({ data: b.data, mimeType: b.mimeType });
+    }
+  }
+  return out;
 }
 
 function summarizeToolArgs(name: string, args?: Record<string, unknown>): { label: string; fileHint?: string } {
@@ -184,6 +226,7 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
         id: `turn-${idx}`,
         index: idx,
         userText: extractPlainText(m.content),
+        userImages: extractImages(m.content),
         thinkingBlocks: [],
         steps: [],
         assistantMarkdown: '',
@@ -198,12 +241,15 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
           id: `turn-${idx}`,
           index: idx,
           userText: '',
+          userImages: [],
           thinkingBlocks: [],
           steps: [],
           assistantMarkdown: '',
         };
         turns.push(cur);
       }
+      cur.stopReason = m.stopReason;
+      cur.errorMessage = m.errorMessage;
       if (typeof m.content === 'string') {
         cur.assistantMarkdown = [cur.assistantMarkdown, m.content].filter(Boolean).join('\n\n');
       } else if (Array.isArray(m.content)) {
@@ -264,6 +310,7 @@ function attachLiveOverlay(
         id: 'turn-0',
         index: 0,
         userText: '',
+        userImages: [],
         thinkingBlocks: liveThinking ? [liveThinking] : [],
         thinkingLive: thinkingActive,
         steps: extraSteps,
@@ -287,6 +334,17 @@ function attachLiveOverlay(
   return [...settled.slice(0, -1), mergedLast];
 }
 
+function turnMatchesQuery(turn: DisplayTurn, q: string): boolean {
+  if (!q) return false;
+  if (turn.userText.toLowerCase().includes(q)) return true;
+  if (turn.assistantMarkdown.toLowerCase().includes(q)) return true;
+  if (turn.thinkingBlocks.some((b) => b.toLowerCase().includes(q))) return true;
+  if (turn.steps.some((s) => s.label.toLowerCase().includes(q) || (s.detail ?? '').toLowerCase().includes(q))) {
+    return true;
+  }
+  return false;
+}
+
 function iconForStep(step: ProcessStep): React.ReactNode {
   const n = (step.toolName ?? '').toLowerCase();
   if (n === 'edit' || n === 'write') return <EditIcon />;
@@ -303,6 +361,8 @@ interface TurnItemProps {
   collapseThinkingDefault: boolean;
   thinkingDurationSec?: number;
   workingMessage?: string | null;
+  searchMatch?: boolean;
+  searchCurrent?: boolean;
   setRef: (id: string, el: HTMLDivElement | null) => void;
   onOpenFile: (filePath: string) => void;
   onMarkdownClick: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -313,6 +373,8 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   collapseThinkingDefault,
   thinkingDurationSec,
   workingMessage,
+  searchMatch,
+  searchCurrent,
   setRef,
   onOpenFile,
   onMarkdownClick,
@@ -357,11 +419,27 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   return (
     <div
       ref={(el) => setRef(turn.id, el)}
-      style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+      className={styles.turnItem}
+      data-search-match={searchMatch ? 'true' : undefined}
+      data-search-current={searchCurrent ? 'true' : undefined}
     >
-      {turn.userText && (
+      {(turn.userText || turn.userImages.length > 0) && (
         <div className={styles.userRow}>
-          <div className={styles.userBubble}>{turn.userText}</div>
+          <div className={styles.userBubble}>
+            {turn.userImages.length > 0 && (
+              <div className={styles.userImages}>
+                {turn.userImages.map((img, i) => (
+                  <img
+                    key={i}
+                    src={`data:${img.mimeType};base64,${img.data}`}
+                    alt={`Anhang ${i + 1}`}
+                    className={styles.userImageThumb}
+                  />
+                ))}
+              </div>
+            )}
+            {turn.userText}
+          </div>
         </div>
       )}
 
@@ -496,7 +574,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
 
           {renderedHtml && (
             <div
-              className={styles.markdown}
+              className="dsh-markdown"
               onClick={onMarkdownClick}
               dangerouslySetInnerHTML={{ __html: renderedHtml }}
             />
@@ -513,6 +591,7 @@ const DEFAULT_SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: 'goal', description: 'Autonome Ziel-Schleife mit Verifikation & Guardrails', source: 'extension' },
   { name: 'deep', description: 'Deep Reasoning (Max Thinking + Parallel-Analyse + Critic)', source: 'extension' },
   { name: 'teamwork', description: '3-Tier Multi-Agent Team (Sentinel -> Orchestrator -> Worker)', source: 'extension' },
+  { name: 'compact', description: 'Kontext zusammenfassen und Tokens sparen', source: 'builtin' },
 ];
 
 interface ChatComposerProps {
@@ -532,15 +611,18 @@ interface ChatComposerProps {
   focusSeq?: number;
   onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
-  onSend: (text: string) => void;
-  onSteer: (text: string) => void;
+  onSend: (text: string, images?: ImagePayload[]) => void;
+  onSteer: (text: string, images?: ImagePayload[]) => void;
+  onFollowUp: (text: string, images?: ImagePayload[]) => void;
   onAbort: () => void;
+  onCompact: (instructions?: string) => void;
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
   onReloadModels: () => void;
   onManageProviders: () => void;
   onOpenHostModal: () => void;
   onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
+  onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
 const ChatComposer: React.FC<ChatComposerProps> = memo(({
@@ -562,22 +644,30 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   onRemoveRef,
   onSend,
   onSteer,
+  onFollowUp,
   onAbort,
+  onCompact,
   onSelectModel,
   onSelectThinking,
   onReloadModels,
   onManageProviders,
   onOpenHostModal,
   onWorkflowAction,
+  onToast,
 }) => {
   const [draft, setDraft] = useState('');
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [queueMode, setQueueMode] = useState<'steer' | 'followUp'>('steer');
   const [slashForceOpen, setSlashForceOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
   const syncTimerRef = useRef<number>(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraft('');
+    setImages([]);
     setSlashForceOpen(false);
     setSlashIdx(0);
   }, [sessionId]);
@@ -602,6 +692,18 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   useEffect(() => {
     return () => window.clearTimeout(syncTimerRef.current);
   }, []);
+
+  const addImageFiles = async (files: Iterable<File>) => {
+    if (readOnly) return;
+    const existingBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
+    const { attachments, errors } = await filesToImageAttachments(files, existingBytes);
+    if (attachments.length > 0) {
+      setImages((prev) => [...prev, ...attachments]);
+    }
+    if (errors.length > 0) {
+      onToast(errors[0], 'warning');
+    }
+  };
 
   const handleDraftChange = (next: string) => {
     setDraft(next);
@@ -667,20 +769,74 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   const handleSubmit = () => {
     const refPrefix = composerRefs.length > 0 ? composerRefs.map((r) => `@${r}`).join(' ') + '\n' : '';
     const full = (refPrefix + draft).trim();
-    if (!full || readOnly) return;
+    const imagesPayload: ImagePayload[] | undefined =
+      images.length > 0 ? images.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
+    if ((!full && !imagesPayload) || readOnly) return;
+
     window.clearTimeout(syncTimerRef.current);
     setDraft('');
+    setImages([]);
     setSlashForceOpen(false);
     onSyncDraft('');
+
+    if (!running && !imagesPayload && /^\/compact(?:\s+.*)?$/i.test(full)) {
+      const instructions = full.replace(/^\/compact\s*/i, '').trim();
+      onCompact(instructions || undefined);
+      return;
+    }
+
     if (running) {
-      onSteer(full);
+      if (queueMode === 'followUp') {
+        onFollowUp(full, imagesPayload);
+      } else {
+        onSteer(full, imagesPayload);
+      }
     } else {
-      onSend(full);
+      onSend(full, imagesPayload);
     }
   };
 
+  const hasContent = Boolean(draft.trim() || composerRefs.length > 0 || images.length > 0);
+
   return (
-    <div className={styles.composerCard}>
+    <div
+      className={styles.composerCard}
+      data-drag-over={String(dragOver)}
+      onDragOver={(e) => {
+        if (readOnly) return;
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        setDragOver(false);
+        if (readOnly) return;
+        const files = extractClipboardImages(e.dataTransfer);
+        if (files.length > 0) {
+          e.preventDefault();
+          void addImageFiles(files);
+        }
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length > 0) void addImageFiles(files);
+          e.target.value = '';
+        }}
+      />
+
       {slashOpen && (
         <div className={`${styles.slashPopover} dsh-scroll`}>
           {slashMatches.map((cmd, idx) => (
@@ -733,6 +889,15 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
         </div>
       )}
 
+      {images.length > 0 && (
+        <div style={{ padding: '0 14px' }}>
+          <ImageAttachmentsBar
+            attachments={images}
+            onRemove={(id) => setImages((prev) => prev.filter((x) => x.id !== id))}
+          />
+        </div>
+      )}
+
       <textarea
         ref={textareaRef}
         className={styles.textarea}
@@ -743,10 +908,21 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           readOnly
             ? 'Session im upi-CLI aktiv — oben auf „Übernehmen“ klicken…'
             : running
-              ? 'Steer-Nachricht während des Laufs senden (Enter)…'
-              : 'Aufgabe schreiben oder / für Befehle (/grill-me, /plan, /goal, /deep, /teamwork)…'
+              ? queueMode === 'followUp'
+                ? 'Follow-up einreihen (läuft nach diesem Turn, Enter)…'
+                : 'Steer-Nachricht während des Laufs senden (Enter)…'
+              : 'Aufgabe schreiben, Bilder einfügen oder / für Befehle…'
         }
         onChange={(e) => handleDraftChange(e.target.value)}
+        onPaste={(e) => {
+          const files = extractClipboardImages(e.clipboardData);
+          if (files.length > 0) {
+            if (!e.clipboardData?.getData('text/plain')) {
+              e.preventDefault();
+            }
+            void addImageFiles(files);
+          }
+        }}
         onKeyDown={(e) => {
           if (slashOpen) {
             if (e.key === 'ArrowDown') {
@@ -802,10 +978,20 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           </button>
           <button
             type="button"
+            className="dsh-icon-btn"
+            disabled={readOnly}
+            title="Bild anhängen (PNG, JPEG, WebP, GIF)"
+            aria-label="Bild anhängen"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <ImageIcon size={13.5} />
+          </button>
+          <button
+            type="button"
             className="dsh-chip mono"
             disabled={readOnly}
             data-on={String(slashOpen)}
-            title="Slash-Befehle (/grill-me, /plan, /goal, /deep, /teamwork)"
+            title="Slash-Befehle (/grill-me, /plan, /goal, /deep, /teamwork, /compact)"
             onClick={() => setSlashForceOpen((v) => !v)}
           >
             /
@@ -845,6 +1031,22 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
         </div>
 
         <div className={`${styles.barGroup} ${styles.barGroupRight}`}>
+          {running && !readOnly && (
+            <button
+              type="button"
+              className="dsh-chip"
+              data-on={String(queueMode === 'followUp')}
+              title={
+                queueMode === 'followUp'
+                  ? 'Modus: Danach (Follow-up nach aktuellem Turn) — klicken für Steer'
+                  : 'Modus: Steer (unterbricht nach aktuellem Tool) — klicken für Danach'
+              }
+              onClick={() => setQueueMode((m) => (m === 'steer' ? 'followUp' : 'steer'))}
+            >
+              {queueMode === 'followUp' ? 'Danach' : 'Steer'}
+            </button>
+          )}
+
           <ModelPicker
             model={model}
             models={models}
@@ -856,7 +1058,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             onManageProviders={onManageProviders}
           />
 
-          {running && !draft.trim() ? (
+          {running && !hasContent ? (
             <button
               type="button"
               className={`${styles.sendBtn} ${styles.stopBtn}`}
@@ -869,8 +1071,14 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             <button
               type="button"
               className={styles.sendBtn}
-              disabled={readOnly || (!draft.trim() && composerRefs.length === 0)}
-              title={running ? 'Steer senden' : 'Senden (Enter)'}
+              disabled={readOnly || !hasContent}
+              title={
+                running
+                  ? queueMode === 'followUp'
+                    ? 'Als Follow-up einreihen'
+                    : 'Steer senden'
+                  : 'Senden (Enter)'
+              }
               onClick={handleSubmit}
             >
               <ArrowUpIcon />
@@ -895,6 +1103,10 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   thinkingActive,
   turnThinkingSec,
   activeTools,
+  queuedSteering,
+  queuedFollowUp,
+  compacting,
+  searchOpen,
   composerRefs,
   externalDraft,
   composerFocusSeq,
@@ -903,7 +1115,11 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onRemoveRef,
   onSend,
   onSteer,
+  onFollowUp,
   onAbort,
+  onRetry,
+  onCompact,
+  onToggleSearch,
   onTakeover,
   onSelectModel,
   onSelectThinking,
@@ -913,9 +1129,13 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onOpenHostModal,
   onUIResponse,
   onWorkflowAction,
+  onToast,
 }) => {
   const [activeTurnIdx, setActiveTurnIdx] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCursor, setSearchCursor] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pinnedToBottomRef = useRef(true);
   const scrollRafRef = useRef<number>(0);
   const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -941,7 +1161,48 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   useEffect(() => {
     pinnedToBottomRef.current = true;
     setActiveTurnIdx(Math.max(0, turns.length - 1));
+    setSearchQuery('');
+    setSearchCursor(0);
   }, [session.id]);
+
+  useEffect(() => {
+    if (searchOpen) {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
+    } else {
+      setSearchQuery('');
+      setSearchCursor(0);
+    }
+  }, [searchOpen]);
+
+  const normalizedSearch = searchOpen ? searchQuery.trim().toLowerCase() : '';
+  const searchMatches = useMemo(() => {
+    if (!normalizedSearch) return [] as number[];
+    const hits: number[] = [];
+    for (let i = 0; i < turns.length; i++) {
+      if (turnMatchesQuery(turns[i], normalizedSearch)) hits.push(i);
+    }
+    return hits;
+  }, [turns, normalizedSearch]);
+
+  const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
+  const currentSearchTurnIdx =
+    searchMatches.length > 0 ? searchMatches[searchCursor % searchMatches.length] : -1;
+
+  useEffect(() => {
+    setSearchCursor(0);
+  }, [normalizedSearch]);
+
+  useEffect(() => {
+    if (currentSearchTurnIdx < 0) return;
+    const turn = turns[currentSearchTurnIdx];
+    if (!turn) return;
+    pinnedToBottomRef.current = false;
+    setActiveTurnIdx(currentSearchTurnIdx);
+    turnRefs.current[turn.id]?.scrollIntoView({ behavior: 'auto', block: 'center' });
+  }, [currentSearchTurnIdx, searchCursor]);
 
   useEffect(() => {
     setActiveTurnIdx(Math.max(0, turns.length - 1));
@@ -975,79 +1236,10 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
 
   const handleMarkdownClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      const origin = e.target as HTMLElement;
-
-      const copyBtn = origin.closest<HTMLButtonElement>('[data-code-copy]');
-      if (copyBtn) {
-        e.preventDefault();
-        const block = copyBtn.closest<HTMLElement>('.upi-code-block');
-        const lines = block
-          ? Array.from(block.querySelectorAll<HTMLElement>('.upi-code-line')).map(
-              (el) => el.textContent ?? '',
-            )
-          : [];
-        const text =
-          lines.length > 0
-            ? lines.join('\n')
-            : block?.querySelector('code')?.textContent ?? '';
-        const markCopied = () => {
-          copyBtn.dataset.copied = 'true';
-          const labelEl = copyBtn.querySelector<HTMLElement>('[data-copy-label]');
-          if (labelEl) labelEl.textContent = 'Kopiert';
-          const prevTimer = Number(copyBtn.dataset.copyTimer ?? '0');
-          if (prevTimer) window.clearTimeout(prevTimer);
-          const timer = window.setTimeout(() => {
-            delete copyBtn.dataset.copied;
-            if (labelEl) labelEl.textContent = 'Kopieren';
-          }, 1800);
-          copyBtn.dataset.copyTimer = String(timer);
-        };
-        if (navigator.clipboard?.writeText) {
-          void navigator.clipboard.writeText(text).then(markCopied, () => {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            markCopied();
-          });
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-          markCopied();
-        }
-        return;
-      }
-
-      const wrapBtn = origin.closest<HTMLButtonElement>('[data-code-wrap]');
-      if (wrapBtn) {
-        e.preventDefault();
-        const block = wrapBtn.closest<HTMLElement>('.upi-code-block');
-        if (block) {
-          const next = block.dataset.wrap !== 'true';
-          block.dataset.wrap = String(next);
-          wrapBtn.dataset.active = String(next);
-        }
-        return;
-      }
-
-      const target = origin.closest<HTMLElement>('[data-file-ref]');
-      if (!target) return;
-      e.preventDefault();
-      const file = target.dataset.fileRef;
-      if (file) {
+      handleRenderedMarkdownClick(e, (file) => {
         const inDiff = diffFilesRef.current.some((f) => f.path === file);
         onOpenRight(inDiff ? 'diff' : 'files', file);
-      }
+      });
     },
     [onOpenRight],
   );
@@ -1067,12 +1259,32 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
     turnRefs.current[id]?.scrollIntoView({ behavior: 'auto', block: 'start' });
   };
 
+  const stepSearch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    setSearchCursor((c) => (c + delta + searchMatches.length) % searchMatches.length);
+  };
+
   const displayTitle = session.ui?.title || session.name || 'Neue Session';
   const statusEntries = Object.entries(session.ui?.statuses ?? {});
   const tokensUsed = session.contextUsage?.tokens;
   const contextWin = session.contextUsage?.contextWindow;
   const wf = session.workflow;
   const hasWorkflowActivity = Boolean(wf?.activeMode || wf?.deepReasoning);
+
+  const lastSettled = settledTurns[settledTurns.length - 1];
+  const retryableTurn =
+    !session.running &&
+    !session.readOnly &&
+    lastSettled &&
+    (lastSettled.stopReason === 'error' || lastSettled.stopReason === 'aborted')
+      ? lastSettled
+      : null;
+
+  const checkDiags = session.checks?.diagnostics ?? [];
+  const checkErrors = checkDiags.filter((d) => d.severity === 'error').length;
+  const checkWarnings = checkDiags.length - checkErrors;
+  const checksActive = Boolean(session.checksEnabled || session.checks?.enabled || checkDiags.length > 0);
+  const checksBusyNow = Boolean(session.checksBusy || session.checks?.busy);
 
   return (
     <div className={styles.chatWrap}>
@@ -1083,32 +1295,99 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
           <span style={{ color: 'var(--ink-caption)' }}>/</span>
           <span className={styles.crumbTitle}>{displayTitle}</span>
         </div>
-        {(diffFiles.length > 0 || branch) && (
-          <div className={styles.headerMeta}>
-            {diffFiles.length > 0 && (
-              <button
-                type="button"
-                className={`dsh-icon-btn ${styles.diffStatBtn}`}
-                onClick={() => onOpenRight('diff')}
-                title="Änderungen öffnen"
-              >
-                <span style={{ color: 'var(--green)' }}>+{totals.added}</span>
-                <span style={{ color: 'var(--red)' }}>-{totals.removed}</span>
-              </button>
-            )}
-            {branch && (
-              <button
-                type="button"
-                className={styles.branchLink}
-                title={branch}
-                onClick={onOpenHostModal}
-              >
-                {branch}
-              </button>
-            )}
-          </div>
-        )}
+        <div className={styles.headerMeta}>
+          <button
+            type="button"
+            className="dsh-icon-btn"
+            data-active={String(searchOpen)}
+            title="Im Chat suchen (Ctrl+F)"
+            aria-label="Im Chat suchen"
+            onClick={() => onToggleSearch(!searchOpen)}
+          >
+            <SearchIcon size={13} />
+          </button>
+          {diffFiles.length > 0 && (
+            <button
+              type="button"
+              className={`dsh-icon-btn ${styles.diffStatBtn}`}
+              onClick={() => onOpenRight('diff')}
+              title="Änderungen öffnen"
+            >
+              <span style={{ color: 'var(--green)' }}>+{totals.added}</span>
+              <span style={{ color: 'var(--red)' }}>-{totals.removed}</span>
+            </button>
+          )}
+          {branch && (
+            <button
+              type="button"
+              className={styles.branchLink}
+              title={branch}
+              onClick={onOpenHostModal}
+            >
+              {branch}
+            </button>
+          )}
+        </div>
       </div>
+
+      {searchOpen && (
+        <div className={styles.chatSearchBar}>
+          <SearchIcon size={13} />
+          <input
+            ref={searchInputRef}
+            type="text"
+            className={styles.chatSearchInput}
+            placeholder="Im Verlauf suchen… (Enter = nächster Treffer)"
+            aria-label="Im Verlauf suchen"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                onToggleSearch(false);
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                stepSearch(e.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          {normalizedSearch && (
+            <span className={styles.chatSearchCount}>
+              {searchMatches.length > 0
+                ? `${(searchCursor % searchMatches.length) + 1} / ${searchMatches.length}`
+                : '0 Treffer'}
+            </span>
+          )}
+          <button
+            type="button"
+            className="dsh-chip"
+            style={{ height: 22, fontSize: 11 }}
+            disabled={searchMatches.length === 0}
+            title="Vorheriger Treffer (Shift+Enter)"
+            onClick={() => stepSearch(-1)}
+          >
+            Zurück
+          </button>
+          <button
+            type="button"
+            className="dsh-chip"
+            style={{ height: 22, fontSize: 11 }}
+            disabled={searchMatches.length === 0}
+            title="Nächster Treffer (Enter)"
+            onClick={() => stepSearch(1)}
+          >
+            Weiter
+          </button>
+          <button
+            type="button"
+            className="dsh-icon-btn"
+            title="Suche schließen (Esc)"
+            onClick={() => onToggleSearch(false)}
+          >
+            <CloseIcon size={12} />
+          </button>
+        </div>
+      )}
 
       {session.readOnly && (
         <div className={styles.readOnlyBanner}>
@@ -1145,18 +1424,44 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             </div>
           )}
 
-          {turns.map((turn) => (
+          {turns.map((turn, idx) => (
             <TurnItem
               key={turn.id}
               turn={turn}
               collapseThinkingDefault={collapseThinkingDefault}
               thinkingDurationSec={turnThinkingSec[turn.index]}
               workingMessage={turn.running ? session.ui?.workingMessage : undefined}
+              searchMatch={searchMatchSet.has(idx)}
+              searchCurrent={idx === currentSearchTurnIdx}
               setRef={setTurnRef}
               onOpenFile={handleOpenFile}
               onMarkdownClick={handleMarkdownClick}
             />
           ))}
+
+          {retryableTurn && (
+            <div className={styles.retryBar}>
+              <div className={styles.retryBarMsg}>
+                <AlertIcon size={14} />
+                <span className={styles.retryBarText}>
+                  {retryableTurn.errorMessage
+                    ? retryableTurn.errorMessage
+                    : retryableTurn.stopReason === 'aborted'
+                      ? 'Antwort wurde abgebrochen.'
+                      : 'Antwort mit Fehler beendet.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="dsh-primary-btn"
+                style={{ height: 24, fontSize: 11.5, padding: '0 10px', flex: 'none', gap: 5 }}
+                onClick={onRetry}
+              >
+                <RefreshIcon size={11.5} />
+                <span>Erneut versuchen</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1236,6 +1541,23 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             </div>
           )}
 
+          {(queuedSteering.length > 0 || queuedFollowUp.length > 0) && (
+            <div className={styles.queueStrip}>
+              {queuedSteering.map((msg, i) => (
+                <div key={`st-${i}`} className={styles.queueRow}>
+                  <span className={styles.queueBadge}>Steer</span>
+                  <span className={styles.queueText} title={msg}>{msg}</span>
+                </div>
+              ))}
+              {queuedFollowUp.map((msg, i) => (
+                <div key={`fu-${i}`} className={styles.queueRow}>
+                  <span className={`${styles.queueBadge} ${styles.queueBadgeFollow}`}>Danach</span>
+                  <span className={styles.queueText} title={msg}>{msg}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
           <ChatComposer
             sessionId={session.id}
             readOnly={session.readOnly}
@@ -1255,13 +1577,16 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             onRemoveRef={onRemoveRef}
             onSend={onSend}
             onSteer={onSteer}
+            onFollowUp={onFollowUp}
             onAbort={onAbort}
+            onCompact={onCompact}
             onSelectModel={onSelectModel}
             onSelectThinking={onSelectThinking}
             onReloadModels={onReloadModels}
             onManageProviders={onManageProviders}
             onOpenHostModal={onOpenHostModal}
             onWorkflowAction={onWorkflowAction}
+            onToast={onToast}
           />
 
           <ExtensionUIDock ui={session.ui} placement="belowEditor" onRespond={onUIResponse} />
@@ -1277,12 +1602,48 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 </span>
               </>
             ) : null}
-            {session.checksEnabled && (
+            {(compacting || (!session.running && !session.readOnly && turns.length > 0)) && (
               <>
                 <span>·</span>
-                <span className={session.checksBusy ? 'shimmer' : undefined}>
-                  {session.checksBusy ? 'Checks laufen…' : 'Checks aktiv'}
-                </span>
+                <button
+                  type="button"
+                  className={styles.statsActionBtn}
+                  disabled={compacting || session.running || session.readOnly}
+                  title="Kontext zusammenfassen (/compact)"
+                  onClick={() => onCompact()}
+                >
+                  <span className={compacting ? 'shimmer' : undefined}>
+                    {compacting ? 'Komprimiere…' : 'Komprimieren'}
+                  </span>
+                </button>
+              </>
+            )}
+            {checksActive && (
+              <>
+                <span>·</span>
+                <button
+                  type="button"
+                  className={styles.statsActionBtn}
+                  style={{
+                    color: checkErrors > 0
+                      ? 'var(--red)'
+                      : checkWarnings > 0
+                        ? 'var(--amber)'
+                        : undefined,
+                  }}
+                  title="Compiler-Checks im Hub öffnen"
+                  onClick={() => onOpenRight('jobs')}
+                >
+                  <span className={checksBusyNow ? 'shimmer' : undefined}>
+                    {checksBusyNow
+                      ? 'Checks laufen…'
+                      : checkErrors > 0
+                        ? `${checkErrors} Fehler${checkWarnings > 0 ? `, ${checkWarnings} Warn.` : ''}`
+                        : checkWarnings > 0
+                          ? `${checkWarnings} Warn.`
+                          : 'Checks aktiv'}
+                  </span>
+                </button>
               </>
             )}
             {statusEntries.map(([k, val]) => (
