@@ -3156,3 +3156,92 @@ func TestUIPrefsRightPanelWidthPersistence(t *testing.T) {
 		t.Fatalf("reloaded rightPanelWidth = %d, want 520", reloaded.Snapshot().Prefs.RightPanelWidth)
 	}
 }
+
+// TestSessionChecksToggleAndSettingsSync guards live toggling of background compiler/linter checks
+// via POST /api/sessions/{id}/checks, persistence to settings.json, inheritance on newly created
+// sessions, and live propagation from PATCH /api/settings.
+func TestSessionChecksToggleAndSettingsSync(t *testing.T) {
+	t.Setenv("PI_CHECKS", "json")
+	agentDir := filepath.Join(t.TempDir(), "agent")
+	cwd := t.TempDir()
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]any{"cwd": cwd})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/sessions = %d", createResp.StatusCode)
+	}
+	var created struct {
+		ID            string                `json:"id"`
+		ChecksEnabled bool                  `json:"checksEnabled"`
+		Checks        coding.ChecksSnapshot `json:"checks"`
+	}
+	decodeJSON(t, createResp, &created)
+	if !created.ChecksEnabled || !created.Checks.Enabled {
+		t.Fatalf("expected checks initially enabled, got checksEnabled=%v snap=%+v", created.ChecksEnabled, created.Checks)
+	}
+
+	// Missing enabled field is rejected with 400.
+	badResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/checks", "tok", map[string]any{})
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /checks missing enabled = %d, want 400", badResp.StatusCode)
+	}
+	_ = badResp.Body.Close()
+
+	// Disable checks live on the session.
+	offResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/checks", "tok", map[string]any{"enabled": false})
+	if offResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /checks off = %d", offResp.StatusCode)
+	}
+	var toggleOut struct {
+		ChecksEnabled bool                  `json:"checksEnabled"`
+		ChecksBusy    bool                  `json:"checksBusy"`
+		Checks        coding.ChecksSnapshot `json:"checks"`
+	}
+	decodeJSON(t, offResp, &toggleOut)
+	if toggleOut.ChecksEnabled || toggleOut.Checks.Enabled {
+		t.Fatalf("expected checks disabled, got %+v", toggleOut)
+	}
+
+	// Verify new sessions inherit persisted checks.enabled=false from settings.json.
+	create2Resp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]any{"cwd": cwd})
+	if create2Resp.StatusCode != http.StatusCreated {
+		t.Fatalf("second POST /api/sessions = %d", create2Resp.StatusCode)
+	}
+	var created2 struct {
+		ID            string `json:"id"`
+		ChecksEnabled bool   `json:"checksEnabled"`
+	}
+	decodeJSON(t, create2Resp, &created2)
+	if created2.ChecksEnabled {
+		t.Fatalf("expected second session to inherit checksEnabled=false")
+	}
+
+	// Re-enable checks live on session 1.
+	onResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/checks", "tok", map[string]any{"enabled": true})
+	if onResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /checks on = %d", onResp.StatusCode)
+	}
+	decodeJSON(t, onResp, &toggleOut)
+	if !toggleOut.ChecksEnabled || !toggleOut.Checks.Enabled {
+		t.Fatalf("expected checks re-enabled, got %+v", toggleOut)
+	}
+
+	// PATCH /api/settings propagates checks.enabled=false live to open sessions.
+	patchResp := doReq(t, http.MethodPatch, ts.URL+"/api/settings", "tok", map[string]any{
+		"settings": map[string]any{"checks": map[string]any{"enabled": false}},
+	})
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/settings = %d", patchResp.StatusCode)
+	}
+	_ = patchResp.Body.Close()
+
+	checkResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+created.ID+"/checks", "tok", nil)
+	if checkResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /checks = %d", checkResp.StatusCode)
+	}
+	var snap coding.ChecksSnapshot
+	decodeJSON(t, checkResp, &snap)
+	if snap.Enabled {
+		t.Fatalf("expected PATCH /api/settings to disable checks on active session, got %+v", snap)
+	}
+}

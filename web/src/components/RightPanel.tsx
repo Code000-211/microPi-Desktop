@@ -434,8 +434,8 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const diagnostics = checks?.diagnostics ?? [];
   const checkErrors = diagnostics.filter((d) => d.severity === 'error').length;
   const checkWarnings = diagnostics.length - checkErrors;
-  const checksEffectiveEnabled = Boolean(checksEnabled || checks?.enabled);
-  const checksEffectiveBusy = Boolean(checksBusy || checks?.busy);
+  const checksEffectiveEnabled = Boolean(checks?.enabled ?? checksEnabled);
+  const checksEffectiveBusy = checksEffectiveEnabled && Boolean(checksBusy || checks?.busy);
 
   const runningJobs = jobs.filter((j) => j.status === 'running').length;
   const activeWorkflow = Boolean(workflow?.activeMode || workflow?.deepReasoning);

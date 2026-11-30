@@ -81,6 +81,7 @@ interface ChatViewProps {
   onTakeover: () => void;
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
+  onToggleChecks: (enabled: boolean) => void;
   onReloadModels: () => void;
   onManageProviders: () => void;
   onOpenRight: (tab: RightTab, filePath?: string) => void;
@@ -1123,6 +1124,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onTakeover,
   onSelectModel,
   onSelectThinking,
+  onToggleChecks,
   onReloadModels,
   onManageProviders,
   onOpenRight,
@@ -1283,8 +1285,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const checkDiags = session.checks?.diagnostics ?? [];
   const checkErrors = checkDiags.filter((d) => d.severity === 'error').length;
   const checkWarnings = checkDiags.length - checkErrors;
-  const checksActive = Boolean(session.checksEnabled || session.checks?.enabled || checkDiags.length > 0);
-  const checksBusyNow = Boolean(session.checksBusy || session.checks?.busy);
+  const checksEnabledNow = Boolean(session.checksEnabled ?? session.checks?.enabled);
+  const checksBusyNow = checksEnabledNow && Boolean(session.checksBusy || session.checks?.busy);
 
   return (
     <div className={styles.chatWrap}>
@@ -1618,30 +1620,52 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 </button>
               </>
             )}
-            {checksActive && (
+            {!session.hydrating && (
+              <>
+                <span>·</span>
+                <button
+                  type="button"
+                  className={styles.statsActionBtn}
+                  disabled={session.readOnly}
+                  aria-pressed={checksEnabledNow}
+                  style={{
+                    color: checksEnabledNow ? undefined : 'var(--ink-caption)',
+                  }}
+                  title={
+                    session.readOnly
+                      ? 'Session is read-only'
+                      : checksEnabledNow
+                        ? 'Disable background compiler & linter checks'
+                        : 'Enable background compiler & linter checks'
+                  }
+                  onClick={() => onToggleChecks(!checksEnabledNow)}
+                >
+                  <span className={checksBusyNow ? 'shimmer' : undefined}>
+                    {checksBusyNow
+                      ? 'Checks running…'
+                      : checksEnabledNow
+                        ? 'Checks active'
+                        : 'Checks off'}
+                  </span>
+                </button>
+              </>
+            )}
+            {(checkErrors > 0 || checkWarnings > 0) && (
               <>
                 <span>·</span>
                 <button
                   type="button"
                   className={styles.statsActionBtn}
                   style={{
-                    color: checkErrors > 0
-                      ? 'var(--red)'
-                      : checkWarnings > 0
-                        ? 'var(--amber)'
-                        : undefined,
+                    color: checkErrors > 0 ? 'var(--red)' : 'var(--amber)',
                   }}
                   title="Open compiler checks in Hub"
                   onClick={() => onOpenRight('jobs')}
                 >
-                  <span className={checksBusyNow ? 'shimmer' : undefined}>
-                    {checksBusyNow
-                      ? 'Checks running…'
-                      : checkErrors > 0
-                        ? `${checkErrors} ${checkErrors === 1 ? 'error' : 'errors'}${checkWarnings > 0 ? `, ${checkWarnings} warn` : ''}`
-                        : checkWarnings > 0
-                          ? `${checkWarnings} warn`
-                          : 'Checks active'}
+                  <span>
+                    {checkErrors > 0
+                      ? `${checkErrors} ${checkErrors === 1 ? 'error' : 'errors'}${checkWarnings > 0 ? `, ${checkWarnings} warn` : ''}`
+                      : `${checkWarnings} warn`}
                   </span>
                 </button>
               </>

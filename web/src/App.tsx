@@ -1339,6 +1339,32 @@ export const App: React.FC = () => {
       );
   }, [showToast]);
 
+  const handleToggleChecks = useCallback(
+    (enabled: boolean) => {
+      const sess = keyStateRef.current.activeSession;
+      if (!sess || sess.readOnly) return;
+      void api
+        .setSessionChecks(sess.id, enabled)
+        .then((res) => {
+          setActiveSession((prev) =>
+            prev && prev.id === sess.id
+              ? {
+                  ...prev,
+                  checksEnabled: res.checksEnabled,
+                  checksBusy: res.checksBusy,
+                  checks: res.checks,
+                }
+              : prev,
+          );
+          showToast(res.checksEnabled ? 'Background checks enabled' : 'Background checks disabled');
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to toggle checks', 'error');
+        });
+    },
+    [showToast],
+  );
+
   const handleOpenRight = useCallback((tab: RightTab, filePath?: string) => {
     setRightTab(tab);
     if (filePath) setSelectedRightFile(filePath);
@@ -1532,6 +1558,7 @@ export const App: React.FC = () => {
                 onTakeover={handleTakeover}
                 onSelectModel={handleSelectModel}
                 onSelectThinking={handleSelectThinking}
+                onToggleChecks={handleToggleChecks}
                 onReloadModels={handleReloadModels}
                 onManageProviders={handleOpenModelSettings}
                 onOpenRight={handleOpenRight}

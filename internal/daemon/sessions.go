@@ -433,6 +433,10 @@ func (m *managedSession) hydrate(ctx context.Context, agentDir string, sm *codin
 		Mode:      extension.ModeRPC,
 	})
 
+	if !checksDefaultEnabled(agentDir, sm.CWD()) {
+		res.Session.SetChecksEnabled(false)
+	}
+
 	m.mu.Lock()
 	if m.closed || ctx.Err() != nil {
 		m.mu.Unlock()
@@ -889,6 +893,9 @@ func (h *SessionHub) Create(ctx context.Context, cwd string, opts CreateSessionO
 	}
 	if opts.ThinkingLevel != "" {
 		_ = res.Session.SetThinkingLevel(ai.ModelThinkingLevel(opts.ThinkingLevel))
+	}
+	if !checksDefaultEnabled(h.agentDir, res.Session.CWD()) {
+		res.Session.SetChecksEnabled(false)
 	}
 	ms := newManagedSession(res.Session.ID(), path, res.Session.CWD(), false)
 	ms.services = svcs
@@ -1692,6 +1699,94 @@ func (s *Server) handleSessionChecks(w http.ResponseWriter, r *http.Request) {
 		snap = normalizeChecksSnapshot(sess.ChecksSnapshot())
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func extractChecksEnabled(settings map[string]any) (bool, bool) {
+	if settings == nil {
+		return false, false
+	}
+	checksMap, ok := settings["checks"].(map[string]any)
+	if !ok {
+		return false, false
+	}
+	enabled, ok := checksMap["enabled"].(bool)
+	return enabled, ok
+}
+
+func checksDefaultEnabled(agentDir, cwd string) bool {
+	enabled := true
+	if obj, err := readJSONObject(filepath.Join(agentDir, "settings.json")); err == nil {
+		if v, ok := extractChecksEnabled(obj); ok {
+			enabled = v
+		}
+	}
+	if strings.TrimSpace(cwd) != "" {
+		if obj, err := readJSONObject(filepath.Join(coding.ProjectConfigDir(cwd), "settings.json")); err == nil {
+			if v, ok := extractChecksEnabled(obj); ok {
+				enabled = v
+			}
+		}
+	}
+	return enabled
+}
+
+// SetChecksEnabledForCWD updates background checks on all live writable sessions (or those matching cwd when non-empty).
+func (h *SessionHub) SetChecksEnabledForCWD(cwd string, enabled bool) {
+	cleanCWD := ""
+	if strings.TrimSpace(cwd) != "" {
+		cleanCWD = filepath.Clean(cwd)
+	}
+	h.mu.RLock()
+	targets := make([]*managedSession, 0, len(h.byID))
+	for _, ms := range h.byID {
+		if ms.readOnly {
+			continue
+		}
+		if cleanCWD != "" && filepath.Clean(ms.cwd) != cleanCWD {
+			continue
+		}
+		targets = append(targets, ms)
+	}
+	h.mu.RUnlock()
+
+	for _, ms := range targets {
+		if sess := ms.liveSession(); sess != nil {
+			sess.SetChecksEnabled(enabled)
+		}
+	}
+}
+
+func (s *Server) handleSessionChecksSet(w http.ResponseWriter, r *http.Request) {
+	_, sess, ok := s.requireWritableSession(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	enabled := *req.Enabled
+	snap := normalizeChecksSnapshot(sess.SetChecksEnabled(enabled))
+
+	if settingsPath, err := s.settingsFilePath("global", ""); err == nil {
+		if cur, err := readJSONObject(settingsPath); err == nil {
+			deepMergeMap(cur, map[string]any{"checks": map[string]any{"enabled": enabled}})
+			_ = writeJSONObject(settingsPath, cur, 0o600)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"checksEnabled": snap.Enabled,
+		"checksBusy":    snap.Busy,
+		"checks":        snap,
+	})
 }
 
 func (s *Server) handleSessionJobKill(w http.ResponseWriter, r *http.Request) {

@@ -368,6 +368,12 @@ export const api = {
     }>('GET', `/api/sessions/${encodeURIComponent(id)}/jobs`),
   getSessionChecks: (id: string) =>
     request<ChecksSnapshot>('GET', `/api/sessions/${encodeURIComponent(id)}/checks`),
+  setSessionChecks: (id: string, enabled: boolean) =>
+    request<{
+      checksEnabled: boolean;
+      checksBusy: boolean;
+      checks: ChecksSnapshot;
+    }>('POST', `/api/sessions/${encodeURIComponent(id)}/checks`, { enabled }),
   killSessionJob: (id: string, jobId: string) =>
     request<{ killed: boolean }>(
       'POST',

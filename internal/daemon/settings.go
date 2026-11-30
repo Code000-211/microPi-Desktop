@@ -142,6 +142,13 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updatedSettings = cur
+		if enabled, ok := extractChecksEnabled(req.Settings); ok {
+			if scope == "project" && strings.TrimSpace(cwd) != "" {
+				s.hub.SetChecksEnabledForCWD(cwd, enabled)
+			} else {
+				s.hub.SetChecksEnabledForCWD("", enabled)
+			}
+		}
 	}
 
 	prefs := s.state.Snapshot().Prefs

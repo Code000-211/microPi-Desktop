@@ -148,6 +148,7 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("POST /api/sessions/{id}/jobs/{jobId}/message", s.handleSessionJobMessage)
 	s.mux.HandleFunc("GET /api/sessions/{id}/jobs/{jobId}/transcript", s.handleSessionJobTranscript)
 	s.mux.HandleFunc("GET /api/sessions/{id}/checks", s.handleSessionChecks)
+	s.mux.HandleFunc("POST /api/sessions/{id}/checks", s.handleSessionChecksSet)
 	s.mux.HandleFunc("GET /api/sessions/{id}/commands", s.handleSessionCommands)
 	s.mux.HandleFunc("GET /api/sessions/{id}/workflow", s.handleSessionWorkflowGet)
 	s.mux.HandleFunc("POST /api/sessions/{id}/workflow/action", s.handleSessionWorkflowAction)
