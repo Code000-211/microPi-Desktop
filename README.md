@@ -57,7 +57,7 @@ curl -fsSL https://github.com/Code000-211/microPi-Desktop/releases/latest/downlo
 | Dark Mode · Chat, Code Blocks & Git Staging | Light Mode · CodeMirror 6 Editor |
 |---|---|
 | ![Dark Workbench with syntax-highlighted code block and Git staging panel](docs/assets/workbench-dark.png) | ![Light Workbench with multi-language CodeMirror 6 editor](docs/assets/workbench-light.png) |
-| Streaming turns, collapsible thinking and tool steps, 31-language code blocks with copy/wrap/line numbers, staged (`S`) and unstaged (`U`) diffs, commit (`stagedOnly`), and `Push`. | Adaptive Dark / Light / System themes, `docsearch` project search, and embedded CodeMirror 6 editor covering 12 languages. |
+| Streaming turns, collapsible thinking and inline edit diffs, 31-language code blocks, `@`-file mentions, context/cost meter, live `Checks` toggle, unified/split diffs, commit log, branch switcher, staging, and `Push`. | Adaptive Dark / Light / System themes, `Ctrl+P` Command Palette, `docsearch` project search, and multi-tab CodeMirror 6 editor covering 12 languages. |
 
 <p align="center">
   <img src="docs/assets/settings-models.png" alt="Settings modal showing local Ollama discovery and cloud provider API-key management" width="82%" />
@@ -94,11 +94,11 @@ flowchart LR
 
 | Area | Included in v0.1.0 |
 |---|---|
-| **Chat & Streaming** | Live streaming with collapsible thinking blocks and tool traces; syntax-highlighted code blocks (31 languages, copy, soft-wrap, line numbers, clickable file links); image paste, drag-and-drop, and upload (`PNG`, `JPEG`, `WebP`, `GIF`); live `Steer` vs `Follow-up` queues; manual `/compact`; failed/aborted turn retry; in-chat search (`Ctrl+F`); WebSocket auto-reconnect with full snapshot recovery. |
-| **Projects & Worktrees** | Collapsible project sidebar with pinning, archiving, inline rename, quick-filter search, and two-step session deletion; browseable directory picker (local and remote); Git worktree creation, switching, merge with automatic conflict abort, and cleanup. |
-| **Diff & Git Panel** | Resizable right panel (`320`–`760 px`, persisted); syntax-highlighted patch viewer with click-to-reference (`file:line`); per-file and bulk `Stage` / `Unstage`; discard with confirmation; commit (all or staged-only); `Push`; worktree merge. |
-| **Files & Editor** | Workspace file tree, in-process `docsearch` project search, and CodeMirror 6 editor with syntax highlighting for Go, TypeScript/JavaScript, Python, Rust, C/C++, CSS, HTML, XML, JSON, YAML, SQL, and Markdown. |
-| **Hub, Checks & Workflows** | Live Subagent tree with transcript inspector and direct steer messaging; background Bash job monitor; live compiler/linter check diagnostics with clickable `file:line` jumps; native `/grill-me`, `/plan` (rendered Markdown plan & approval gate), `/goal`, `/teamwork`, and `/deep` controls; embedded Linux PTY (`xterm.js`). |
+| **Chat & Streaming** | Live streaming with collapsible thinking blocks, tool traces, and inline edit diff previews; `@`-file mention autocomplete; syntax-highlighted code blocks (31 languages, copy, soft-wrap, line numbers, clickable file links); copy/edit message actions; image paste, drag-and-drop, and upload (`PNG`, `JPEG`, `WebP`, `GIF`); live `Steer` vs `Follow-up` queues; context fill meter, cost display, live background `Checks` toggle, and manual `/compact`; in-chat search (`Ctrl+F`); WebSocket auto-reconnect with full snapshot recovery. |
+| **Projects & Worktrees** | Command Palette (`Ctrl+P`) across workspace files, sessions, and actions; collapsible project sidebar with dirty/error status dots, pinning, archiving, inline rename, quick-filter search, and two-step session deletion; Hero screen recent-session & status summary; browseable directory picker (local and remote); Git worktree creation, switching, merge with automatic conflict abort, and cleanup. |
+| **Diff & Git Panel** | Resizable right panel (`320`–`760 px`, persisted); syntax-highlighted `Unified` and side-by-side `Split` patch viewer with click-to-reference (`file:line`); per-file and bulk `Stage` / `Unstage`; discard with confirmation; commit (all or staged-only); `Push`; collapsible commit `Log`; inline Git branch switcher and creation; worktree merge. |
+| **Files & Editor** | Multi-file editor tabs with unsaved-state tracking, workspace file tree, in-process `docsearch` project search, and CodeMirror 6 editor with syntax highlighting for Go, TypeScript/JavaScript, Python, Rust, C/C++, CSS, HTML, XML, JSON, YAML, SQL, and Markdown. |
+| **Hub, Checks & Workflows** | Live Subagent tree with transcript inspector and direct steer messaging; background Bash job monitor; live compiler/linter check diagnostics with clickable `file:line` jumps and status-bar toggle; native `/grill-me`, `/plan` (rendered Markdown plan & approval gate), `/goal`, `/teamwork`, and `/deep` controls; resizable bottom terminal drawer (``Ctrl+` ``) and right-panel Linux PTY (`xterm.js`). |
 | **Providers & Extensions** | Inline cloud API-key management (`auth.json` + env detection); local/custom OpenAI- and Anthropic-compatible provider discovery and probing (`models.json`); global and per-project system prompts (`APPEND_SYSTEM.md`, `SYSTEM.md`); `pi.dev` catalog for extensions, skills, prompts, and themes with live session reload. |
 
 ## Remote Linux / GPU Hosts over SSH
@@ -114,6 +114,8 @@ All shortcuts are configurable under **Settings -> Remote & Shortcuts** (`~/.mic
 
 | Shortcut | Action |
 |---|---|
+| `Ctrl+P` | Open Command Palette (files, sessions, actions) |
+| ``Ctrl+` `` | Toggle bottom terminal drawer |
 | `Ctrl+B` | Toggle left sidebar |
 | `Ctrl+J` | Toggle right workbench panel |
 | `Ctrl+N` | Start a new session |

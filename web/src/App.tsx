@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, getConnection, getLocalConnection, setConnection, wsUrl } from './lib/api';
 import {
   DEFAULT_KEYBINDINGS,
@@ -33,8 +33,10 @@ import type {
   WSEnvelope,
 } from './lib/types';
 import { ChatView, type ActiveToolState, type ExternalDraftUpdate } from './components/ChatView';
+import { CommandPalette } from './components/CommandPalette';
 import { HeroScreen } from './components/HeroScreen';
 import { HostWorktreeModal } from './components/HostWorktreeModal';
+import { CloseIcon, TerminalIcon } from './components/Icons';
 import type { SelectedModelRef } from './components/ModelPicker';
 import { RightPanel } from './components/RightPanel';
 import { SettingsModal } from './components/SettingsModal';
@@ -42,6 +44,8 @@ import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import styles from './components/AppShell.module.css';
 
+const TerminalTab = lazy(() => import('./components/TerminalTab'));
+const DEFAULT_TERMINAL_HEIGHT = 220;
 const EMPTY_JOBS: JobSnapshot[] = [];
 const WS_RECONNECT_BACKOFF_MS = [800, 1600, 3200, 6000, 10000];
 
@@ -99,7 +103,8 @@ export const App: React.FC = () => {
 
   const [rightTab, setRightTab] = useState<RightTab>('diff');
   const [selectedRightFile, setSelectedRightFile] = useState<string | null>(null);
-  const [modal, setModal] = useState<null | 'settings' | 'host'>(null);
+  const [modal, setModal] = useState<null | 'settings' | 'host' | 'palette'>(null);
+  const [terminalDragHeight, setTerminalDragHeight] = useState<number | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [settingsScope, setSettingsScope] = useState<'global' | 'project'>('global');
 
@@ -944,9 +949,16 @@ export const App: React.FC = () => {
       } else if (matchBinding(e, s.bindings, 'toggleRightPanel')) {
         e.preventDefault();
         void s.updatePrefs({ rightPanelOpen: !(s.prefs.rightPanelOpen !== false) });
+      } else if (matchBinding(e, s.bindings, 'toggleTerminal')) {
+        e.preventDefault();
+        void s.updatePrefs({ terminalOpen: !s.prefs.terminalOpen });
+      } else if (matchBinding(e, s.bindings, 'commandPalette')) {
+        e.preventDefault();
+        setModal((cur) => (cur === 'palette' ? null : 'palette'));
       } else if (matchBinding(e, s.bindings, 'newSession')) {
         e.preventDefault();
         setModal(null);
+        setSelectedRightFile(null);
         setScreen('hero');
       } else if (matchBinding(e, s.bindings, 'openHostModal')) {
         e.preventDefault();
@@ -978,12 +990,27 @@ export const App: React.FC = () => {
     void updatePrefs({ rightPanelOpen: !(keyStateRef.current.prefs.rightPanelOpen !== false) });
   }, [updatePrefs]);
 
+  const handleToggleTerminal = useCallback(() => {
+    void updatePrefs({ terminalOpen: !keyStateRef.current.prefs.terminalOpen });
+  }, [updatePrefs]);
+
+  const handleOpenCommandPalette = useCallback(() => {
+    setModal((cur) => (cur === 'palette' ? null : 'palette'));
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next = resolvedTheme === 'dark' ? 'light' : 'dark';
+    void updatePrefs({ theme: next });
+  }, [resolvedTheme, updatePrefs]);
+
   const handleCloseRight = useCallback(() => {
+    setSelectedRightFile(null);
     void updatePrefs({ rightPanelOpen: false });
   }, [updatePrefs]);
 
   const handleNewSession = useCallback(() => {
     setModal(null);
+    setSelectedRightFile(null);
     setScreen('hero');
   }, []);
 
@@ -1456,13 +1483,60 @@ export const App: React.FC = () => {
   }, [heroModel, models]);
 
   const runningJobs = (activeSession?.jobs ?? EMPTY_JOBS).filter((j) => j.status === 'running').length;
-  const rightOpen = prefs.rightPanelOpen !== false && screen === 'chat';
+  const activeCheckErrors = (activeSession?.checks?.diagnostics ?? []).filter(
+    (d) => d.severity === 'error',
+  ).length;
+  const rightOpen =
+    prefs.rightPanelOpen !== false &&
+    (screen === 'chat' || (Boolean(selectedRightFile) && Boolean(activeWorkspace)));
+  const terminalOpen = Boolean(prefs.terminalOpen);
+  const effectiveTerminalHeight =
+    terminalDragHeight ??
+    (prefs.terminalHeight && prefs.terminalHeight >= 120 && prefs.terminalHeight <= 520
+      ? prefs.terminalHeight
+      : DEFAULT_TERMINAL_HEIGHT);
+  const terminalCwd = activeWorktreePath || activeSession?.cwd || activeWorkspace?.path || '';
+
+  const startTerminalResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = effectiveTerminalHeight;
+      let latestH = startH;
+      setTerminalDragHeight(startH);
+      const onMove = (ev: PointerEvent) => {
+        const maxH = Math.max(180, Math.min(520, window.innerHeight - 240));
+        latestH = Math.round(Math.min(maxH, Math.max(120, startH + (startY - ev.clientY))));
+        setTerminalDragHeight(latestH);
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        setTerminalDragHeight(null);
+        if (latestH !== startH) {
+          void updatePrefs({ terminalHeight: latestH });
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [effectiveTerminalHeight, updatePrefs],
+  );
+
+  const heroRecentSessions = useMemo(() => {
+    if (!activeWorkspace) return [];
+    const prefix = activeWorkspace.path.replace(/\/+$/, '');
+    return sessions.filter(
+      (s) => !s.archived && (s.cwd === prefix || s.cwd.startsWith(prefix + '/')),
+    );
+  }, [activeWorkspace, sessions]);
 
   return (
     <div className={styles.stage} data-sidebar-hidden={String(Boolean(prefs.sidebarHidden))}>
       <TopBar
         sidebarHidden={Boolean(prefs.sidebarHidden)}
         rightOpen={rightOpen}
+        terminalOpen={terminalOpen}
         workspaceName={activeWorkspace?.name ?? ''}
         branch={branch}
         hostLabel={hostLabel}
@@ -1471,9 +1545,11 @@ export const App: React.FC = () => {
         wsState={wsState}
         bindings={bindings}
         onToggleSidebar={handleToggleSidebar}
+        onOpenCommandPalette={handleOpenCommandPalette}
         onOpenHostModal={handleOpenHostModal}
         onOpenJobs={handleOpenJobs}
         onReconnectWS={handleReconnectWS}
+        onToggleTerminal={handleToggleTerminal}
         onToggleRight={handleToggleRight}
         onOpenSettings={handleOpenSettings}
       />
@@ -1485,6 +1561,8 @@ export const App: React.FC = () => {
           sessions={sessions}
           activeSessionId={activeSession?.id ?? null}
           activeWorkspaceId={activeWorkspace?.id ?? null}
+          activeWorkspaceDirtyCount={diffFiles.length}
+          activeCheckErrors={activeCheckErrors}
           agentDir={daemonInfo?.agentDir ?? '~/.micropi/agent'}
           creatingSession={startingSession}
           onNewSession={handleNewSession}
@@ -1502,106 +1580,205 @@ export const App: React.FC = () => {
         />
 
         <div className={styles.workspaceShell}>
-          <main className={styles.mainCol}>
-            {screen === 'hero' || !activeSession ? (
-              <HeroScreen
-                theme={resolvedTheme}
-                workspace={activeWorkspace}
-                isGitRepo={isGitRepo}
-                useWorktree={heroUseWorktree}
-                busy={startingSession}
-                models={models}
-                modelsLoading={modelsLoading}
-                selectedModel={effectiveHeroModel}
-                thinkingLevel={heroThinking}
-                onToggleWorktree={handleToggleHeroWorktree}
-                onOpenHostModal={handleOpenHostModal}
-                onOpenPromptSettings={handleOpenPromptSettings}
-                onSelectModel={handleSelectHeroModel}
-                onSelectThinking={setHeroThinking}
-                onReloadModels={handleReloadModels}
-                onManageProviders={handleOpenModelSettings}
-                onToast={showToast}
-                onStartSession={handleStartSession}
-              />
-            ) : (
-              <ChatView
-                session={activeSession}
-                workspaceName={activeWorkspace?.name ?? ''}
+          <div className={styles.workspaceMainRow}>
+            <main className={styles.mainCol}>
+              {screen === 'hero' || !activeSession ? (
+                <HeroScreen
+                  theme={resolvedTheme}
+                  workspace={activeWorkspace}
+                  isGitRepo={isGitRepo}
+                  branch={branch}
+                  changedFilesCount={diffFiles.length}
+                  recentSessions={heroRecentSessions}
+                  useWorktree={heroUseWorktree}
+                  busy={startingSession}
+                  models={models}
+                  modelsLoading={modelsLoading}
+                  selectedModel={effectiveHeroModel}
+                  thinkingLevel={heroThinking}
+                  onToggleWorktree={handleToggleHeroWorktree}
+                  onOpenHostModal={handleOpenHostModal}
+                  onOpenPromptSettings={handleOpenPromptSettings}
+                  onSelectModel={handleSelectHeroModel}
+                  onSelectThinking={setHeroThinking}
+                  onReloadModels={handleReloadModels}
+                  onManageProviders={handleOpenModelSettings}
+                  onSelectSession={handleSelectSession}
+                  onToast={showToast}
+                  onStartSession={handleStartSession}
+                />
+              ) : (
+                <ChatView
+                  session={activeSession}
+                  workspaceId={activeWorkspace?.id ?? null}
+                  worktreePath={activeWorktreePath}
+                  workspaceName={activeWorkspace?.name ?? ''}
+                  branch={branch}
+                  diffFiles={diffFiles}
+                  models={models}
+                  modelsLoading={modelsLoading}
+                  commands={sessionCommands}
+                  streamingText={streamingText}
+                  streamingThinking={streamingThinking}
+                  thinkingActive={thinkingActive}
+                  turnThinkingSec={turnThinkingSec}
+                  activeTools={activeTools}
+                  queuedSteering={queuedSteering}
+                  queuedFollowUp={queuedFollowUp}
+                  compacting={compacting}
+                  searchOpen={chatSearchOpen}
+                  composerRefs={composerRefs}
+                  externalDraft={externalDraft}
+                  composerFocusSeq={composerFocusSeq}
+                  collapseThinkingDefault={collapseThinkingDefault}
+                  onSyncDraft={handleSyncDraft}
+                  onRemoveRef={handleRemoveRef}
+                  onSend={handleSend}
+                  onSteer={handleSteer}
+                  onFollowUp={handleFollowUp}
+                  onAbort={handleAbort}
+                  onRetry={handleRetry}
+                  onCompact={handleCompact}
+                  onToggleSearch={setChatSearchOpen}
+                  onTakeover={handleTakeover}
+                  onSelectModel={handleSelectModel}
+                  onSelectThinking={handleSelectThinking}
+                  onToggleChecks={handleToggleChecks}
+                  onReloadModels={handleReloadModels}
+                  onManageProviders={handleOpenModelSettings}
+                  onOpenRight={handleOpenRight}
+                  onOpenHostModal={handleOpenHostModal}
+                  onUIResponse={handleUIResponse}
+                  onWorkflowAction={handleWorkflowAction}
+                  onToast={showToast}
+                />
+              )}
+            </main>
+
+            {rightOpen && (
+              <RightPanel
+                sessionId={activeSession?.id ?? null}
+                workspaceId={activeWorkspace?.id ?? null}
+                cwd={activeSession?.cwd || activeWorkspace?.path || ''}
+                worktreePath={activeWorktreePath}
                 branch={branch}
+                isGitRepo={isGitRepo}
+                activeTab={rightTab}
+                theme={resolvedTheme}
+                width={prefs.rightPanelWidth}
                 diffFiles={diffFiles}
-                models={models}
-                modelsLoading={modelsLoading}
-                commands={sessionCommands}
-                streamingText={streamingText}
-                streamingThinking={streamingThinking}
-                thinkingActive={thinkingActive}
-                turnThinkingSec={turnThinkingSec}
-                activeTools={activeTools}
-                queuedSteering={queuedSteering}
-                queuedFollowUp={queuedFollowUp}
-                compacting={compacting}
-                searchOpen={chatSearchOpen}
-                composerRefs={composerRefs}
-                externalDraft={externalDraft}
-                composerFocusSeq={composerFocusSeq}
-                collapseThinkingDefault={collapseThinkingDefault}
-                onSyncDraft={handleSyncDraft}
-                onRemoveRef={handleRemoveRef}
-                onSend={handleSend}
-                onSteer={handleSteer}
-                onFollowUp={handleFollowUp}
-                onAbort={handleAbort}
-                onRetry={handleRetry}
-                onCompact={handleCompact}
-                onToggleSearch={setChatSearchOpen}
-                onTakeover={handleTakeover}
-                onSelectModel={handleSelectModel}
-                onSelectThinking={handleSelectThinking}
-                onToggleChecks={handleToggleChecks}
-                onReloadModels={handleReloadModels}
-                onManageProviders={handleOpenModelSettings}
-                onOpenRight={handleOpenRight}
-                onOpenHostModal={handleOpenHostModal}
-                onUIResponse={handleUIResponse}
+                jobs={activeSession?.jobs ?? EMPTY_JOBS}
+                workflow={activeSession?.workflow}
+                checksEnabled={Boolean(activeSession?.checksEnabled)}
+                checksBusy={Boolean(activeSession?.checksBusy)}
+                checks={activeSession?.checks}
+                selectedFile={selectedRightFile}
+                onSelectTab={setRightTab}
+                onResizeWidth={handleResizeRightPanel}
+                onClose={handleCloseRight}
+                onRefreshDiff={handleRefreshDiffClick}
+                onMergeWorktree={handleMergeWorktree}
+                onInsertRef={handleInsertRef}
+                onKillJob={handleKillJob}
+                onMessageJob={handleMessageJob}
                 onWorkflowAction={handleWorkflowAction}
+                onSendCommand={handlePrefillCommand}
                 onToast={showToast}
               />
             )}
-          </main>
+          </div>
 
-          {rightOpen && (
-            <RightPanel
-              sessionId={activeSession?.id ?? null}
-              workspaceId={activeWorkspace?.id ?? null}
-              cwd={activeSession?.cwd || activeWorkspace?.path || ''}
-              worktreePath={activeWorktreePath}
-              isGitRepo={isGitRepo}
-              activeTab={rightTab}
-              theme={resolvedTheme}
-              width={prefs.rightPanelWidth}
-              diffFiles={diffFiles}
-              jobs={activeSession?.jobs ?? EMPTY_JOBS}
-              workflow={activeSession?.workflow}
-              checksEnabled={Boolean(activeSession?.checksEnabled)}
-              checksBusy={Boolean(activeSession?.checksBusy)}
-              checks={activeSession?.checks}
-              selectedFile={selectedRightFile}
-              onSelectTab={setRightTab}
-              onResizeWidth={handleResizeRightPanel}
-              onClose={handleCloseRight}
-              onRefreshDiff={handleRefreshDiffClick}
-              onMergeWorktree={handleMergeWorktree}
-              onInsertRef={handleInsertRef}
-              onKillJob={handleKillJob}
-              onMessageJob={handleMessageJob}
-              onWorkflowAction={handleWorkflowAction}
-              onSendCommand={handlePrefillCommand}
-              onToast={showToast}
-            />
+          {terminalOpen && (
+            <section
+              className={styles.terminalDrawer}
+              style={{ height: effectiveTerminalHeight }}
+              aria-label="Bottom terminal"
+            >
+              <div
+                className={styles.terminalResizeHandle}
+                title="Resize terminal (double-click to reset)"
+                onPointerDown={startTerminalResize}
+                onDoubleClick={() => void updatePrefs({ terminalHeight: DEFAULT_TERMINAL_HEIGHT })}
+              />
+              <div className={styles.terminalDrawerHead}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                  <TerminalIcon size={12.5} />
+                  <span style={{ fontWeight: 500, color: 'var(--ink-primary)' }}>Terminal</span>
+                  {terminalCwd && (
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--ink-caption)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {terminalCwd}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="dsh-icon-btn"
+                  style={{ width: 22, height: 22 }}
+                  title="Close bottom terminal"
+                  onClick={handleToggleTerminal}
+                >
+                  <CloseIcon size={12} />
+                </button>
+              </div>
+              <div className={styles.terminalDrawerBody}>
+                {terminalCwd ? (
+                  <Suspense fallback={<div style={{ padding: 14, fontSize: 12, color: 'var(--ink-tertiary)' }}>Loading terminal…</div>}>
+                    <TerminalTab cwd={terminalCwd} theme={resolvedTheme} />
+                  </Suspense>
+                ) : (
+                  <div style={{ padding: 14, fontSize: 12, color: 'var(--ink-tertiary)' }}>
+                    Select a workspace to start a terminal.
+                  </div>
+                )}
+              </div>
+            </section>
           )}
         </div>
       </div>
+
+      {modal === 'palette' && (
+        <CommandPalette
+          workspaceId={activeWorkspace?.id ?? null}
+          worktreePath={activeWorktreePath}
+          sessions={sessions}
+          bindings={bindings}
+          hasActiveSession={Boolean(activeSession)}
+          checksEnabled={Boolean(activeSession?.checksEnabled)}
+          theme={resolvedTheme}
+          onClose={() => setModal(null)}
+          onOpenFile={(relPath) => {
+            setSelectedRightFile(relPath);
+            setRightTab('files');
+            if (activeSession) setScreen('chat');
+            void updatePrefs({ rightPanelOpen: true });
+          }}
+          onSelectSession={(id) => {
+            const target = sessions.find((s) => s.id === id);
+            if (target) void openSession(target);
+          }}
+          onNewSession={handleNewSession}
+          onOpenRight={handleOpenRight}
+          onToggleSidebar={handleToggleSidebar}
+          onToggleTerminal={handleToggleTerminal}
+          onToggleChecks={handleToggleChecks}
+          onToggleTheme={handleToggleTheme}
+          onOpenHostModal={() => setModal('host')}
+          onOpenSettings={() => {
+            setSettingsScope('global');
+            setModal('settings');
+          }}
+          onCompact={() => handleCompact()}
+        />
+      )}
 
       {modal === 'settings' && (
         <SettingsModal

@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
-import type { ImageAttachment, ImagePayload, ModelSummary, Workspace } from '../lib/types';
+import type { ImageAttachment, ImagePayload, ModelSummary, SessionSummary, Workspace } from '../lib/types';
 import { ArrowUpIcon, ImageIcon, PlusIcon } from './Icons';
 import { ImageAttachmentsBar } from './ImageAttachmentsBar';
 import { ModelPicker, type SelectedModelRef } from './ModelPicker';
@@ -8,10 +8,23 @@ import styles from './Chat.module.css';
 
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high'];
 
+function shortRelativeTime(iso: string): string {
+  const diff = Math.max(0, Date.now() - new Date(iso).getTime());
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return 'now';
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 interface HeroScreenProps {
   theme: 'dark' | 'light';
   workspace: Workspace | null;
   isGitRepo: boolean;
+  branch?: string;
+  changedFilesCount?: number;
+  recentSessions?: SessionSummary[];
   useWorktree: boolean;
   busy: boolean;
   models: ModelSummary[];
@@ -25,6 +38,7 @@ interface HeroScreenProps {
   onSelectThinking: (level: string) => void;
   onReloadModels: () => void;
   onManageProviders: () => void;
+  onSelectSession?: (sess: SessionSummary) => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
   onStartSession: (prompt: string, images?: ImagePayload[]) => void;
 }
@@ -35,6 +49,9 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
   theme,
   workspace,
   isGitRepo,
+  branch,
+  changedFilesCount = 0,
+  recentSessions = [],
   useWorktree,
   busy,
   models,
@@ -48,6 +65,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
   onSelectThinking,
   onReloadModels,
   onManageProviders,
+  onSelectSession,
   onToast,
   onStartSession,
 }) => {
@@ -155,6 +173,8 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
     setImages([]);
     onStartSession(text, payloadImages);
   };
+
+  const topRecent = recentSessions.slice(0, 3);
 
   return (
     <div className={styles.heroWrap} onClick={handleBackgroundClick}>
@@ -309,6 +329,41 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
             </div>
           </div>
         </div>
+
+        {workspace && (topRecent.length > 0 || changedFilesCount > 0) && (
+          <div className={styles.heroContext}>
+            <div className={styles.heroContextHead}>
+              <span>{topRecent.length > 0 ? 'Recent sessions' : 'Workspace status'}</span>
+              {changedFilesCount > 0 && (
+                <span className="mono" style={{ color: 'var(--amber)', textTransform: 'none', fontWeight: 500 }}>
+                  {branch ? `${branch} · ` : ''}
+                  {changedFilesCount} {changedFilesCount === 1 ? 'changed file' : 'changed files'}
+                </span>
+              )}
+            </div>
+            {topRecent.length > 0 && onSelectSession && (
+              <div className={styles.heroRecentGrid}>
+                {topRecent.map((sess) => {
+                  const title = (sess.name || sess.firstMessage || 'New session').trim();
+                  return (
+                    <button
+                      key={sess.id}
+                      type="button"
+                      className={styles.heroRecentCard}
+                      onClick={() => onSelectSession(sess)}
+                    >
+                      <span className={styles.heroRecentTitle}>{title}</span>
+                      <span className={styles.heroRecentMeta}>
+                        <span>{sess.messageCount} {sess.messageCount === 1 ? 'msg' : 'msgs'}</span>
+                        <span>{shortRelativeTime(sess.modified)}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

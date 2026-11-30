@@ -49,6 +49,8 @@ interface SidebarProps {
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeWorkspaceId: string | null;
+  activeWorkspaceDirtyCount?: number;
+  activeCheckErrors?: number;
   agentDir: string;
   creatingSession?: boolean;
   onNewSession: () => void;
@@ -127,6 +129,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   sessions,
   activeSessionId,
   activeWorkspaceId,
+  activeWorkspaceDirtyCount = 0,
+  activeCheckErrors = 0,
   agentDir,
   creatingSession,
   onNewSession,
@@ -548,6 +552,19 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                           <ChevronDownIcon className={styles.chevHover} />
                         </span>
                         <span className={styles.projName}>{ws.name}</span>
+                        {isHighlighted && (activeCheckErrors > 0 || activeWorkspaceDirtyCount > 0) && (
+                          <span
+                            className={`${styles.projStatusDot} ${styles.pinBadge}`}
+                            style={{
+                              background: activeCheckErrors > 0 ? 'var(--red)' : 'var(--amber)',
+                            }}
+                            title={
+                              activeCheckErrors > 0
+                                ? `${activeCheckErrors} check ${activeCheckErrors === 1 ? 'error' : 'errors'}`
+                                : `${activeWorkspaceDirtyCount} uncommitted ${activeWorkspaceDirtyCount === 1 ? 'change' : 'changes'}`
+                            }
+                          />
+                        )}
                         {ws.pinned && (
                           <span className={styles.pinBadge} title="Pinned">
                             <PinIcon size={10.5} filled />

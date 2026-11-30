@@ -299,6 +299,38 @@ export const api = {
       `/api/workspaces/${encodeURIComponent(workspaceId)}/search?${q.toString()}`,
     );
   },
+  workspaceFiles: (workspaceId: string, query = '', worktree?: string, limit = 80) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (query) q.set('q', query);
+    if (worktree) q.set('worktree', worktree);
+    return request<{ files: string[] }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/files?${q.toString()}`,
+    );
+  },
+  gitLog: (workspaceId: string, limit = 15, worktree?: string) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (worktree) q.set('worktree', worktree);
+    return request<{ commits: import('./types').GitCommitSummary[] }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/log?${q.toString()}`,
+    );
+  },
+  gitBranches: (workspaceId: string, worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ current: string; branches: import('./types').GitBranchSummary[] }>(
+      'GET',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/branches${q}`,
+    );
+  },
+  gitCheckout: (workspaceId: string, branch: string, create = false, worktree?: string) => {
+    const q = worktree ? `?worktree=${encodeURIComponent(worktree)}` : '';
+    return request<{ branch: string }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/checkout${q}`,
+      { branch, create },
+    );
+  },
 
   listSessions: (cwd?: string) => {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1238,4 +1240,266 @@ func sanitizeSlug(branch string) string {
 		return "worktree"
 	}
 	return s
+}
+
+// GitCommitSummary describes one recent commit returned by GET /api/workspaces/{id}/git/log.
+type GitCommitSummary struct {
+	Hash         string `json:"hash"`
+	ShortHash    string `json:"shortHash"`
+	Subject      string `json:"subject"`
+	Author       string `json:"author"`
+	RelativeTime string `json:"relativeTime"`
+}
+
+// GitBranchSummary describes one local branch returned by GET /api/workspaces/{id}/git/branches.
+type GitBranchSummary struct {
+	Name    string `json:"name"`
+	Current bool   `json:"current"`
+}
+
+var skipWalkDirs = map[string]bool{
+	".git":         true,
+	".wt":          true,
+	"node_modules": true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"vendor":       true,
+	".venv":        true,
+	"__pycache__":  true,
+	".next":        true,
+}
+
+func listWorkspaceFiles(ctx context.Context, root string, maxScan int) []string {
+	if isGitRepo(ctx, root) {
+		if out, err := runGit(ctx, root, "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"); err == nil {
+			var files []string
+			for tok := range strings.SplitSeq(out, "\x00") {
+				if tok == "" {
+					continue
+				}
+				files = append(files, filepath.ToSlash(tok))
+				if len(files) >= maxScan {
+					break
+				}
+			}
+			return files
+		}
+	}
+	var files []string
+	errLimit := errors.New("limit reached")
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && skipWalkDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		files = append(files, filepath.ToSlash(rel))
+		if len(files) >= maxScan {
+			return errLimit
+		}
+		return nil
+	})
+	return files
+}
+
+func fuzzyFileScore(path, q string) int {
+	if q == "" {
+		return 1
+	}
+	lower := strings.ToLower(path)
+	base := lower
+	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
+		base = lower[idx+1:]
+	}
+	if strings.HasPrefix(base, q) {
+		return 400 - len(path)
+	}
+	if strings.Contains(base, q) {
+		return 300 - len(path)
+	}
+	if strings.Contains(lower, q) {
+		return 200 - len(path)
+	}
+	// Subsequence match on full lowercase path
+	qi := 0
+	for i := 0; i < len(lower) && qi < len(q); i++ {
+		if lower[i] == q[qi] {
+			qi++
+		}
+	}
+	if qi == len(q) {
+		return 100 - len(path)
+	}
+	return 0
+}
+
+func (s *Server) handleWorkspaceFilesList(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	limit := 80
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, parseErr := strconv.Atoi(raw); parseErr == nil && n > 0 {
+			limit = min(n, 500)
+		}
+	}
+	all := listWorkspaceFiles(r.Context(), root, 5000)
+	type scored struct {
+		path  string
+		score int
+	}
+	matches := make([]scored, 0, min(len(all), limit))
+	for _, p := range all {
+		sc := fuzzyFileScore(p, q)
+		if sc > 0 {
+			matches = append(matches, scored{path: p, score: sc})
+		}
+	}
+	slices.SortFunc(matches, func(a, b scored) int {
+		if a.score != b.score {
+			return b.score - a.score
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = m.path
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": out})
+}
+
+func (s *Server) handleWorkspaceGitLog(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) || !hasHeadCommit(r.Context(), root) {
+		writeJSON(w, http.StatusOK, map[string]any{"commits": []GitCommitSummary{}})
+		return
+	}
+	limit := 15
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, parseErr := strconv.Atoi(raw); parseErr == nil && n > 0 {
+			limit = min(n, 50)
+		}
+	}
+	out, err := runGit(r.Context(), root, "log", "-n", strconv.Itoa(limit), "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"commits": []GitCommitSummary{}})
+		return
+	}
+	commits := make([]GitCommitSummary, 0, limit)
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\x1f")
+		if len(parts) < 5 {
+			continue
+		}
+		commits = append(commits, GitCommitSummary{
+			Hash:         parts[0],
+			ShortHash:    parts[1],
+			Subject:      parts[2],
+			Author:       parts[3],
+			RelativeTime: parts[4],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commits": commits})
+}
+
+func (s *Server) handleWorkspaceGitBranches(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) {
+		writeJSON(w, http.StatusOK, map[string]any{"current": "", "branches": []GitBranchSummary{}})
+		return
+	}
+	current := gitBranch(r.Context(), root)
+	out, err := runGit(r.Context(), root, "branch", "--format=%(HEAD)\t%(refname:short)")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"current": current, "branches": []GitBranchSummary{}})
+		return
+	}
+	branches := make([]GitBranchSummary, 0)
+	for line := range strings.SplitSeq(strings.Trim(out, "\r\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(parts[1])
+		if name == "" {
+			continue
+		}
+		branches = append(branches, GitBranchSummary{
+			Name:    name,
+			Current: strings.TrimSpace(parts[0]) == "*",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current":  current,
+		"branches": branches,
+	})
+}
+
+func (s *Server) handleWorkspaceGitCheckout(w http.ResponseWriter, r *http.Request) {
+	_, root, err := s.resolveWorkspaceRoot(r)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if !isGitRepo(r.Context(), root) {
+		writeError(w, http.StatusBadRequest, "workspace is not a git repository")
+		return
+	}
+	var req struct {
+		Branch string `json:"branch"`
+		Create bool   `json:"create"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	branch := strings.TrimSpace(req.Branch)
+	if err := validateGitRef(branch); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var args []string
+	if req.Create {
+		args = []string{"checkout", "-b", branch}
+	} else {
+		args = []string{"checkout", branch}
+	}
+	if out, err := runGit(r.Context(), root, args...); err != nil {
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = err.Error()
+		}
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"branch": gitBranch(r.Context(), root)})
 }

@@ -521,3 +521,223 @@
   font-size: 12px;
   color: var(--ink-tertiary);
 }
+
+/* Multi-file editor tab bar */
+.editorTabBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-bottom: 0.5px solid var(--border-l2);
+  background: var(--bg-layer-2);
+  overflow-x: auto;
+}
+
+.editorTab {
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+.editorTab:hover {
+  background: var(--bg-hover);
+  color: var(--ink-secondary);
+}
+.editorTab[data-active="true"] {
+  background: var(--bg-base);
+  border-color: var(--border-l2);
+  color: var(--ink-primary);
+}
+
+.editorTabDirty {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.editorTabClose {
+  width: 15px;
+  height: 15px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-caption);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.editorTabClose:hover {
+  background: var(--bg-active);
+  color: var(--ink-primary);
+}
+
+/* Side-by-side split diff */
+.splitRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 21px;
+  line-height: 21px;
+  font-size: 11.5px;
+  border-bottom: 0.5px solid transparent;
+}
+
+.splitCell {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  cursor: pointer;
+  overflow: hidden;
+}
+.splitCell:first-child {
+  border-right: 0.5px solid var(--border-l2);
+}
+.splitCell:hover {
+  filter: brightness(1.06);
+}
+.splitCellEmpty {
+  background: var(--bg-layer-2);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.splitLineNo {
+  width: 32px;
+  padding: 0 5px;
+  text-align: right;
+  flex: none;
+  color: var(--ink-caption);
+  user-select: none;
+  font-size: 10.5px;
+}
+
+.splitText {
+  padding: 0 6px;
+  flex: 1;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+/* Git commit log drawer */
+.gitLogDrawer {
+  flex: none;
+  max-height: 170px;
+  overflow-y: auto;
+  border-top: 0.5px solid var(--border-l2);
+  background: var(--bg-layer-1);
+  padding: 4px 0;
+}
+
+.gitLogRow {
+  padding: 4px 10px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 11.5px;
+  border-bottom: 0.5px solid var(--border-l1);
+}
+.gitLogRow:last-child {
+  border-bottom: 0;
+}
+
+.gitLogHash {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--accent);
+  flex: none;
+}
+
+.gitLogSubject {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gitLogMeta {
+  font-size: 10.5px;
+  color: var(--ink-caption);
+  flex: none;
+}
+
+/* Branch switcher popover anchored above gitFooterBar */
+.branchAnchor {
+  position: relative;
+}
+
+.branchMenu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  width: 240px;
+  max-height: 250px;
+  border-radius: 12px;
+  padding: 6px;
+  background: var(--bg-glass);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  backdrop-filter: blur(28px) saturate(145%);
+  box-shadow: var(--elevation-prominent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 30;
+}
+
+.branchList {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 170px;
+}
+
+.branchItem {
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.branchItem:hover {
+  background: var(--bg-hover);
+}
+.branchItem[data-current="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.branchCreateRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 5px;
+  margin-top: 2px;
+  border-top: 0.5px solid var(--border-l2);
+}
+

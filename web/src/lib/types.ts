@@ -30,6 +30,21 @@ export interface UIPrefs {
   sidebarHidden?: boolean;
   rightPanelOpen?: boolean;
   rightPanelWidth?: number;
+  terminalOpen?: boolean;
+  terminalHeight?: number;
+}
+
+export interface GitCommitSummary {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  relativeTime: string;
+}
+
+export interface GitBranchSummary {
+  name: string;
+  current: boolean;
 }
 
 export type WSConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline';

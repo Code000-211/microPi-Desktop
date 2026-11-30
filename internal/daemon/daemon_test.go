@@ -3245,3 +3245,112 @@ func TestSessionChecksToggleAndSettingsSync(t *testing.T) {
 		t.Fatalf("expected PATCH /api/settings to disable checks on active session, got %+v", snap)
 	}
 }
+
+// TestWorkspaceFilesGitLogBranchesAndCheckout guards fuzzy workspace file listing,
+// git log, branch listing, checkout/create validation, and bottom terminal UIPrefs persistence.
+func TestWorkspaceFilesGitLogBranchesAndCheckout(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.MkdirAll(filepath.Join(repo, "internal", "daemon"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "internal", "daemon", "git_stage.go"), []byte("package daemon\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial commit")
+
+	_, ts := newTestServer(t, Options{Token: "tok"})
+	addResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo, "name": "demo"})
+	if addResp.StatusCode != http.StatusCreated {
+		t.Fatalf("add workspace = %d", addResp.StatusCode)
+	}
+	var ws Workspace
+	decodeJSON(t, addResp, &ws)
+
+	// 1. Fuzzy file listing ranks basename matches first.
+	filesResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/files?q=stage", "tok", nil)
+	if filesResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /files = %d", filesResp.StatusCode)
+	}
+	var filesOut struct {
+		Files []string `json:"files"`
+	}
+	decodeJSON(t, filesResp, &filesOut)
+	if len(filesOut.Files) == 0 || filesOut.Files[0] != "internal/daemon/git_stage.go" {
+		t.Fatalf("GET /files?q=stage = %+v, want internal/daemon/git_stage.go first", filesOut.Files)
+	}
+
+	// 2. Git log returns initial commit.
+	logResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/git/log?limit=5", "tok", nil)
+	if logResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /git/log = %d", logResp.StatusCode)
+	}
+	var logOut struct {
+		Commits []GitCommitSummary `json:"commits"`
+	}
+	decodeJSON(t, logResp, &logOut)
+	if len(logOut.Commits) == 0 || logOut.Commits[0].ShortHash == "" {
+		t.Fatalf("expected at least 1 commit in git log, got %+v", logOut.Commits)
+	}
+
+	// 3. Git branches lists current branch; checkout rejects flag injection; checkout -b switches cleanly.
+	brResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/git/branches", "tok", nil)
+	if brResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /git/branches = %d", brResp.StatusCode)
+	}
+	var brOut struct {
+		Current  string             `json:"current"`
+		Branches []GitBranchSummary `json:"branches"`
+	}
+	decodeJSON(t, brResp, &brOut)
+	if brOut.Current == "" || len(brOut.Branches) == 0 {
+		t.Fatalf("unexpected branches response: %+v", brOut)
+	}
+
+	badCo := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/checkout", "tok", map[string]any{"branch": "--help"})
+	if badCo.StatusCode != http.StatusBadRequest {
+		t.Fatalf("checkout with leading dash = %d, want 400", badCo.StatusCode)
+	}
+	_ = badCo.Body.Close()
+
+	coResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/checkout", "tok", map[string]any{"branch": "feat/polish", "create": true})
+	if coResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /git/checkout create = %d", coResp.StatusCode)
+	}
+	var coOut struct {
+		Branch string `json:"branch"`
+	}
+	decodeJSON(t, coResp, &coOut)
+	if coOut.Branch != "feat/polish" {
+		t.Fatalf("checkout branch = %q, want feat/polish", coOut.Branch)
+	}
+
+	// 4. Bottom terminal UIPrefs persist via PATCH /api/settings.
+	prefResp := doReq(t, http.MethodPatch, ts.URL+"/api/settings", "tok", map[string]any{
+		"prefs": map[string]any{"terminalOpen": true, "terminalHeight": 260},
+	})
+	if prefResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH terminal prefs = %d", prefResp.StatusCode)
+	}
+	var prefOut struct {
+		Prefs UIPrefs `json:"prefs"`
+	}
+	decodeJSON(t, prefResp, &prefOut)
+	if prefOut.Prefs.TerminalOpen == nil || !*prefOut.Prefs.TerminalOpen || prefOut.Prefs.TerminalHeight != 260 {
+		t.Fatalf("unexpected terminal prefs: %+v", prefOut.Prefs)
+	}
+}

@@ -48,6 +48,8 @@ type UIPrefs struct {
 	SidebarHidden   *bool  `json:"sidebarHidden,omitempty"`   // default false
 	RightPanelOpen  *bool  `json:"rightPanelOpen,omitempty"`  // default true
 	RightPanelWidth int    `json:"rightPanelWidth,omitempty"` // default 440
+	TerminalOpen    *bool  `json:"terminalOpen,omitempty"`    // default false
+	TerminalHeight  int    `json:"terminalHeight,omitempty"`  // default 220
 }
 
 // AppState is the persisted sidecar state stored under ~/.micropi/app/state.json.

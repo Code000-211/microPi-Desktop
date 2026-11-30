@@ -1,6 +1,8 @@
 export type KeyAction =
   | 'toggleSidebar'
   | 'toggleRightPanel'
+  | 'toggleTerminal'
+  | 'commandPalette'
   | 'newSession'
   | 'openHostModal'
   | 'openSettings'
@@ -13,6 +15,8 @@ export type KeybindingMap = Record<KeyAction, string>;
 export const DEFAULT_KEYBINDINGS: KeybindingMap = {
   toggleSidebar: 'ctrl+b',
   toggleRightPanel: 'ctrl+j',
+  toggleTerminal: 'ctrl+`',
+  commandPalette: 'ctrl+p',
   newSession: 'ctrl+n',
   openHostModal: 'ctrl+k',
   openSettings: 'ctrl+,',
@@ -24,6 +28,8 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
 export const KEYBINDING_LABELS: Record<KeyAction, string> = {
   toggleSidebar: 'Toggle sidebar',
   toggleRightPanel: 'Toggle right panel',
+  toggleTerminal: 'Toggle bottom terminal',
+  commandPalette: 'Command palette / Quick open',
   newSession: 'New session',
   openHostModal: 'Switch host / worktree',
   openSettings: 'Open settings',

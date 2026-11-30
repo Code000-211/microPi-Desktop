@@ -13,10 +13,12 @@ function makeKeyEvent(init: KeyboardEventInit): KeyboardEvent {
 }
 
 describe('DEFAULT_KEYBINDINGS and KEYBINDING_LABELS', () => {
-  it('defines exact expected defaults for all 8 actions', () => {
+  it('defines exact expected defaults for all 10 actions', () => {
     expect(DEFAULT_KEYBINDINGS).toEqual({
       toggleSidebar: 'ctrl+b',
       toggleRightPanel: 'ctrl+j',
+      toggleTerminal: 'ctrl+`',
+      commandPalette: 'ctrl+p',
       newSession: 'ctrl+n',
       openHostModal: 'ctrl+k',
       openSettings: 'ctrl+,',

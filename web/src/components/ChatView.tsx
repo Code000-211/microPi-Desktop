@@ -1,4 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../lib/api';
+import { highlightLineByPath } from '../lib/highlight';
 import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
 import { renderMarkdown } from '../lib/markdown';
 import { handleRenderedMarkdownClick } from '../lib/markdownActions';
@@ -18,11 +20,14 @@ import type {
 import { ExtensionUIDock } from './ExtensionUIDock';
 import {
   AlertIcon,
+  ArrowDownIcon,
   ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
+  CopyIcon,
   EditIcon,
+  FileIcon,
   ImageIcon,
   PlusIcon,
   RefreshIcon,
@@ -50,6 +55,8 @@ export interface ExternalDraftUpdate {
 
 interface ChatViewProps {
   session: SessionDetail;
+  workspaceId?: string | null;
+  worktreePath?: string;
   workspaceName: string;
   branch: string;
   diffFiles: DiffFile[];
@@ -91,11 +98,18 @@ interface ChatViewProps {
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
+interface EditDiffPreview {
+  filePath?: string;
+  oldLines: string[];
+  newLines: string[];
+}
+
 interface ProcessStep {
   id: string;
   toolName?: string;
   label: string;
   detail?: string;
+  editDiff?: EditDiffPreview;
   running?: boolean;
   isError?: boolean;
   fileHint?: string;
@@ -264,11 +278,36 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
             const res = b.id ? resultMap.get(b.id) : undefined;
             const argStr = b.arguments ? JSON.stringify(b.arguments, null, 2) : '';
             const detail = [argStr, res?.text].filter(Boolean).join('\n\n---\n\n');
+            let editDiff: EditDiffPreview | undefined;
+            if ((b.name === 'edit' || b.name === 'write') && b.arguments) {
+              const oldRaw =
+                typeof b.arguments.oldText === 'string'
+                  ? b.arguments.oldText
+                  : typeof b.arguments.old_text === 'string'
+                    ? b.arguments.old_text
+                    : undefined;
+              const newRaw =
+                typeof b.arguments.newText === 'string'
+                  ? b.arguments.newText
+                  : typeof b.arguments.new_text === 'string'
+                    ? b.arguments.new_text
+                    : b.name === 'write' && typeof b.arguments.content === 'string'
+                      ? b.arguments.content
+                      : undefined;
+              if (oldRaw !== undefined || newRaw !== undefined) {
+                editDiff = {
+                  filePath: fileHint,
+                  oldLines: oldRaw ? oldRaw.split('\n').slice(0, 80) : [],
+                  newLines: newRaw ? newRaw.split('\n').slice(0, 80) : [],
+                };
+              }
+            }
             cur.steps.push({
               id: b.id ?? `tool-${i}-${bi}`,
               toolName: b.name,
               label,
               detail,
+              editDiff,
               isError: res?.isError,
               fileHint,
             });
@@ -359,6 +398,7 @@ function iconForStep(step: ProcessStep): React.ReactNode {
 
 interface TurnItemProps {
   turn: DisplayTurn;
+  readOnly: boolean;
   collapseThinkingDefault: boolean;
   thinkingDurationSec?: number;
   workingMessage?: string | null;
@@ -366,11 +406,14 @@ interface TurnItemProps {
   searchCurrent?: boolean;
   setRef: (id: string, el: HTMLDivElement | null) => void;
   onOpenFile: (filePath: string) => void;
+  onCopyText: (text: string) => void;
+  onReusePrompt: (text: string) => void;
   onMarkdownClick: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
 
 const TurnItem: React.FC<TurnItemProps> = memo(({
   turn,
+  readOnly,
   collapseThinkingDefault,
   thinkingDurationSec,
   workingMessage,
@@ -378,13 +421,22 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   searchCurrent,
   setRef,
   onOpenFile,
+  onCopyText,
+  onReusePrompt,
   onMarkdownClick,
 }) => {
   const [thinkingOverride, setThinkingOverride] = useState<boolean | undefined>(undefined);
   const [stepsOverride, setStepsOverride] = useState<boolean | undefined>(undefined);
   const [openStepDetail, setOpenStepDetail] = useState<Record<string, boolean>>({});
+  const [copiedRole, setCopiedRole] = useState<'user' | 'assistant' | null>(null);
   const thinkingBodyRef = useRef<HTMLDivElement | null>(null);
   const thinkingPinnedRef = useRef(true);
+
+  const triggerCopy = (role: 'user' | 'assistant', text: string) => {
+    onCopyText(text);
+    setCopiedRole(role);
+    window.setTimeout(() => setCopiedRole((cur) => (cur === role ? null : cur)), 1400);
+  };
 
   const hasThinking = turn.thinkingBlocks.length > 0 || Boolean(turn.thinkingLive);
   // Streams open while thinking is active (unless hideThinkingBlock is enabled); auto-collapses to 1 line when answer/tools start.
@@ -426,20 +478,46 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
     >
       {(turn.userText || turn.userImages.length > 0) && (
         <div className={styles.userRow}>
-          <div className={styles.userBubble}>
-            {turn.userImages.length > 0 && (
-              <div className={styles.userImages}>
-                {turn.userImages.map((img, i) => (
-                  <img
-                    key={i}
-                    src={`data:${img.mimeType};base64,${img.data}`}
-                    alt={`Attachment ${i + 1}`}
-                    className={styles.userImageThumb}
-                  />
-                ))}
+          <div className={styles.userRowWrap}>
+            <div className={styles.userBubble}>
+              {turn.userImages.length > 0 && (
+                <div className={styles.userImages}>
+                  {turn.userImages.map((img, i) => (
+                    <img
+                      key={i}
+                      src={`data:${img.mimeType};base64,${img.data}`}
+                      alt={`Attachment ${i + 1}`}
+                      className={styles.userImageThumb}
+                    />
+                  ))}
+                </div>
+              )}
+              {turn.userText}
+            </div>
+            {turn.userText && (
+              <div className={styles.msgActions}>
+                <button
+                  type="button"
+                  className={styles.msgActionBtn}
+                  title="Copy prompt"
+                  onClick={() => triggerCopy('user', turn.userText)}
+                >
+                  {copiedRole === 'user' ? <CheckIcon size={11.5} /> : <CopyIcon size={11.5} />}
+                  <span>{copiedRole === 'user' ? 'Copied' : 'Copy'}</span>
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    title="Load into composer to edit & re-send"
+                    onClick={() => onReusePrompt(turn.userText)}
+                  >
+                    <EditIcon size={11.5} />
+                    <span>Edit</span>
+                  </button>
+                )}
               </div>
             )}
-            {turn.userText}
           </div>
         </div>
       )}
@@ -514,20 +592,20 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                 <div className={styles.procList}>
                   {turn.steps.map((step) => {
                     const showDetail = Boolean(openStepDetail[step.id]);
+                    const hasExpandable = Boolean(step.editDiff || step.detail);
                     return (
                       <div key={step.id}>
                         <button
                           type="button"
                           className={styles.procRow}
                           onClick={() => {
-                            if (step.fileHint) {
-                              onOpenFile(step.fileHint);
-                            }
-                            if (step.detail) {
+                            if (hasExpandable) {
                               setOpenStepDetail((prev) => ({
                                 ...prev,
                                 [step.id]: !prev[step.id],
                               }));
+                            } else if (step.fileHint) {
+                              onOpenFile(step.fileHint);
                             }
                           }}
                         >
@@ -545,7 +623,11 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                               {iconForStep(step)}
                             </span>
                             <span className={styles.leadChev}>
-                              <ChevronRightIcon />
+                              <ChevronRightIcon
+                                style={{
+                                  transform: showDetail ? 'rotate(90deg)' : undefined,
+                                }}
+                              />
                             </span>
                           </span>
                           <span
@@ -554,11 +636,53 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                             {step.label}
                           </span>
                         </button>
-                        {showDetail && step.detail && (
+                        {showDetail && step.editDiff ? (
+                          <div className={styles.inlineDiff}>
+                            <div className={styles.inlineDiffHead}>
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {step.editDiff.filePath || step.toolName}
+                                {' · '}
+                                <span style={{ color: 'var(--red)' }}>-{step.editDiff.oldLines.length}</span>
+                                {' '}
+                                <span style={{ color: 'var(--green)' }}>+{step.editDiff.newLines.length}</span>
+                              </span>
+                              {step.fileHint && (
+                                <button
+                                  type="button"
+                                  className="dsh-chip"
+                                  style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+                                  onClick={() => onOpenFile(step.fileHint!)}
+                                >
+                                  Open
+                                </button>
+                              )}
+                            </div>
+                            <div className={`${styles.inlineDiffBody} dsh-scroll`}>
+                              {step.editDiff.oldLines.map((line, li) => (
+                                <div
+                                  key={`d-${li}`}
+                                  className={`${styles.inlineDiffLine} ${styles.inlineDiffDel}`}
+                                  dangerouslySetInnerHTML={{
+                                    __html: `- ${highlightLineByPath(step.editDiff?.filePath, line)}`,
+                                  }}
+                                />
+                              ))}
+                              {step.editDiff.newLines.map((line, li) => (
+                                <div
+                                  key={`a-${li}`}
+                                  className={`${styles.inlineDiffLine} ${styles.inlineDiffAdd}`}
+                                  dangerouslySetInnerHTML={{
+                                    __html: `+ ${highlightLineByPath(step.editDiff?.filePath, line)}`,
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        ) : showDetail && step.detail ? (
                           <pre className={`${styles.procDetail} dsh-scroll`}>
                             {step.detail}
                           </pre>
-                        )}
+                        ) : null}
                       </div>
                     );
                   })}
@@ -574,11 +698,26 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
           )}
 
           {renderedHtml && (
-            <div
-              className="dsh-markdown"
-              onClick={onMarkdownClick}
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
-            />
+            <>
+              <div
+                className="dsh-markdown"
+                onClick={onMarkdownClick}
+                dangerouslySetInnerHTML={{ __html: renderedHtml }}
+              />
+              {!turn.running && turn.assistantMarkdown && (
+                <div className={styles.msgActions}>
+                  <button
+                    type="button"
+                    className={styles.msgActionBtn}
+                    title="Copy response"
+                    onClick={() => triggerCopy('assistant', turn.assistantMarkdown)}
+                  >
+                    {copiedRole === 'assistant' ? <CheckIcon size={11.5} /> : <CopyIcon size={11.5} />}
+                    <span>{copiedRole === 'assistant' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -597,6 +736,8 @@ const DEFAULT_SLASH_COMMANDS: SlashCommandInfo[] = [
 
 interface ChatComposerProps {
   sessionId: string;
+  workspaceId?: string | null;
+  worktreePath?: string;
   readOnly: boolean;
   running: boolean;
   branch: string;
@@ -628,6 +769,8 @@ interface ChatComposerProps {
 
 const ChatComposer: React.FC<ChatComposerProps> = memo(({
   sessionId,
+  workspaceId,
+  worktreePath,
   readOnly,
   running,
   branch,
@@ -662,6 +805,9 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   const [queueMode, setQueueMode] = useState<'steer' | 'followUp'>('steer');
   const [slashForceOpen, setSlashForceOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
+  const [mentionFiles, setMentionFiles] = useState<string[]>([]);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const syncTimerRef = useRef<number>(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -671,6 +817,9 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     setImages([]);
     setSlashForceOpen(false);
     setSlashIdx(0);
+    setMentionDismissedAt(null);
+    setMentionFiles([]);
+    setMentionIdx(0);
   }, [sessionId]);
 
   useEffect(() => {
@@ -685,8 +834,10 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     if (!externalDraft) return;
     if (externalDraft.mode === 'set') {
       setDraft(externalDraft.text);
+      requestAnimationFrame(() => textareaRef.current?.focus());
     } else if (externalDraft.mode === 'paste') {
       setDraft((prev) => prev + externalDraft.text);
+      requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [externalDraft]);
 
@@ -709,6 +860,8 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   const handleDraftChange = (next: string) => {
     setDraft(next);
     setSlashIdx(0);
+    setMentionIdx(0);
+    setMentionDismissedAt(null);
     if (!next.startsWith('/')) {
       setSlashForceOpen(false);
     }
@@ -748,6 +901,43 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   }, [allCommands, slashQuery]);
 
   const slashOpen = !readOnly && slashQuery !== null && slashMatches.length > 0;
+
+  const mentionToken = useMemo(() => {
+    if (slashOpen || readOnly || !workspaceId) return null;
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(draft);
+    if (!m) return null;
+    const start = draft.length - m[1].length - 1;
+    if (mentionDismissedAt === start) return null;
+    return { start, query: m[1] };
+  }, [draft, slashOpen, readOnly, workspaceId, mentionDismissedAt]);
+
+  useEffect(() => {
+    if (!mentionToken || !workspaceId) {
+      setMentionFiles([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .workspaceFiles(workspaceId, mentionToken.query, worktreePath, 20)
+        .then((res) => {
+          if (!cancelled) {
+            setMentionFiles(res.files ?? []);
+            setMentionIdx(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setMentionFiles([]);
+        });
+    }, mentionToken.query ? 70 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mentionToken?.query, mentionToken !== null, workspaceId, worktreePath]);
+
+  const mentionOpen = !slashOpen && mentionToken !== null && mentionFiles.length > 0;
+
   const thinkingLevels = availableThinkingLevels?.length
     ? availableThinkingLevels
     : ['off', 'minimal', 'low', 'medium', 'high'];
@@ -765,6 +955,28 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     setSlashForceOpen(false);
     setSlashIdx(0);
     onSyncDraft(next);
+    textareaRef.current?.focus();
+  };
+
+  const applyMentionFile = (filePath: string) => {
+    if (!mentionToken) return;
+    const next = `${draft.slice(0, mentionToken.start)}@${filePath} `;
+    setDraft(next);
+    setMentionFiles([]);
+    setMentionIdx(0);
+    onSyncDraft(next);
+    textareaRef.current?.focus();
+  };
+
+  const triggerAtMention = () => {
+    if (readOnly || !workspaceId) return;
+    setSlashForceOpen(false);
+    setMentionDismissedAt(null);
+    const needsSpace = draft.length > 0 && !/\s$/.test(draft);
+    const next = `${draft}${needsSpace ? ' ' : ''}@`;
+    setDraft(next);
+    onSyncDraft(next);
+    requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
   const handleSubmit = () => {
@@ -778,6 +990,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     setDraft('');
     setImages([]);
     setSlashForceOpen(false);
+    setMentionFiles([]);
     onSyncDraft('');
 
     if (!running && !imagesPayload && /^\/compact(?:\s+.*)?$/i.test(full)) {
@@ -872,6 +1085,51 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
         </div>
       )}
 
+      {mentionOpen && (
+        <div className={`${styles.slashPopover} dsh-scroll`} role="listbox" aria-label="Mention file">
+          {mentionFiles.map((filePath, idx) => {
+            const slash = filePath.lastIndexOf('/');
+            const base = slash >= 0 ? filePath.slice(slash + 1) : filePath;
+            const dir = slash >= 0 ? filePath.slice(0, slash) : '';
+            return (
+              <button
+                key={filePath}
+                type="button"
+                className={styles.slashItem}
+                data-active={String(idx === mentionIdx)}
+                onMouseEnter={() => setMentionIdx(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMentionFile(filePath);
+                }}
+              >
+                <span style={{ color: 'var(--ink-tertiary)', display: 'inline-flex', flex: 'none' }}>
+                  <FileIcon size={12.5} />
+                </span>
+                <span className="mono" style={{ fontWeight: 500, color: 'var(--ink-primary)', flex: 'none' }}>
+                  {base}
+                </span>
+                {dir && (
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--ink-caption)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      flex: 1,
+                    }}
+                  >
+                    {dir}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {composerRefs.length > 0 && (
         <div className={styles.refChips}>
           {composerRefs.map((ref) => (
@@ -912,7 +1170,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
               ? queueMode === 'followUp'
                 ? 'Queue follow-up (runs after this turn, Enter)…'
                 : 'Send steering message while running (Enter)…'
-              : 'Describe a task, paste images, or type / for commands…'
+              : 'Describe a task, @ to mention files, or / for commands…'
         }
         onChange={(e) => handleDraftChange(e.target.value)}
         onPaste={(e) => {
@@ -925,6 +1183,28 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           }
         }}
         onKeyDown={(e) => {
+          if (mentionOpen) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setMentionIdx((i) => (i + 1) % mentionFiles.length);
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setMentionIdx((i) => (i - 1 + mentionFiles.length) % mentionFiles.length);
+              return;
+            }
+            if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+              e.preventDefault();
+              applyMentionFile(mentionFiles[mentionIdx] ?? mentionFiles[0]);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setMentionDismissedAt(mentionToken?.start ?? null);
+              return;
+            }
+          }
           if (slashOpen) {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
@@ -997,6 +1277,18 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           >
             /
           </button>
+          {workspaceId && (
+            <button
+              type="button"
+              className="dsh-chip mono"
+              disabled={readOnly}
+              data-on={String(mentionOpen)}
+              title="Mention workspace file (@)"
+              onClick={triggerAtMention}
+            >
+              @
+            </button>
+          )}
           {branch && (
             <button
               type="button"
@@ -1093,6 +1385,8 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
 
 export const ChatView: React.FC<ChatViewProps> = memo(({
   session,
+  workspaceId,
+  worktreePath,
   workspaceName,
   branch,
   diffFiles,
@@ -1136,6 +1430,9 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const [activeTurnIdx, setActiveTurnIdx] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCursor, setSearchCursor] = useState(0);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const [localDraft, setLocalDraft] = useState<ExternalDraftUpdate | null>(null);
+  const localDraftSeqRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pinnedToBottomRef = useRef(true);
@@ -1162,6 +1459,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
 
   useEffect(() => {
     pinnedToBottomRef.current = true;
+    setScrolledUp(false);
     setActiveTurnIdx(Math.max(0, turns.length - 1));
     setSearchQuery('');
     setSearchCursor(0);
@@ -1202,6 +1500,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
     const turn = turns[currentSearchTurnIdx];
     if (!turn) return;
     pinnedToBottomRef.current = false;
+    setScrolledUp(true);
     setActiveTurnIdx(currentSearchTurnIdx);
     turnRefs.current[turn.id]?.scrollIntoView({ behavior: 'auto', block: 'center' });
   }, [currentSearchTurnIdx, searchCursor]);
@@ -1220,8 +1519,40 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    pinnedToBottomRef.current = atBottom;
+    setScrolledUp(!atBottom);
   }, []);
+
+  const scrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    pinnedToBottomRef.current = true;
+    setScrolledUp(false);
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, []);
+
+  const handleCopyText = useCallback(
+    (text: string) => {
+      if (!navigator.clipboard?.writeText) return;
+      void navigator.clipboard.writeText(text).catch(() => {
+        onToast('Clipboard write failed', 'error');
+      });
+    },
+    [onToast],
+  );
+
+  const handleReusePrompt = useCallback((text: string) => {
+    localDraftSeqRef.current += 1;
+    setLocalDraft({ seq: localDraftSeqRef.current, mode: 'set', text });
+  }, []);
+
+  const mergedExternalDraft = useMemo(() => {
+    if (!externalDraft) return localDraft;
+    if (!localDraft) return externalDraft;
+    return externalDraft.seq >= localDraft.seq ? externalDraft : localDraft;
+  }, [externalDraft, localDraft]);
 
   const totals = useMemo(() => {
     let added = 0;
@@ -1258,6 +1589,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const scrollToTurn = (id: string, idx: number) => {
     setActiveTurnIdx(idx);
     pinnedToBottomRef.current = idx === turns.length - 1;
+    setScrolledUp(idx !== turns.length - 1);
     turnRefs.current[id]?.scrollIntoView({ behavior: 'auto', block: 'start' });
   };
 
@@ -1270,6 +1602,13 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const statusEntries = Object.entries(session.ui?.statuses ?? {});
   const tokensUsed = session.contextUsage?.tokens;
   const contextWin = session.contextUsage?.contextWindow;
+  const ctxPercent =
+    session.contextUsage?.percent !== undefined
+      ? Math.max(0, Math.min(100, session.contextUsage.percent))
+      : tokensUsed !== undefined && contextWin && contextWin > 0
+        ? Math.max(0, Math.min(100, (tokensUsed / contextWin) * 100))
+        : undefined;
+  const sessionCost = session.stats?.cost;
   const wf = session.workflow;
   const hasWorkflowActivity = Boolean(wf?.activeMode || wf?.deepReasoning);
 
@@ -1430,6 +1769,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             <TurnItem
               key={turn.id}
               turn={turn}
+              readOnly={session.readOnly}
               collapseThinkingDefault={collapseThinkingDefault}
               thinkingDurationSec={turnThinkingSec[turn.index]}
               workingMessage={turn.running ? session.ui?.workingMessage : undefined}
@@ -1437,6 +1777,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
               searchCurrent={idx === currentSearchTurnIdx}
               setRef={setTurnRef}
               onOpenFile={handleOpenFile}
+              onCopyText={handleCopyText}
+              onReusePrompt={handleReusePrompt}
               onMarkdownClick={handleMarkdownClick}
             />
           ))}
@@ -1469,6 +1811,17 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
 
       {/* Composer seat + Extension UI Dock */}
       <div className={styles.composerSeat}>
+        {scrolledUp && turns.length > 0 && (
+          <button
+            type="button"
+            className={styles.scrollBottomBtn}
+            title="Scroll to latest message"
+            aria-label="Scroll to bottom"
+            onClick={scrollToBottom}
+          >
+            <ArrowDownIcon size={14} />
+          </button>
+        )}
         <div className={styles.composerInner}>
           <ExtensionUIDock ui={session.ui} placement="aboveEditor" onRespond={onUIResponse} />
 
@@ -1562,6 +1915,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
 
           <ChatComposer
             sessionId={session.id}
+            workspaceId={workspaceId}
+            worktreePath={worktreePath}
             readOnly={session.readOnly}
             running={session.running}
             branch={branch}
@@ -1573,7 +1928,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             commands={commands}
             workflow={session.workflow}
             composerRefs={composerRefs}
-            externalDraft={externalDraft}
+            externalDraft={mergedExternalDraft}
             focusSeq={composerFocusSeq}
             onSyncDraft={onSyncDraft}
             onRemoveRef={onRemoveRef}
@@ -1599,11 +1954,40 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             {tokensUsed !== undefined && contextWin ? (
               <>
                 <span>·</span>
-                <span>
-                  {Math.round(tokensUsed / 1000)}k / {Math.round(contextWin / 1000)}k
+                <span
+                  className={styles.ctxMeterWrap}
+                  title={ctxPercent !== undefined ? `Context usage: ${Math.round(ctxPercent)}%` : undefined}
+                >
+                  {ctxPercent !== undefined && (
+                    <span className={styles.ctxBar} aria-hidden="true">
+                      <span
+                        className={styles.ctxBarFill}
+                        style={{
+                          width: `${Math.max(4, Math.round(ctxPercent))}%`,
+                          background:
+                            ctxPercent >= 85
+                              ? 'var(--red)'
+                              : ctxPercent >= 65
+                                ? 'var(--amber)'
+                                : 'var(--green)',
+                        }}
+                      />
+                    </span>
+                  )}
+                  <span>
+                    {Math.round(tokensUsed / 1000)}k / {Math.round(contextWin / 1000)}k
+                  </span>
                 </span>
               </>
             ) : null}
+            {sessionCost !== undefined && sessionCost > 0 && (
+              <>
+                <span>·</span>
+                <span className="mono" title={`Estimated session cost: $${sessionCost.toFixed(4)}`}>
+                  ${sessionCost >= 0.01 ? sessionCost.toFixed(2) : sessionCost.toFixed(3)}
+                </span>
+              </>
+            )}
             {(compacting || (!session.running && !session.readOnly && turns.length > 0)) && (
               <>
                 <span>·</span>

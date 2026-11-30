@@ -1,12 +1,13 @@
 import React, { memo } from 'react';
 import { formatShortcut, type KeybindingMap } from '../lib/keybindings';
 import type { WSConnectionState } from '../lib/types';
-import { GearIcon, RefreshIcon, RightPanelIcon, SidebarIcon } from './Icons';
+import { GearIcon, RefreshIcon, RightPanelIcon, SearchIcon, SidebarIcon, TerminalIcon } from './Icons';
 import styles from './AppShell.module.css';
 
 interface TopBarProps {
   sidebarHidden: boolean;
   rightOpen: boolean;
+  terminalOpen?: boolean;
   workspaceName: string;
   branch: string;
   hostLabel: string;
@@ -15,9 +16,11 @@ interface TopBarProps {
   wsState?: WSConnectionState;
   bindings: KeybindingMap;
   onToggleSidebar: () => void;
+  onOpenCommandPalette?: () => void;
   onOpenHostModal: () => void;
   onOpenJobs: () => void;
   onReconnectWS?: () => void;
+  onToggleTerminal?: () => void;
   onToggleRight: () => void;
   onOpenSettings: () => void;
 }
@@ -25,6 +28,7 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = memo(({
   sidebarHidden,
   rightOpen,
+  terminalOpen = false,
   workspaceName,
   branch,
   hostLabel,
@@ -33,9 +37,11 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   wsState = 'idle',
   bindings,
   onToggleSidebar,
+  onOpenCommandPalette,
   onOpenHostModal,
   onOpenJobs,
   onReconnectWS,
+  onToggleTerminal,
   onToggleRight,
   onOpenSettings,
 }) => (
@@ -50,6 +56,17 @@ export const TopBar: React.FC<TopBarProps> = memo(({
       >
         <SidebarIcon />
       </button>
+      {onOpenCommandPalette && (
+        <button
+          type="button"
+          className={styles.quickOpenBtn}
+          title={`Command palette / Quick open (${formatShortcut(bindings.commandPalette)})`}
+          onClick={onOpenCommandPalette}
+        >
+          <SearchIcon size={12} />
+          <span className={styles.quickOpenKbd}>{formatShortcut(bindings.commandPalette)}</span>
+        </button>
+      )}
     </div>
 
     <button
@@ -95,6 +112,18 @@ export const TopBar: React.FC<TopBarProps> = memo(({
         >
           <span className={`${styles.dot} dot-live`} style={{ background: 'var(--accent)' }} />
           <span>{runningJobs === 1 ? '1 Job' : `${runningJobs} Jobs`}</span>
+        </button>
+      )}
+      {onToggleTerminal && (
+        <button
+          type="button"
+          className="dsh-icon-btn"
+          data-active={String(terminalOpen)}
+          title={`Bottom terminal (${formatShortcut(bindings.toggleTerminal)})`}
+          aria-label="Toggle bottom terminal"
+          onClick={onToggleTerminal}
+        >
+          <TerminalIcon size={13.5} />
         </button>
       )}
       <button

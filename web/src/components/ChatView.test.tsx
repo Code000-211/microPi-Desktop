@@ -124,3 +124,72 @@ describe('ChatView checks toggle button', () => {
     expect(onOpenRight).toHaveBeenCalledWith('jobs');
   });
 });
+
+describe('ChatView ergonomics: @-mentions, inline edit diff, reuse, and cost/context meter', () => {
+  it('supports @-file mention autocomplete and inserts selected path', async () => {
+    const { api } = await import('../lib/api');
+    const spy = vi
+      .spyOn(api, 'workspaceFiles')
+      .mockResolvedValue({ files: ['internal/daemon/git_stage.go', 'web/src/App.tsx'] });
+
+    renderChat(makeSession(), { workspaceId: 'ws-1' });
+    const textarea = screen.getByPlaceholderText(/Describe a task/);
+    fireEvent.change(textarea, { target: { value: 'inspect @git' } });
+
+    const item = await screen.findByText('git_stage.go');
+    fireEvent.mouseDown(item);
+    expect((textarea as HTMLTextAreaElement).value).toBe('inspect @internal/daemon/git_stage.go ');
+
+    spy.mockRestore();
+  });
+
+  it('renders inline diff preview for edit tool steps, cost/context bar, and loads user prompt into composer on Edit', () => {
+    const session = makeSession({
+      contextUsage: { tokens: 17000, contextWindow: 200000, percent: 8.5 },
+      stats: { cost: 0.042 },
+      messages: [
+        { role: 'user', content: 'Harden StageFiles' },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'tc-1',
+              name: 'edit',
+              arguments: {
+                path: 'internal/daemon/git_stage.go',
+                oldText: 'return nil',
+                newText: 'return validate(p)',
+              },
+            },
+            { type: 'text', text: 'Done.' },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'tc-1',
+          toolName: 'edit',
+          content: [{ type: 'text', text: 'Updated' }],
+        },
+      ],
+    });
+
+    renderChat(session);
+
+    // Context + session cost visible in stats dock
+    expect(screen.getByText('17k / 200k')).toBeInTheDocument();
+    expect(screen.getByText('$0.04')).toBeInTheDocument();
+
+    // Expand tool steps -> expand edit step -> inline diff visible
+    fireEvent.click(screen.getByRole('button', { name: /1 step/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Edited internal\/daemon\/git_stage\.go/ }));
+    expect(screen.getByText(/-1/)).toBeInTheDocument();
+    expect(screen.getByText(/\+1/)).toBeInTheDocument();
+
+    // Clicking Edit on user prompt loads it into composer
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const textarea = screen.getByPlaceholderText(/Describe a task/) as HTMLTextAreaElement;
+    expect(textarea.value).toBe('Harden StageFiles');
+  });
+});
+

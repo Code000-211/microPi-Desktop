@@ -7,6 +7,8 @@ import type {
   ChecksSnapshot,
   DiffFile,
   FileNode,
+  GitBranchSummary,
+  GitCommitSummary,
   HubMessage,
   JobSnapshot,
   ProjectSearchHit,
@@ -14,7 +16,19 @@ import type {
   TranscriptEntry,
   WorkflowSnapshot,
 } from '../lib/types';
-import { CloseIcon, FileIcon, FolderIcon, MergeIcon, SearchIcon, UndoIcon, UploadIcon } from './Icons';
+import {
+  CheckIcon,
+  CloseIcon,
+  ColumnsIcon,
+  FileIcon,
+  FolderIcon,
+  GitBranchIcon,
+  HistoryIcon,
+  MergeIcon,
+  SearchIcon,
+  UndoIcon,
+  UploadIcon,
+} from './Icons';
 import styles from './RightPanel.module.css';
 
 const CodeEditor = lazy(() => import('./CodeEditor'));
@@ -27,6 +41,7 @@ interface RightPanelProps {
   workspaceId: string | null;
   cwd: string;
   worktreePath?: string;
+  branch?: string;
   isGitRepo: boolean;
   activeTab: RightTab;
   theme: 'dark' | 'light';
@@ -54,8 +69,22 @@ interface RightPanelProps {
 interface ParsedDiffLine {
   kind: 'hunk' | 'add' | 'del' | 'ctx';
   lineNo?: number;
+  oldLineNo?: number;
+  newLineNo?: number;
   text: string;
   html?: string;
+}
+
+interface SplitDiffRow {
+  hunk?: string;
+  left?: ParsedDiffLine;
+  right?: ParsedDiffLine;
+}
+
+interface OpenFileTab {
+  path: string;
+  content: string;
+  savedContent: string;
 }
 
 interface HubTreeRow {
@@ -115,13 +144,13 @@ function parsePatch(patch: string, filePath?: string): ParsedDiffLine[] {
     } else if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('index ')) {
       continue;
     } else if (raw.startsWith('+')) {
-      out.push({ kind: 'add', lineNo: newLine, text: raw, html: formatLine(raw) });
+      out.push({ kind: 'add', lineNo: newLine, newLineNo: newLine, text: raw, html: formatLine(raw) });
       newLine++;
     } else if (raw.startsWith('-')) {
-      out.push({ kind: 'del', lineNo: oldLine, text: raw, html: formatLine(raw) });
+      out.push({ kind: 'del', lineNo: oldLine, oldLineNo: oldLine, text: raw, html: formatLine(raw) });
       oldLine++;
     } else {
-      out.push({ kind: 'ctx', lineNo: newLine, text: raw, html: formatLine(raw) });
+      out.push({ kind: 'ctx', lineNo: newLine, oldLineNo: oldLine, newLineNo: newLine, text: raw, html: formatLine(raw) });
       oldLine++;
       newLine++;
     }
@@ -129,11 +158,45 @@ function parsePatch(patch: string, filePath?: string): ParsedDiffLine[] {
   return out;
 }
 
+function buildSplitDiffRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (cur.kind === 'hunk') {
+      rows.push({ hunk: cur.text });
+      i++;
+      continue;
+    }
+    if (cur.kind === 'ctx') {
+      rows.push({ left: cur, right: cur });
+      i++;
+      continue;
+    }
+    const dels: ParsedDiffLine[] = [];
+    const adds: ParsedDiffLine[] = [];
+    while (i < lines.length && lines[i].kind === 'del') {
+      dels.push(lines[i]);
+      i++;
+    }
+    while (i < lines.length && lines[i].kind === 'add') {
+      adds.push(lines[i]);
+      i++;
+    }
+    const count = Math.max(dels.length, adds.length);
+    for (let k = 0; k < count; k++) {
+      rows.push({ left: dels[k], right: adds[k] });
+    }
+  }
+  return rows;
+}
+
 export const RightPanel: React.FC<RightPanelProps> = memo(({
   sessionId,
   workspaceId,
   cwd,
   worktreePath,
+  branch,
   isGitRepo,
   activeTab,
   theme,
@@ -159,20 +222,25 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 }) => {
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [activeDiffPath, setActiveDiffPath] = useState<string | null>(null);
+  const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
   const [commitMsg, setCommitMsg] = useState('');
   const [stagedOnly, setStagedOnly] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [gitBusy, setGitBusy] = useState(false);
   const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const [commits, setCommits] = useState<GitCommitSummary[]>([]);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [branches, setBranches] = useState<GitBranchSummary[]>([]);
+  const [newBranchName, setNewBranchName] = useState('');
 
-  // Files & docsearch state
+  // Files & multi-tab editor state
   const [treePath, setTreePath] = useState('');
   const [entries, setEntries] = useState<FileNode[]>([]);
   const [searchQ, setSearchQ] = useState('');
   const [searchHits, setSearchHits] = useState<ProjectSearchHit[] | null>(null);
-  const [openFilePath, setOpenFilePath] = useState<string | null>(null);
-  const [fileContent, setFileContent] = useState('');
-  const [savedContent, setSavedContent] = useState('');
+  const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([]);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Hub subagent inspector state
@@ -220,8 +288,50 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   }, [sessionId]);
 
   useEffect(() => {
+    setOpenTabs([]);
+    setActiveFilePath(null);
+    setTreePath('');
+    setSearchQ('');
+    setSearchHits(null);
+    setLogOpen(false);
+    setBranchMenuOpen(false);
+  }, [workspaceId, worktreePath]);
+
+  useEffect(() => {
     setConfirmDiscardPath(null);
   }, [activeDiffPath, workspaceId]);
+
+  useEffect(() => {
+    if (!workspaceId || !isGitRepo || !logOpen) return;
+    let cancelled = false;
+    api
+      .gitLog(workspaceId, 15, worktreePath)
+      .then((res) => {
+        if (!cancelled) setCommits(res.commits ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setCommits([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, worktreePath, isGitRepo, logOpen, diffFiles, branch]);
+
+  useEffect(() => {
+    if (!workspaceId || !isGitRepo || !branchMenuOpen) return;
+    let cancelled = false;
+    api
+      .gitBranches(workspaceId, worktreePath)
+      .then((res) => {
+        if (!cancelled) setBranches(res.branches ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setBranches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, worktreePath, isGitRepo, branchMenuOpen]);
 
   useEffect(() => {
     if (!sessionId || !inspectedAgentId || activeTab !== 'jobs') return;
@@ -289,26 +399,68 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     return () => window.clearTimeout(timer);
   }, [workspaceId, searchQ, worktreePath, activeTab]);
 
+  const activeFileTab = useMemo(
+    () => openTabs.find((t) => t.path === activeFilePath) ?? null,
+    [openTabs, activeFilePath],
+  );
+
   const loadFile = async (relPath: string) => {
     if (!workspaceId) return;
+    const existing = openTabs.find((t) => t.path === relPath);
+    if (existing && existing.content !== existing.savedContent) {
+      setActiveFilePath(existing.path);
+      return;
+    }
     try {
       const res = await api.readFile(workspaceId, relPath, worktreePath);
-      setOpenFilePath(res.path);
-      setFileContent(res.content);
-      setSavedContent(res.content);
+      setOpenTabs((prev) => {
+        const idx = prev.findIndex((t) => t.path === res.path);
+        const tab: OpenFileTab = { path: res.path, content: res.content, savedContent: res.content };
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = tab;
+          return next;
+        }
+        return [...prev, tab];
+      });
+      setActiveFilePath(res.path);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to load file', 'error');
     }
   };
 
+  const updateActiveFileContent = (nextContent: string) => {
+    if (!activeFilePath) return;
+    setOpenTabs((prev) =>
+      prev.map((t) => (t.path === activeFilePath ? { ...t, content: nextContent } : t)),
+    );
+  };
+
+  const closeFileTab = (path: string) => {
+    setOpenTabs((prev) => {
+      const idx = prev.findIndex((t) => t.path === path);
+      if (idx < 0) return prev;
+      const next = prev.filter((t) => t.path !== path);
+      if (activeFilePath === path) {
+        const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+        setActiveFilePath(fallback ? fallback.path : null);
+      }
+      return next;
+    });
+  };
+
   const saveFile = async () => {
-    if (!workspaceId || !openFilePath || saving) return;
+    if (!workspaceId || !activeFileTab || saving) return;
     setSaving(true);
+    const targetPath = activeFileTab.path;
+    const targetContent = activeFileTab.content;
     try {
-      await api.writeFile(workspaceId, openFilePath, fileContent, worktreePath);
-      setSavedContent(fileContent);
+      await api.writeFile(workspaceId, targetPath, targetContent, worktreePath);
+      setOpenTabs((prev) =>
+        prev.map((t) => (t.path === targetPath ? { ...t, savedContent: targetContent } : t)),
+      );
       onRefreshDiff();
-      onToast(`Saved ${openFilePath}`);
+      onToast(`Saved ${targetPath}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {
@@ -390,6 +542,23 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     }
   };
 
+  const runCheckout = async (targetBranch: string, create = false) => {
+    const clean = targetBranch.trim();
+    if (!workspaceId || !clean || gitBusy) return;
+    setGitBusy(true);
+    try {
+      const res = await api.gitCheckout(workspaceId, clean, create, worktreePath);
+      setBranchMenuOpen(false);
+      setNewBranchName('');
+      onRefreshDiff();
+      onToast(create ? `Created & switched to ${res.branch}` : `Switched to ${res.branch}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Checkout failed', 'error');
+    } finally {
+      setGitBusy(false);
+    }
+  };
+
   const runMerge = async () => {
     if (!workspaceId || !worktreePath || !onMergeWorktree || gitBusy) return;
     setGitBusy(true);
@@ -425,6 +594,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     () => (currentDiff ? parsePatch(currentDiff.patch, currentDiff.path) : []),
     [currentDiff],
   );
+  const splitRows = useMemo(
+    () => (diffMode === 'split' ? buildSplitDiffRows(parsedLines) : []),
+    [diffMode, parsedLines],
+  );
   const { agents, bashJobs } = useMemo(() => buildHubTree(jobs), [jobs]);
   const planHtml = useMemo(
     () => (workflow?.plan?.markdown ? renderMarkdown(workflow.plan.markdown) : ''),
@@ -439,7 +612,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
   const runningJobs = jobs.filter((j) => j.status === 'running').length;
   const activeWorkflow = Boolean(workflow?.activeMode || workflow?.deepReasoning);
-  const dirty = openFilePath !== null && fileContent !== savedContent;
+  const dirty = activeFileTab !== null && activeFileTab.content !== activeFileTab.savedContent;
   const diffTabLabel = currentDiff
     ? currentDiff.path.split('/').pop() || 'Diff'
     : `Diff${diffFiles.length ? ` (${diffFiles.length})` : ''}`;
@@ -448,7 +621,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     activeTab === 'diff'
       ? currentDiff?.path || (isGitRepo ? 'No changes' : 'Not a Git repository')
       : activeTab === 'files'
-        ? openFilePath || (treePath ? `/${treePath}` : '/')
+        ? activeFileTab?.path || (treePath ? `/${treePath}` : '/')
         : activeTab === 'jobs'
           ? agents.length > 0
             ? `${agents.length} Subagent${agents.length === 1 ? '' : 's'} · ${bashJobs.length} Bash job${bashJobs.length === 1 ? '' : 's'}`
@@ -548,17 +721,30 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
         </span>
         <div className={styles.toolbarActions}>
           {activeTab === 'diff' && currentDiff && (
-            <button
-              type="button"
-              className="dsh-chip"
-              style={{ height: 22, fontSize: 11.5 }}
-              onClick={() => {
-                onSelectTab('files');
-                void loadFile(currentDiff.path);
-              }}
-            >
-              Edit
-            </button>
+            <>
+              <button
+                type="button"
+                className="dsh-chip"
+                data-on={String(diffMode === 'split')}
+                style={{ height: 22, fontSize: 11.5 }}
+                title="Toggle side-by-side split diff"
+                onClick={() => setDiffMode((m) => (m === 'unified' ? 'split' : 'unified'))}
+              >
+                <ColumnsIcon size={11.5} />
+                <span>Split</span>
+              </button>
+              <button
+                type="button"
+                className="dsh-chip"
+                style={{ height: 22, fontSize: 11.5 }}
+                onClick={() => {
+                  onSelectTab('files');
+                  void loadFile(currentDiff.path);
+                }}
+              >
+                Edit
+              </button>
+            </>
           )}
           {activeTab === 'diff' && (
             <button
@@ -570,13 +756,13 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               Reload
             </button>
           )}
-          {activeTab === 'files' && openFilePath && (
+          {activeTab === 'files' && activeFileTab && (
             <>
               <button
                 type="button"
                 className="dsh-chip"
                 style={{ height: 22, fontSize: 11.5 }}
-                onClick={() => setOpenFilePath(null)}
+                onClick={() => setActiveFilePath(null)}
               >
                 Tree
               </button>
@@ -731,6 +917,74 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       ? 'Not a Git repository — Files, docsearch, and Terminal are available.'
                       : 'Working tree is clean.'}
                 </div>
+              ) : diffMode === 'split' ? (
+                <div className={styles.diffLines}>
+                  {splitRows.map((row, idx) => {
+                    if (row.hunk) {
+                      return (
+                        <div key={idx} className={styles.diffRowHunk}>
+                          {row.hunk}
+                        </div>
+                      );
+                    }
+                    const left = row.left;
+                    const right = row.right;
+                    return (
+                      <div key={idx} className={styles.splitRow}>
+                        <div
+                          className={
+                            !left
+                              ? `${styles.splitCell} ${styles.splitCellEmpty}`
+                              : left.kind === 'del'
+                                ? `${styles.splitCell} ${styles.diffRowDel}`
+                                : styles.splitCell
+                          }
+                          title={left ? 'Click to insert file:line into composer' : undefined}
+                          onClick={() => {
+                            if (left?.oldLineNo) {
+                              onInsertRef(`${currentDiff.path}:${left.oldLineNo}`);
+                            }
+                          }}
+                        >
+                          <span className={styles.splitLineNo}>{left?.oldLineNo ?? ''}</span>
+                          {left?.html !== undefined ? (
+                            <span
+                              className={styles.splitText}
+                              dangerouslySetInnerHTML={{ __html: left.html }}
+                            />
+                          ) : (
+                            <span className={styles.splitText}>{left?.text ?? ''}</span>
+                          )}
+                        </div>
+                        <div
+                          className={
+                            !right
+                              ? `${styles.splitCell} ${styles.splitCellEmpty}`
+                              : right.kind === 'add'
+                                ? `${styles.splitCell} ${styles.diffRowAdd}`
+                                : styles.splitCell
+                          }
+                          title={right ? 'Click to insert file:line into composer' : undefined}
+                          onClick={() => {
+                            if (right?.newLineNo) {
+                              onInsertRef(`${currentDiff.path}:${right.newLineNo}`);
+                            }
+                          }}
+                        >
+                          <span className={styles.splitLineNo}>{right?.newLineNo ?? ''}</span>
+                          {right?.html !== undefined ? (
+                            <span
+                              className={styles.splitText}
+                              dangerouslySetInnerHTML={{ __html: right.html }}
+                            />
+                          ) : (
+                            <span className={styles.splitText}>{right?.text ?? ''}</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
                 <div className={styles.diffLines}>
                   {parsedLines.map((line, idx) => {
@@ -773,6 +1027,24 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                 </div>
               )}
             </div>
+
+            {workspaceId && isGitRepo && logOpen && (
+              <div className={`${styles.gitLogDrawer} dsh-scroll`}>
+                {commits.length === 0 ? (
+                  <div className={styles.emptyPane} style={{ padding: '12px 10px' }}>
+                    No commits yet.
+                  </div>
+                ) : (
+                  commits.map((c) => (
+                    <div key={c.hash} className={styles.gitLogRow} title={`${c.hash} — ${c.subject} (${c.author})`}>
+                      <span className={styles.gitLogHash}>{c.shortHash}</span>
+                      <span className={styles.gitLogSubject}>{c.subject}</span>
+                      <span className={styles.gitLogMeta}>{c.relativeTime}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
 
             {workspaceId && isGitRepo && diffFiles.length > 0 && (
               <div className={styles.commitBar}>
@@ -818,7 +1090,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
             {workspaceId && isGitRepo && (
               <div className={styles.gitFooterBar}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <button
                     type="button"
                     className="dsh-chip"
@@ -829,6 +1101,17 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                   >
                     <UploadIcon size={11.5} />
                     <span>Push</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    data-on={String(logOpen)}
+                    style={{ height: 23, fontSize: 11.5 }}
+                    title="Toggle recent commit history"
+                    onClick={() => setLogOpen((v) => !v)}
+                  >
+                    <HistoryIcon size={11.5} />
+                    <span>Log</span>
                   </button>
                   {worktreePath && onMergeWorktree && (
                     <button
@@ -844,9 +1127,72 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     </button>
                   )}
                 </div>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-caption)' }}>
-                  {worktreePath ? 'Worktree' : 'Repo'}
-                </span>
+                <div className={styles.branchAnchor}>
+                  <button
+                    type="button"
+                    className="dsh-chip mono"
+                    data-on={String(branchMenuOpen)}
+                    style={{ height: 23, fontSize: 11, maxWidth: 160 }}
+                    title="Switch or create Git branch"
+                    onClick={() => setBranchMenuOpen((v) => !v)}
+                  >
+                    <GitBranchIcon size={11} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {branch || (worktreePath ? 'Worktree' : 'Branch')}
+                    </span>
+                  </button>
+                  {branchMenuOpen && (
+                    <div className={styles.branchMenu}>
+                      <div className={`${styles.branchList} dsh-scroll`}>
+                        {branches.length === 0 ? (
+                          <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                            No branches found
+                          </div>
+                        ) : (
+                          branches.map((b) => (
+                            <button
+                              key={b.name}
+                              type="button"
+                              className={styles.branchItem}
+                              data-current={String(b.current)}
+                              disabled={gitBusy || b.current}
+                              onClick={() => void runCheckout(b.name, false)}
+                            >
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {b.name}
+                              </span>
+                              {b.current && <CheckIcon size={11.5} />}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                      <div className={styles.branchCreateRow}>
+                        <input
+                          type="text"
+                          className="dsh-input mono"
+                          style={{ flex: 1, height: 24, fontSize: 11 }}
+                          placeholder="New branch…"
+                          value={newBranchName}
+                          onChange={(e) => setNewBranchName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && newBranchName.trim()) {
+                              void runCheckout(newBranchName, true);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="dsh-primary-btn"
+                          style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                          disabled={gitBusy || !newBranchName.trim()}
+                          onClick={() => void runCheckout(newBranchName, true)}
+                        >
+                          Create
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </>
@@ -854,7 +1200,43 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
         {activeTab === 'files' && (
           <>
-            {!openFilePath ? (
+            {openTabs.length > 0 && (
+              <div className={`${styles.editorTabBar} dsh-scroll`} role="tablist" aria-label="Open files">
+                {openTabs.map((t) => {
+                  const isActive = t.path === activeFilePath;
+                  const isDirty = t.content !== t.savedContent;
+                  const label = t.path.split('/').pop() || t.path;
+                  return (
+                    <div
+                      key={t.path}
+                      role="tab"
+                      aria-selected={isActive}
+                      className={styles.editorTab}
+                      data-active={String(isActive)}
+                      title={t.path}
+                      onClick={() => setActiveFilePath(t.path)}
+                    >
+                      <span>{label}</span>
+                      {isDirty && <span className={styles.editorTabDirty} title="Unsaved changes" />}
+                      <button
+                        type="button"
+                        className={styles.editorTabClose}
+                        aria-label={`Close ${label}`}
+                        title={`Close ${label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          closeFileTab(t.path);
+                        }}
+                      >
+                        <CloseIcon size={10} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {!activeFileTab ? (
               <>
                 <div className={styles.searchBar}>
                   <SearchIcon size={13} />
@@ -935,10 +1317,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               <div className={styles.editorHost}>
                 <Suspense fallback={<div className={styles.emptyPane}>Loading editor…</div>}>
                   <CodeEditor
-                    path={openFilePath}
-                    value={fileContent}
+                    path={activeFileTab.path}
+                    value={activeFileTab.content}
                     theme={theme}
-                    onChange={setFileContent}
+                    onChange={updateActiveFileContent}
                     onSave={() => void saveFile()}
                   />
                 </Suspense>

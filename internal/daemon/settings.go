@@ -173,6 +173,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			if req.Prefs.RightPanelWidth > 0 {
 				p.RightPanelWidth = req.Prefs.RightPanelWidth
 			}
+			if req.Prefs.TerminalOpen != nil {
+				p.TerminalOpen = req.Prefs.TerminalOpen
+			}
+			if req.Prefs.TerminalHeight > 0 {
+				p.TerminalHeight = req.Prefs.TerminalHeight
+			}
 		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
