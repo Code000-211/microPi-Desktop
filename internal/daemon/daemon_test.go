@@ -494,6 +494,8 @@ func TestWorkspaceFilesGitDiffWorktreeAndDocsearch(t *testing.T) {
 		}
 	}
 	mustGit("init")
+	mustGit("config", "user.name", "Test")
+	mustGit("config", "user.email", "test@example.com")
 	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n\n// QuantumFluxToken searchable symbol\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
