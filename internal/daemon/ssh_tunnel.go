@@ -386,20 +386,27 @@ func normalizeRemotePlatform(unameS, unameM string) (string, string, error) {
 }
 
 func parseRemoteDiscoveryOutput(output string) (remoteDiscoveryPayload, error) {
-	lines := strings.Split(output, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(line, "{") {
-			continue
+	var lastErr error
+	searchEnd := len(output)
+	for searchEnd > 0 {
+		idx := strings.LastIndexByte(output[:searchEnd], '{')
+		if idx < 0 {
+			break
 		}
 		var payload remoteDiscoveryPayload
-		if err := json.Unmarshal([]byte(line), &payload); err != nil {
-			return remoteDiscoveryPayload{}, fmt.Errorf("invalid remote discovery JSON: %w", err)
+		if err := json.NewDecoder(strings.NewReader(output[idx:])).Decode(&payload); err != nil {
+			if lastErr == nil {
+				lastErr = fmt.Errorf("invalid remote discovery JSON: %w", err)
+			}
+		} else if strings.TrimSpace(payload.Addr) != "" && strings.TrimSpace(payload.Token) != "" {
+			return payload, nil
+		} else if lastErr == nil {
+			lastErr = errors.New("remote discovery payload missing addr or token")
 		}
-		if strings.TrimSpace(payload.Addr) == "" || strings.TrimSpace(payload.Token) == "" {
-			return remoteDiscoveryPayload{}, errors.New("remote discovery payload missing addr or token")
-		}
-		return payload, nil
+		searchEnd = idx
+	}
+	if lastErr != nil {
+		return remoteDiscoveryPayload{}, lastErr
 	}
 	return remoteDiscoveryPayload{}, errors.New("remote upi-daemon did not return discovery JSON")
 }

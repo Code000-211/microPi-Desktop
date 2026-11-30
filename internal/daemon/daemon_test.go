@@ -959,11 +959,45 @@ func TestSSHTunnelHelpersAndNotify(t *testing.T) {
 	if err != nil || disc.Addr != "127.0.0.1:43210" || disc.Token != "secret-tok" {
 		t.Fatalf("parseRemoteDiscoveryOutput valid = (%+v, %v)", disc, err)
 	}
+	prettyOutput := "Welcome to inference {gpu-node}\n{\n  \"pid\": 4219,\n  \"addr\": \"127.0.0.1:43210\",\n  \"token\": \"pretty-tok\",\n  \"startedAt\": \"2026-11-30T16:28:00Z\"\n}\nlogout {done}\n"
+	disc, err = parseRemoteDiscoveryOutput(prettyOutput)
+	if err != nil || disc.Addr != "127.0.0.1:43210" || disc.Token != "pretty-tok" {
+		t.Fatalf("parseRemoteDiscoveryOutput pretty = (%+v, %v)", disc, err)
+	}
 	if _, err := parseRemoteDiscoveryOutput("no json here"); err == nil {
 		t.Fatalf("expected error on missing JSON")
 	}
 	if _, err := parseRemoteDiscoveryOutput(`{"addr":"127.0.0.1:1"}`); err == nil {
 		t.Fatalf("expected error on missing token")
+	}
+
+	// Verify RemoteBootstrapScript reuses a running daemon whose remote-daemon.json is pretty-printed.
+	fakeHome := t.TempDir()
+	discPath := filepath.Join(fakeHome, ".micropi", "app", "remote-daemon.json")
+	if err := os.MkdirAll(filepath.Dir(discPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rawDisc, err := json.MarshalIndent(map[string]any{
+		"pid":       os.Getpid(),
+		"addr":      "127.0.0.1:44123",
+		"token":     "live-pretty-tok",
+		"startedAt": time.Now().UTC(),
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(discPath, append(rawDisc, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bootCmd := exec.Command("sh", "-c", RemoteBootstrapScript())
+	bootCmd.Env = append(os.Environ(), "HOME="+fakeHome)
+	bootOut, err := bootCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("RemoteBootstrapScript reuse failed: %v (%s)", err, string(bootOut))
+	}
+	disc, err = parseRemoteDiscoveryOutput(string(bootOut))
+	if err != nil || disc.Addr != "127.0.0.1:44123" || disc.Token != "live-pretty-tok" {
+		t.Fatalf("RemoteBootstrapScript reuse parsed = (%+v, %v) from %q", disc, err, string(bootOut))
 	}
 
 	_, ts := newTestServer(t, Options{Token: "tok"})

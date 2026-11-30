@@ -165,26 +165,31 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
           <h1 className={styles.heroHeading}>Woran arbeitest du?</h1>
         </div>
 
-        <div className={styles.heroMetaBar}>
-          <button
-            type="button"
-            className="dsh-chip"
-            style={{ color: 'var(--ink-primary)' }}
-            onClick={onOpenHostModal}
-          >
-            <span>{workspace ? workspace.name : 'Workspace wählen'}</span>
-          </button>
-          {isGitRepo && (
-            <button
-              type="button"
-              className="dsh-chip"
-              data-on={String(useWorktree)}
-              onClick={onToggleWorktree}
-            >
-              <span>{useWorktree ? 'Neuer Worktree' : 'Direkt im Repo'}</span>
-            </button>
-          )}
-        </div>
+        {(!workspace || isGitRepo) && (
+          <div className={styles.heroMetaBar}>
+            {!workspace && (
+              <button
+                type="button"
+                className="dsh-chip"
+                style={{ color: 'var(--ink-primary)' }}
+                onClick={onOpenHostModal}
+              >
+                <span>Workspace wählen</span>
+              </button>
+            )}
+            {isGitRepo && (
+              <button
+                type="button"
+                className="dsh-chip"
+                data-on={String(useWorktree)}
+                style={workspace ? { marginLeft: 'auto' } : undefined}
+                onClick={onToggleWorktree}
+              >
+                <span>{useWorktree ? 'Neuer Worktree' : 'Direkt im Repo'}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div
           className={styles.composerCard}
