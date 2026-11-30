@@ -1,72 +1,130 @@
-# microPi-Desktop
+<p align="center">
+  <img src="desktop/icon.png" alt="microPi-Desktop icon" width="64" height="64" />
+</p>
 
-Lightweight Linux desktop workbench for [`microPi`](https://github.com/Code000-211/microPi) (`upi`), shipped as a single static Go binary (`CGO_ENABLED=0`) with an embedded React UI and in-process `microPi` sessions — no Electron, no Tauri, and no runtime dependencies.
+<h1 align="center">microPi-Desktop</h1>
 
-- **`upi-daemon`** serves the embedded frontend, authenticated REST/WebSocket API, in-process sessions, `docsearch`, Linux PTY terminals, and `~/.ssh/config` remote auto-tunnels.
-- **`upi-desktop`** (symlink to `upi-daemon`, or `upi-daemon --app`) opens the UI in a standalone Chromium/Chrome/Brave/Vivaldi/Edge `--app` window using an isolated profile (`~/.micropi/app/browser-profile`) and shuts the daemon down cleanly when the window closes. If a local daemon is already running, it attaches a window to it instead of spawning a second instance.
+<p align="center">
+  <b>Lightweight Linux desktop workbench for <a href="https://github.com/Code000-211/microPi">microPi</a> (<code>upi</code>).</b><br />
+  Single static Go binary · Embedded React UI · In-process sessions · Git worktrees · Subagent hub · SSH remote hosts
+</p>
 
-## Installation (Linux x64 / ARM64)
+<p align="center">
+  <a href="#installation">Install</a> ·
+  <a href="#showcase">Showcase</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#capabilities">Capabilities</a> ·
+  <a href="#remote-linux--gpu-hosts-over-ssh">Remote SSH</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="#building-from-source">Build</a>
+</p>
 
-Install the latest release (verifies `SHA256SUMS` and installs `upi-daemon`, `upi-desktop`, icon, and `.desktop` launcher into `~/.local`):
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workbench-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/workbench-light.png" />
+    <img src="docs/assets/workbench-dark.png" alt="microPi-Desktop Workbench" width="100%" />
+  </picture>
+</p>
+
+---
+
+**microPi-Desktop** compiles `microPi`'s Go engine (`github.com/MichaelKinsy/PiG/coding`) and its React frontend into one static `CGO_ENABLED=0` executable — no Electron, no Tauri, and no runtime dependencies. Launching `upi-desktop` opens an isolated Chromium `--app` window backed by the local `upi-daemon` and shuts the daemon down cleanly on window close.
+
+## Installation
+
+Linux `x86_64` and `arm64` (verifies `SHA256SUMS` and installs `upi-daemon`, `upi-desktop`, icon, and `.desktop` launcher under `~/.local`):
 
 ```sh
 curl -fsSL https://github.com/Code000-211/microPi-Desktop/releases/latest/download/install.sh | sh
 ```
 
-Optional environment variables for `install.sh`:
+<details>
+<summary>Installer options and browser configuration</summary>
 
-- `MICROPI_DESKTOP_VERSION` — release tag to install (e.g. `v0.1.0`; default: `latest`)
-- `MICROPI_DESKTOP_PREFIX` / `PREFIX` — install prefix (defaults to `~/.local`)
-- `MICROPI_DESKTOP_BIN_DIR` / `MICROPI_DESKTOP_SHARE_DIR` — override target bin/share directories
+| Variable | Default | Purpose |
+|---|---|---|
+| `MICROPI_DESKTOP_VERSION` | `latest` | Pin a specific release tag (for example `v0.1.0`) |
+| `MICROPI_DESKTOP_PREFIX` / `PREFIX` | `~/.local` | Install prefix (`<prefix>/bin` and `<prefix>/share`) |
+| `MICROPI_DESKTOP_BIN_DIR` | `~/.local/bin` | Override binary install directory |
+| `MICROPI_DESKTOP_SHARE_DIR` | `~/.local/share` | Override desktop entry and icon directory |
+| `UPI_BROWSER` | auto-detect | Browser binary for `--app` mode (`google-chrome`, `chromium`, `brave-browser`, `vivaldi`, `microsoft-edge`; falls back to `xdg-open`) |
 
-Desktop mode (`upi-desktop`) looks for `google-chrome`, `chromium`, `brave-browser`, `vivaldi`, or `microsoft-edge` on `PATH` (falling back to `xdg-open`). Set `UPI_BROWSER` or pass `--browser` to pick a specific browser binary.
+</details>
 
-## Features
+## Showcase
 
-### Chat & Sessions
-- **Live streaming** with collapsible thinking blocks, tool execution traces, and syntax-highlighted Markdown code blocks (31 languages, line numbers, soft-wrap toggle, one-click copy, diff tinting, and clickable workspace file links).
-- **Image attachments** via clipboard paste, drag-and-drop, or file picker (`PNG`, `JPEG`, `WebP`, `GIF`), rendered inline in chat turns.
-- **Turn controls:** live `Steer` vs `Follow-up` message queue while an agent is running, manual context compaction (`/compact` or stats bar button), one-click retry on failed or aborted turns, in-chat search (`Ctrl+F`), and automatic WebSocket reconnect with full snapshot recovery.
-- **Shared CLI state:** uses `~/.micropi/agent` directly alongside the `upi` CLI. Sessions currently held by `upi` open read-only with live `fsnotify` updates and one-click takeover once released.
+| Dark Mode · Chat, Code Blocks & Git Staging | Light Mode · CodeMirror 6 Editor |
+|---|---|
+| ![Dark Workbench with syntax-highlighted code block and Git staging panel](docs/assets/workbench-dark.png) | ![Light Workbench with multi-language CodeMirror 6 editor](docs/assets/workbench-light.png) |
+| Streaming turns, collapsible thinking and tool steps, 31-language code blocks with copy/wrap/line numbers, staged (`S`) and unstaged (`U`) diffs, commit (`stagedOnly`), and `Push`. | Adaptive Dark / Light / System themes, `docsearch` project search, and embedded CodeMirror 6 editor covering 12 languages. |
 
-### Workspaces, Sidebar & Git Worktrees
-- **Project sidebar** with collapsible workspace groups, pinning, archiving, inline rename, quick-filter search, and two-step session deletion.
-- **Browseable directory picker** (`/api/fs/list`) that works both locally and over SSH.
-- **Git worktrees:** create isolated branches/worktrees per task, switch between repo and worktrees, merge worktrees back with automatic conflict abort and reporting, or remove them.
+<p align="center">
+  <img src="docs/assets/settings-models.png" alt="Settings modal showing local Ollama discovery and cloud provider API-key management" width="82%" />
+  <br />
+  <sub><b>Models &amp; Providers:</b> Auto-discover local Ollama / LM Studio / llama.cpp / vLLM servers (<code>models.json</code>) and manage cloud API keys inline (<code>auth.json</code> + env detection).</sub>
+</p>
 
-### Resizable Workbench Panel
-- **Diff:** syntax-highlighted unified patch viewer, click any line to insert `file:line` references into the composer, per-file and bulk `Stage`/`Unstage`, discard with confirmation, commit (all changes or staged-only), `Push`, and worktree merge.
-- **Files:** workspace browser, in-process `docsearch` project search, and CodeMirror 6 editor with syntax highlighting for Go, TypeScript/JavaScript, Python, Rust, C/C++, CSS, HTML, XML, JSON, YAML, SQL, and Markdown.
-- **Hub:** live Subagent tree with transcript inspector and direct steer messaging, background Bash jobs, and live background compiler/linter check diagnostics with clickable `file:line` jumps.
-- **Workflow:** native `/grill-me`, `/plan` (rendered Markdown plan & approval gate), `/goal`, `/teamwork`, and `/deep` reasoning controls.
-- **Terminal:** embedded Linux PTY (`xterm.js`) running in the active workspace or worktree.
+## Architecture
 
-### Providers, Prompts & Extensions
-- **Cloud & local models:** inline API-key management (`~/.micropi/agent/auth.json` plus environment variable detection) and local/custom OpenAI- or Anthropic-compatible provider auto-discovery and probing (`models.json`).
-- **System prompts:** edit global and per-project `APPEND_SYSTEM.md` and `SYSTEM.md`.
-- **Extensions (`pi.dev`):** search, install, update, and remove extensions, skills, prompts, and themes globally or per project with live session reload.
-- **Customization:** Dark / Light / System themes, adjustable chat font size, and configurable shortcuts stored in `keybindings.json`.
+```mermaid
+flowchart LR
+  UI["upi-desktop<br/>Standalone Chromium --app<br/>(isolated profile)"]
+  subgraph Binary["upi-daemon (single static Go binary)"]
+    API["HTTP + WebSocket API<br/>Embedded React UI"]
+    Core["microPi Core (in-process)<br/>Sessions · Workflows · Subagents · Checks"]
+    Tools["Workspace Services<br/>Git & Worktrees · docsearch · Linux PTY"]
+    SSH["SSH Auto-Tunnel<br/>~/.ssh/config"]
+  end
+  CLI["upi CLI<br/>Shared ~/.micropi/agent<br/>(flock + fsnotify sync)"]
+  Remote["Remote Linux / GPU Host<br/>Remote upi-daemon"]
+
+  UI <-->|"Loopback HTTP / WS<br/>(Bearer token)"| API
+  API --> Core
+  API --> Tools
+  Core <-->|"Read-only live tail<br/>& one-click takeover"| CLI
+  SSH <-->|"On-demand loopback tunnel"| Remote
+```
+
+- **`upi-daemon`** hosts the embedded web bundle, authenticated REST/WS API, in-process sessions, `docsearch`, PTY terminals, and SSH tunnels.
+- **`upi-desktop`** is a symlink to `upi-daemon` (equivalent to `upi-daemon --app`). If a local daemon is already healthy, it opens a window against it instead of spawning a second instance.
+- **Shared CLI state:** sessions, `auth.json`, `models.json`, `settings.json`, and `keybindings.json` live in `~/.micropi/agent` and stay synchronized with the `upi` CLI via advisory file locks (`flock`) and `fsnotify`.
+
+## Capabilities
+
+| Area | Included in v0.1.0 |
+|---|---|
+| **Chat & Streaming** | Live streaming with collapsible thinking blocks and tool traces; syntax-highlighted code blocks (31 languages, copy, soft-wrap, line numbers, clickable file links); image paste, drag-and-drop, and upload (`PNG`, `JPEG`, `WebP`, `GIF`); live `Steer` vs `Follow-up` queues; manual `/compact`; failed/aborted turn retry; in-chat search (`Ctrl+F`); WebSocket auto-reconnect with full snapshot recovery. |
+| **Projects & Worktrees** | Collapsible project sidebar with pinning, archiving, inline rename, quick-filter search, and two-step session deletion; browseable directory picker (local and remote); Git worktree creation, switching, merge with automatic conflict abort, and cleanup. |
+| **Diff & Git Panel** | Resizable right panel (`320`–`760 px`, persisted); syntax-highlighted patch viewer with click-to-reference (`file:line`); per-file and bulk `Stage` / `Unstage`; discard with confirmation; commit (all or staged-only); `Push`; worktree merge. |
+| **Files & Editor** | Workspace file tree, in-process `docsearch` project search, and CodeMirror 6 editor with syntax highlighting for Go, TypeScript/JavaScript, Python, Rust, C/C++, CSS, HTML, XML, JSON, YAML, SQL, and Markdown. |
+| **Hub, Checks & Workflows** | Live Subagent tree with transcript inspector and direct steer messaging; background Bash job monitor; live compiler/linter check diagnostics with clickable `file:line` jumps; native `/grill-me`, `/plan` (rendered Markdown plan & approval gate), `/goal`, `/teamwork`, and `/deep` controls; embedded Linux PTY (`xterm.js`). |
+| **Providers & Extensions** | Inline cloud API-key management (`auth.json` + env detection); local/custom OpenAI- and Anthropic-compatible provider discovery and probing (`models.json`); global and per-project system prompts (`APPEND_SYSTEM.md`, `SYSTEM.md`); `pi.dev` catalog for extensions, skills, prompts, and themes with live session reload. |
 
 ## Remote Linux / GPU Hosts over SSH
 
-Install or copy the static `upi-daemon` binary to `~/.local/bin/upi-daemon` (or anywhere on `PATH`) on any host defined in `~/.ssh/config`. Selecting `ssh: <host>` in the Host & Worktree modal starts the remote daemon on demand and establishes a loopback SSH tunnel automatically.
+1. Place the static `upi-daemon` binary in `~/.local/bin/upi-daemon` (or anywhere on `PATH`) on any host listed in `~/.ssh/config`.
+2. Press `Ctrl+K` (or click the host pill in the top bar) and choose **`ssh: <host>`**.
 
-## Default Keyboard Shortcuts
+`upi-desktop` starts the remote daemon on demand over SSH, forwards it to a local loopback port, and exposes the remote filesystem, Git worktrees, directory picker, `docsearch`, and PTY natively in the same UI.
 
-All shortcuts can be customized in **Settings -> Remote & Tasten** (`~/.micropi/agent/keybindings.json`):
+## Keyboard Shortcuts
+
+All shortcuts are configurable under **Settings -> Remote & Tasten** (`~/.micropi/agent/keybindings.json`):
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+B` | Toggle sidebar |
+| `Ctrl+B` | Toggle left sidebar |
 | `Ctrl+J` | Toggle right workbench panel |
-| `Ctrl+N` | New session |
+| `Ctrl+N` | Start a new session |
 | `Ctrl+K` | Open Host, Workspaces & Worktrees modal |
 | `Ctrl+,` | Open Settings |
 | `Ctrl+F` | Search in active chat |
 | `Ctrl+S` | Save active file in editor |
-| `Esc` | Cancel dialog or abort active agent run |
+| `Esc` | Close modal/dialog or abort running agent turn |
 
-## CLI Usage
+<details>
+<summary>CLI flags (<code>upi-daemon</code> / <code>upi-desktop</code>)</summary>
 
 ```text
 upi-daemon [flags]
@@ -82,7 +140,9 @@ upi-desktop [flags]   # symlink to upi-daemon; defaults to --app=true
   --print-discovery  Print discovery JSON (pid, addr, token) to stdout on startup
 ```
 
-## Building from Source & Development
+</details>
+
+## Building from Source
 
 Requires **Go 1.27+**, **Node.js 22+**, **pnpm 10+**, and a sibling checkout of [`Code000-211/microPi`](https://github.com/Code000-211/microPi) (`PiG` branch) at `../microPi`:
 
@@ -96,14 +156,15 @@ pnpm --dir web install --frozen-lockfile
 # Build frontend (web/ -> internal/webdist/dist) and static binary (bin/upi-daemon + bin/upi-desktop)
 make desktop
 
-# Install binary, symlink, icon, and .desktop launcher into ~/.local
+# Install binary, symlink, icon, and .desktop entry into ~/.local
 make install-linux
 
 # Run full verification (gofmt, go vet, tsc --noEmit, Vitest suite, go test -race)
 make check
 ```
 
-For frontend hot-reload during development:
+<details>
+<summary>Frontend hot-reload workflow</summary>
 
 ```bash
 # Terminal 1: run daemon on a fixed loopback port
@@ -112,3 +173,5 @@ For frontend hot-reload during development:
 # Terminal 2: start Vite dev server (proxies /api and /ws to 127.0.0.1:4177)
 pnpm --dir web dev
 ```
+
+</details>
