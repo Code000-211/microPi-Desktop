@@ -173,7 +173,7 @@ describe('renderMarkdown', () => {
       expect(wrapBtn?.getAttribute('data-active')).toBe('false');
 
       const copyBtn = root.querySelector('button[data-code-copy="true"]');
-      expect(copyBtn?.querySelector('[data-copy-label="true"]')?.textContent).toBe('Kopieren');
+      expect(copyBtn?.querySelector('[data-copy-label="true"]')?.textContent).toBe('Copy');
 
       const codeEl = root.querySelector('pre.upi-code-pre.dsh-scroll > code');
       expect(codeEl?.className).toBe('hljs language-typescript');
@@ -191,7 +191,7 @@ describe('renderMarkdown', () => {
       expect(sevenLines.querySelector('.upi-code-count')).toBeNull();
 
       const eightLines = renderDom('```ts\n1\n2\n3\n4\n5\n6\n7\n8\n```');
-      expect(eightLines.querySelector('.upi-code-count')?.textContent).toBe('8 Zeilen');
+      expect(eightLines.querySelector('.upi-code-count')?.textContent).toBe('8 lines');
     });
 
     it('renders filename button when fence specifies a filename and omits it otherwise', () => {
@@ -199,7 +199,7 @@ describe('renderMarkdown', () => {
       const fileBtn = withFile.querySelector('button.upi-code-file');
       expect(fileBtn).not.toBeNull();
       expect(fileBtn?.getAttribute('data-file-ref')).toBe('src/App.tsx');
-      expect(fileBtn?.getAttribute('title')).toBe('src/App.tsx öffnen');
+      expect(fileBtn?.getAttribute('title')).toBe('Open src/App.tsx');
       expect(withFile.querySelector('.upi-code-sep')).not.toBeNull();
 
       const withoutFile = renderDom('```ts\nexport const x = 1;\n```');

@@ -68,9 +68,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
   }, [open, models.length, loading, onReload]);
 
   const resolvedLabel = useMemo(() => {
-    if (!model) return 'Modell wählen';
+    if (!model) return 'Select model';
     const matched = models.find((m) => m.provider === model.provider && m.id === model.id);
-    return matched?.name || model.name || model.id || 'Modell wählen';
+    return matched?.name || model.name || model.id || 'Select model';
   }, [model, models]);
 
   const filteredModels = useMemo(() => {
@@ -117,7 +117,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={model ? `${model.provider}/${model.id}` : 'Modell wählen'}
+        title={model ? `${model.provider}/${model.id}` : 'Select model'}
         onClick={() => setOpen((v) => !v)}
       >
         <span className={styles.modelChipLabel}>{resolvedLabel}</span>
@@ -125,14 +125,14 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
       </button>
 
       {open && (
-        <div className={styles.popover} role="listbox" aria-label="Modell wählen">
+        <div className={styles.popover} role="listbox" aria-label="Select model">
           <div className={styles.popoverSearch}>
             <input
               ref={inputRef}
               type="text"
               className="dsh-input"
               style={{ width: '100%' }}
-              placeholder="Modell oder Provider suchen…"
+              placeholder="Search models or providers…"
               value={filter}
               autoFocus
               onChange={(e) => setFilter(e.target.value)}
@@ -153,10 +153,10 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
 
           <div className={`${styles.popoverList} dsh-scroll`}>
             {loading && models.length === 0 ? (
-              <div className={styles.popoverEmpty}>Modelle werden geladen…</div>
+              <div className={styles.popoverEmpty}>Loading models…</div>
             ) : models.length === 0 ? (
               <div className={styles.popoverEmpty}>
-                <span>Keine Modelle gefunden.</span>
+                <span>No models found.</span>
                 {onReload && (
                   <button
                     type="button"
@@ -164,12 +164,12 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
                     style={{ marginTop: 6 }}
                     onClick={onReload}
                   >
-                    Neu laden
+                    Reload
                   </button>
                 )}
               </div>
             ) : filteredModels.length === 0 ? (
-              <div className={styles.popoverEmpty}>Kein Modell für „{filter}“ gefunden.</div>
+              <div className={styles.popoverEmpty}>No model matching "{filter}".</div>
             ) : (
               filteredModels.map((m, idx) => {
                 const active = model?.provider === m.provider && model?.id === m.id;
@@ -221,7 +221,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
                 }}
               >
                 <PlusIcon size={12} />
-                <span>Lokalen Provider einbinden…</span>
+                <span>Connect local provider…</span>
               </button>
             </div>
           )}

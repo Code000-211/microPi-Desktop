@@ -378,7 +378,7 @@ func (u *WebUIContext) notifyTUIOnlyOnce() {
 	u.tuiNoticeIssued = true
 	u.mu.Unlock()
 	if !already {
-		u.Notify("Diese Extension nutzt eine reine Terminal-Oberfläche — bitte im upi-CLI ausführen.", "info")
+		u.Notify("This extension requires a terminal UI — please run it in the upi CLI.", "info")
 	}
 }
 

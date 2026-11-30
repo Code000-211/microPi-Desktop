@@ -110,7 +110,7 @@ flowchart LR
 
 ## Keyboard Shortcuts
 
-All shortcuts are configurable under **Settings -> Remote & Tasten** (`~/.micropi/agent/keybindings.json`):
+All shortcuts are configurable under **Settings -> Remote & Shortcuts** (`~/.micropi/agent/keybindings.json`):
 
 | Shortcut | Action |
 |---|---|

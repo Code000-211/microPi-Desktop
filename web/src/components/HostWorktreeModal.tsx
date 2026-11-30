@@ -125,12 +125,12 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green)' }} />
                   <div>
-                    <div className={styles.label}>Lokal</div>
-                    <div className={styles.desc}>upi-daemon auf diesem Rechner</div>
+                    <div className={styles.label}>Local</div>
+                    <div className={styles.desc}>upi-daemon on this machine</div>
                   </div>
                 </div>
-                {activeHostLabel === 'Lokal' ? (
-                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--accent)' }}>Aktiv</span>
+                {activeHostLabel === 'Local' ? (
+                  <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--accent)' }}>Active</span>
                 ) : (
                   <button
                     type="button"
@@ -139,7 +139,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                     disabled={connectingHost !== null}
                     onClick={onConnectLocal}
                   >
-                    Wechseln
+                    Switch
                   </button>
                 )}
               </div>
@@ -156,7 +156,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                       </div>
                     </div>
                     {isActive ? (
-                      <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--accent)' }}>Aktiv</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--accent)' }}>Active</span>
                     ) : (
                       <button
                         type="button"
@@ -165,7 +165,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                         disabled={connectingHost !== null}
                         onClick={() => void handleConnectSSH(h.alias)}
                       >
-                        {isConnecting ? 'Verbinde…' : 'Verbinden'}
+                        {isConnecting ? 'Connecting…' : 'Connect'}
                       </button>
                     )}
                   </div>
@@ -176,7 +176,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
 
           {/* Workspaces */}
           <div>
-            <div className={styles.groupTitle}>Workspaces (Ordner oder Git-Repo)</div>
+            <div className={styles.groupTitle}>Workspaces (folder or Git repo)</div>
             <div className={styles.card}>
               {workspaces.map((ws) => (
                 <div key={ws.id} className={styles.row}>
@@ -197,7 +197,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   <div style={{ display: 'flex', gap: 4, flex: 'none' }}>
                     {activeWorkspace?.id === ws.id && (
                       <span style={{ fontSize: 11.5, color: 'var(--accent)', alignSelf: 'center', padding: '0 4px' }}>
-                        Aktiv
+                        Active
                       </span>
                     )}
                     <button
@@ -206,7 +206,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                       style={{ height: 22, fontSize: 11, color: 'var(--ink-tertiary)' }}
                       onClick={() => void onRemoveWorkspace(ws.id)}
                     >
-                      Entfernen
+                      Remove
                     </button>
                   </div>
                 </div>
@@ -216,7 +216,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   type="text"
                   className="dsh-input mono"
                   style={{ flex: 1 }}
-                  placeholder="/pfad/zum/ordner"
+                  placeholder="/path/to/folder"
                   value={newPath}
                   onChange={(e) => setNewPath(e.target.value)}
                   onKeyDown={(e) => {
@@ -228,10 +228,10 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   className="dsh-chip"
                   data-on={String(pickerOpen)}
                   onClick={() => setPickerOpen((v) => !v)}
-                  title="Ordner auf aktivem Host durchsuchen"
+                  title="Browse folders on active host"
                 >
                   <FolderIcon size={12.5} />
-                  <span>Ordner…</span>
+                  <span>Browse…</span>
                 </button>
                 <button
                   type="button"
@@ -239,7 +239,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   disabled={!newPath.trim() || busy}
                   onClick={() => void handleAddWorkspace()}
                 >
-                  Hinzufügen
+                  Add
                 </button>
               </div>
               {pickerOpen && (
@@ -256,15 +256,15 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
           {/* Git Worktrees for active Git workspace */}
           {activeWorkspace && isGitRepo && (
             <div>
-              <div className={styles.groupTitle}>Git-Worktrees ({activeWorkspace.name})</div>
+              <div className={styles.groupTitle}>Git Worktrees ({activeWorkspace.name})</div>
               <div className={styles.card}>
                 <div className={styles.row} style={{ cursor: 'pointer' }} onClick={() => onSelectWorktree(undefined)}>
                   <div>
-                    <div className={styles.label}>Haupt-Arbeitsverzeichnis</div>
+                    <div className={styles.label}>Main working directory</div>
                     <div className={`${styles.desc} mono`}>{activeWorkspace.path}</div>
                   </div>
                   {!activeWorktreePath && (
-                    <span style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 500 }}>Aktiv</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 500 }}>Active</span>
                   )}
                 </div>
                 {wsWorktrees.map((wt) => (
@@ -278,7 +278,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                     <div style={{ display: 'flex', gap: 4, flex: 'none' }}>
                       {activeWorktreePath === wt.path && (
                         <span style={{ fontSize: 11.5, color: 'var(--accent)', alignSelf: 'center', padding: '0 4px' }}>
-                          Aktiv
+                          Active
                         </span>
                       )}
                       <button
@@ -286,11 +286,11 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                         className="dsh-chip"
                         style={{ height: 22, fontSize: 11, color: 'var(--accent)' }}
                         disabled={busy}
-                        title={`${wt.branch} in Haupt-Branch mergen`}
+                        title={`Merge ${wt.branch} into main branch`}
                         onClick={() => void handleMergeWT(wt.path)}
                       >
                         <MergeIcon size={11} />
-                        <span>Mergen</span>
+                        <span>Merge</span>
                       </button>
                       <button
                         type="button"
@@ -299,7 +299,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                         disabled={busy}
                         onClick={() => void onRemoveWorktree(activeWorkspace.id, wt.path)}
                       >
-                        Löschen
+                        Delete
                       </button>
                     </div>
                   </div>
@@ -322,7 +322,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                     disabled={busy}
                     onClick={() => void handleCreateWT()}
                   >
-                    Anlegen
+                    Create
                   </button>
                 </div>
               </div>

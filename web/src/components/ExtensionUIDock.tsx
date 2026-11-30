@@ -61,7 +61,7 @@ export const ExtensionUIDock: React.FC<ExtensionUIDockProps> = ({ ui, placement,
             }}
             onClick={() => setHiddenWidgets((prev) => ({ ...prev, [w.key]: true }))}
           >
-            Ausblenden
+            Hide
           </button>
         </div>
       ))}
@@ -135,11 +135,11 @@ const AskQuestionsCard: React.FC<{
       <div className={styles.extCardHead}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span className={styles.extBadge}>
-            {questions.length > 1 ? `Frage ${step + 1}/${questions.length}` : 'ask_question'}
+            {questions.length > 1 ? `Question ${step + 1}/${questions.length}` : 'ask_question'}
           </span>
           <span style={{ fontSize: 12.5, fontWeight: 500 }}>{req.title || cur.question}</span>
         </div>
-        <button type="button" className="dsh-icon-btn" title="Abbrechen (Esc)" onClick={cancel}>
+        <button type="button" className="dsh-icon-btn" title="Cancel (Esc)" onClick={cancel}>
           <CloseIcon size={12} />
         </button>
       </div>
@@ -152,7 +152,7 @@ const AskQuestionsCard: React.FC<{
 
       {cur.multiSelect && (
         <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-          Mehrfachauswahl möglich — Optionen markieren und bestätigen.
+          Multi-select enabled — select options and submit.
         </div>
       )}
 
@@ -173,7 +173,7 @@ const AskQuestionsCard: React.FC<{
               <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flex: 1 }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 500 }}>{opt.label}</span>
-                  {opt.recommended && <span className={styles.askRecBadge}>Empfohlen</span>}
+                  {opt.recommended && <span className={styles.askRecBadge}>Recommended</span>}
                 </span>
                 {opt.description && (
                   <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>{opt.description}</span>
@@ -190,7 +190,7 @@ const AskQuestionsCard: React.FC<{
             type="text"
             className="dsh-input"
             style={{ flex: 1 }}
-            placeholder="Eigene Antwort eingeben..."
+            placeholder="Type a custom answer..."
             value={writeInDraft}
             onChange={(e) => setWriteInDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -207,7 +207,7 @@ const AskQuestionsCard: React.FC<{
             disabled={!writeInDraft.trim() && (curAns.selected?.length ?? 0) === 0}
             onClick={submitCurrent}
           >
-            {step + 1 >= questions.length ? 'Absenden' : 'Weiter'}
+            {step + 1 >= questions.length ? 'Submit' : 'Next'}
           </button>
         </div>
       )}
@@ -223,7 +223,7 @@ const AskQuestionsCard: React.FC<{
                 setWriteInDraft(answers[step - 1]?.writeIn ?? '');
               }}
             >
-              Zurück
+              Back
             </button>
           )}
         </div>
@@ -233,7 +233,7 @@ const AskQuestionsCard: React.FC<{
             className="dsh-chip"
             onClick={() => commitAnswer({ id: cur.id, question: cur.question, skipped: true })}
           >
-            Überspringen
+            Skip
           </button>
           {cur.multiSelect && cur.allowWriteIn === false && (
             <button
@@ -242,7 +242,7 @@ const AskQuestionsCard: React.FC<{
               disabled={(curAns.selected?.length ?? 0) === 0}
               onClick={submitCurrent}
             >
-              {step + 1 >= questions.length ? 'Absenden' : 'Weiter'}
+              {step + 1 >= questions.length ? 'Submit' : 'Next'}
             </button>
           )}
         </div>
@@ -281,11 +281,11 @@ const PendingDialogCard: React.FC<{
           <span style={{ fontSize: 12.5, fontWeight: 500 }}>{req.title}</span>
           {remainingSec !== null && (
             <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-              ({remainingSec} s)
+              ({remainingSec}s)
             </span>
           )}
         </div>
-        <button type="button" className="dsh-icon-btn" title="Abbrechen (Esc)" onClick={cancel}>
+        <button type="button" className="dsh-icon-btn" title="Cancel (Esc)" onClick={cancel}>
           <CloseIcon size={12} />
         </button>
       </div>
@@ -324,14 +324,14 @@ const PendingDialogCard: React.FC<{
             style={{ border: '0.5px solid var(--border-l2)' }}
             onClick={() => onRespond({ id: req.id, confirmed: false })}
           >
-            Ablehnen
+            Decline
           </button>
           <button
             type="button"
             className="dsh-primary-btn"
             onClick={() => onRespond({ id: req.id, confirmed: true })}
           >
-            Erlauben
+            Allow
           </button>
         </div>
       )}
@@ -372,14 +372,14 @@ const PendingDialogCard: React.FC<{
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
             <button type="button" className="dsh-chip" onClick={cancel}>
-              Abbrechen
+              Cancel
             </button>
             <button
               type="button"
               className="dsh-primary-btn"
               onClick={() => onRespond({ id: req.id, value })}
             >
-              Übernehmen
+              Apply
             </button>
           </div>
         </div>

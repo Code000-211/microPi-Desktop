@@ -44,7 +44,7 @@ function initialConnection(): DaemonConnection {
     return {
       baseUrl: window.__UPI_DAEMON__.baseUrl.replace(/\/$/, ''),
       token: window.__UPI_DAEMON__.token,
-      hostLabel: window.__UPI_DAEMON__.hostLabel ?? 'Lokal',
+      hostLabel: window.__UPI_DAEMON__.hostLabel ?? 'Local',
     };
   }
   const params = new URLSearchParams(window.location.search);
@@ -65,7 +65,7 @@ function initialConnection(): DaemonConnection {
   return {
     baseUrl: (urlBase ?? localStorage.getItem(BASE_STORAGE_KEY) ?? '').replace(/\/$/, ''),
     token: urlToken ?? localStorage.getItem(TOKEN_STORAGE_KEY) ?? '',
-    hostLabel: 'Lokal',
+    hostLabel: 'Local',
   };
 }
 
@@ -86,7 +86,7 @@ export function setConnection(next: Partial<DaemonConnection>): DaemonConnection
     token: next.token !== undefined ? next.token : conn.token,
     hostLabel: next.hostLabel !== undefined ? next.hostLabel : conn.hostLabel,
   };
-  if (conn.hostLabel === 'Lokal') {
+  if (conn.hostLabel === 'Local') {
     localConn = { ...conn };
     if (conn.token) localStorage.setItem(TOKEN_STORAGE_KEY, conn.token);
     if (conn.baseUrl) localStorage.setItem(BASE_STORAGE_KEY, conn.baseUrl);

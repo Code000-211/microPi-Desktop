@@ -58,7 +58,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ cwd, theme }) => {
           if (msg.type === 'error' && msg.message) {
             term.writeln(`\r\n[PTY error] ${msg.message}`);
           } else if (msg.type === 'exit') {
-            term.writeln('\r\n[Prozess beendet]');
+            term.writeln('\r\n[Process exited]');
           }
         } catch {
           term.write(ev.data);
@@ -66,7 +66,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ cwd, theme }) => {
       }
     };
     ws.onerror = () => {
-      term.writeln('\r\n[Terminal-Verbindung fehlgeschlagen]');
+      term.writeln('\r\n[Terminal connection failed]');
     };
 
     const encoder = new TextEncoder();

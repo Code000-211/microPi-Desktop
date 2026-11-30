@@ -133,9 +133,9 @@ func maskAPIKeyHint(providerID, rawKey string) string {
 	lower := strings.ToLower(key)
 	if lower == strings.ToLower(providerID) || lower == "ollama" || lower == "lm-studio" ||
 		lower == "llama" || lower == "llama-swap" || lower == "vllm" || lower == "local" || lower == "none" {
-		return "lokal"
+		return "local"
 	}
-	return "konfiguriert"
+	return "configured"
 }
 
 func intFromAny(v any) int {
@@ -610,7 +610,7 @@ func (s *Server) probeEndpoint(ctx context.Context, baseURL, apiType, apiKey str
 		}
 	}
 	if lastErr == "" {
-		lastErr = "Server nicht erreichbar"
+		lastErr = "Server unreachable"
 	}
 	return probeResult{
 		Reachable:         false,
@@ -641,7 +641,7 @@ func (s *Server) fetchModelsFromURL(ctx context.Context, targetURL, apiType, api
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false, fmt.Sprintf("HTTP %d von %s", resp.StatusCode, targetURL)
+		return nil, false, fmt.Sprintf("HTTP %d from %s", resp.StatusCode, targetURL)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
@@ -649,7 +649,7 @@ func (s *Server) fetchModelsFromURL(ctx context.Context, targetURL, apiType, api
 	}
 	models, ok := parseDiscoveredModels(body, ollamaTags)
 	if !ok {
-		return nil, false, "unerwartete Antwort (kein /models-JSON)"
+		return nil, false, "unexpected response (not /models JSON)"
 	}
 	return models, true, ""
 }

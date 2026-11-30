@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { HostWorktreeModal } from './HostWorktreeModal';
 
 describe('HostWorktreeModal SSH connecting state', () => {
-  it('shows Verbinde… and disables host switch buttons while connecting, then resets on settle', async () => {
+  it('shows Connecting… and disables host switch buttons while connecting, then resets on settle', async () => {
     let resolveConnect!: () => void;
     const onConnectSSHHost = vi.fn(
       () =>
@@ -22,7 +22,7 @@ describe('HostWorktreeModal SSH connecting state', () => {
           { alias: 'inference', hostName: '10.0.0.5' },
           { alias: 'arm-box', hostName: '10.0.0.6' },
         ]}
-        activeHostLabel="Lokal"
+        activeHostLabel="Local"
         onClose={vi.fn()}
         onAddWorkspace={vi.fn(async () => {})}
         onSelectWorkspace={vi.fn()}
@@ -36,22 +36,22 @@ describe('HostWorktreeModal SSH connecting state', () => {
       />,
     );
 
-    const connectButtons = screen.getAllByRole('button', { name: 'Verbinden' });
+    const connectButtons = screen.getAllByRole('button', { name: 'Connect' });
     expect(connectButtons).toHaveLength(2);
 
     fireEvent.click(connectButtons[0]);
     expect(onConnectSSHHost).toHaveBeenCalledWith('inference');
 
-    expect(screen.getByRole('button', { name: 'Verbinde…' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Verbinden' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Connecting…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled();
 
     resolveConnect();
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Verbinden' })).toHaveLength(2);
+      expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2);
     });
   });
 
-  it('marks the currently connected SSH host as Aktiv', () => {
+  it('marks the currently connected SSH host as Active', () => {
     render(
       <HostWorktreeModal
         workspaces={[]}
@@ -73,8 +73,8 @@ describe('HostWorktreeModal SSH connecting state', () => {
       />,
     );
 
-    expect(screen.getByRole('button', { name: 'Wechseln' })).toBeInTheDocument();
-    expect(screen.getByText('Aktiv')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Verbinden' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Switch' })).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
   });
 });

@@ -48,9 +48,9 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
       setCustomOpen(false);
       setCustomId('');
       setCustomKey('');
-      onToast(`API-Key für ${id} gespeichert`);
+      onToast(`Saved API key for ${id}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {
       setBusyId(null);
     }
@@ -66,9 +66,9 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
         setEditingId(null);
         setKeyInput('');
       }
-      onToast(`Gespeicherter Key für ${providerId} entfernt`);
+      onToast(`Removed stored key for ${providerId}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Entfernen fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Remove failed', 'error');
     } finally {
       setBusyId(null);
     }
@@ -78,7 +78,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
     <div>
       <div className={styles.sectionHead} style={{ marginBottom: 6 }}>
         <div className={styles.groupTitle} style={{ marginBottom: 0 }}>
-          Cloud-Provider &amp; API-Keys (~/.micropi/agent/auth.json)
+          Cloud Providers &amp; API Keys (~/.micropi/agent/auth.json)
         </div>
         <button
           type="button"
@@ -86,7 +86,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
           style={{ height: 22, fontSize: 11 }}
           onClick={() => setCustomOpen((v) => !v)}
         >
-          {customOpen ? 'Schließen' : '+ Provider-Key'}
+          {customOpen ? 'Close' : '+ Provider Key'}
         </button>
       </div>
 
@@ -98,7 +98,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
               className="dsh-input mono"
               style={{ width: 130 }}
               placeholder="provider-id"
-              aria-label="Provider-ID"
+              aria-label="Provider ID"
               value={customId}
               onChange={(e) => setCustomId(e.target.value)}
             />
@@ -106,8 +106,8 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
               type="password"
               className="dsh-input mono"
               style={{ flex: 1, minWidth: 160 }}
-              placeholder="API-Key eingeben…"
-              aria-label="API-Key"
+              placeholder="Enter API key…"
+              aria-label="API Key"
               value={customKey}
               onChange={(e) => setCustomKey(e.target.value)}
               onKeyDown={(e) => {
@@ -120,7 +120,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
               disabled={!customId.trim() || !customKey.trim() || busyId !== null}
               onClick={() => void saveKey(customId, customKey)}
             >
-              Speichern
+              Save
             </button>
           </div>
         )}
@@ -136,8 +136,8 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
                 : p.kind === 'oauth'
                   ? 'OAuth (auth.json)'
                   : 'auth.json'
-              : 'Umgebungsvariable'
-            : 'nicht konfiguriert';
+              : 'Environment variable'
+            : 'not configured';
 
           return (
             <div key={p.provider} style={{ display: 'flex', flexDirection: 'column' }}>
@@ -175,7 +175,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
                       }
                     }}
                   >
-                    {isEditing ? 'Abbrechen' : p.configured ? 'Key ändern' : 'Key setzen'}
+                    {isEditing ? 'Cancel' : p.configured ? 'Change key' : 'Set key'}
                   </button>
                   {canDeleteStored && (
                     <button
@@ -185,7 +185,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
                       disabled={isBusy}
                       onClick={() => void removeKey(p.provider)}
                     >
-                      Entfernen
+                      Remove
                     </button>
                   )}
                 </div>
@@ -206,7 +206,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
                     className="dsh-input mono"
                     style={{ flex: 1 }}
                     autoFocus
-                    placeholder={`API-Key für ${p.provider} (wird nie wieder im Klartext angezeigt)…`}
+                    placeholder={`API key for ${p.provider} (never shown in plaintext again)…`}
                     value={keyInput}
                     onChange={(e) => setKeyInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -223,7 +223,7 @@ export const CloudProvidersSection: React.FC<CloudProvidersSectionProps> = ({
                     disabled={!keyInput.trim() || isBusy}
                     onClick={() => void saveKey(p.provider, keyInput)}
                   >
-                    {isBusy ? '…' : 'Speichern'}
+                    {isBusy ? '…' : 'Save'}
                   </button>
                 </div>
               )}

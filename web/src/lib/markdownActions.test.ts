@@ -41,7 +41,7 @@ describe('handleRenderedMarkdownClick', () => {
     const container = document.createElement('div');
     container.innerHTML = `
       <div class="upi-code-block">
-        <button data-code-copy="true"><span data-copy-label="true">Kopieren</span></button>
+        <button data-code-copy="true"><span data-copy-label="true">Copy</span></button>
         <pre><code><span class="upi-code-line">const a = 1;</span><span class="upi-code-line">const b = 2;</span></code></pre>
       </div>
     `;
@@ -56,7 +56,7 @@ describe('handleRenderedMarkdownClick', () => {
     await vi.waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('const a = 1;\nconst b = 2;');
       expect(btn.dataset.copied).toBe('true');
-      expect(label.textContent).toBe('Kopiert');
+      expect(label.textContent).toBe('Copied');
     });
   });
 

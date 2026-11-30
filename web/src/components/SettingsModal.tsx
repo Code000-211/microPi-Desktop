@@ -64,15 +64,15 @@ function getNested(obj: Record<string, unknown>, path: string[]): unknown {
 
 function formatDownloads(n?: number): string {
   if (!n) return '';
-  if (n >= 1000) return `${(n / 1000).toFixed(1).replace('.', ',')}k/Wo.`;
-  return `${n}/Wo.`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k/wk`;
+  return `${n}/wk`;
 }
 
 function formatReloadSuffix(reload?: { reloaded: number; skipped: number }): string {
   if (!reload || reload.reloaded <= 0) return '';
   return reload.reloaded === 1
-    ? ' · 1 Session neu geladen'
-    : ` · ${reload.reloaded} Sessions neu geladen`;
+    ? ' · 1 session reloaded'
+    : ` · ${reload.reloaded} sessions reloaded`;
 }
 
 function kindIcon(kind?: string): React.ReactNode {
@@ -203,7 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await api.patchSettings({ settings: patch }, 'global');
       if (res.settings) setSettings(res.settings);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Einstellung fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Failed to update setting', 'error');
     }
   };
 
@@ -211,9 +211,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const effScope = promptScope === 'project' && workspace ? 'project' : 'global';
     try {
       await api.putPrompts({ system: systemText, append: appendText }, effScope, workspace?.path);
-      onToast('System-Prompt gespeichert');
+      onToast('System prompt saved');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Save failed', 'error');
     }
   };
 
@@ -223,9 +223,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const local = pkgScope === 'project' && Boolean(workspace);
       const res = await api.installPackage(source, local, workspace?.path);
       setInstalled(res.packages ?? []);
-      onToast(`${source} installiert${formatReloadSuffix(res.reload)}`);
+      onToast(`Installed ${source}${formatReloadSuffix(res.reload)}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Installation fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Install failed', 'error');
     } finally {
       setBusySource(null);
     }
@@ -236,9 +236,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const res = await api.removePackage(pkg.source, pkg.scope === 'project', workspace?.path);
       setInstalled(res.packages ?? []);
-      onToast(`${pkg.source} entfernt${formatReloadSuffix(res.reload)}`);
+      onToast(`Removed ${pkg.source}${formatReloadSuffix(res.reload)}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Entfernen fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Remove failed', 'error');
     } finally {
       setBusySource(null);
     }
@@ -250,9 +250,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await api.updatePackage(source, workspace?.path);
       setInstalled(res.packages ?? []);
       setUpdates((prev) => prev.filter((u) => u.source !== source));
-      onToast(`${source} aktualisiert${formatReloadSuffix(res.reload)}`);
+      onToast(`Updated ${source}${formatReloadSuffix(res.reload)}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Update fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Update failed', 'error');
     } finally {
       setBusySource(null);
     }
@@ -264,11 +264,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setUpdates(res.updates ?? []);
       onToast(
         res.updates?.length
-          ? `${res.updates.length} Update(s) verfügbar`
-          : 'Alle Pakete aktuell',
+          ? `${res.updates.length} update${res.updates.length === 1 ? '' : 's'} available`
+          : 'All packages up to date',
       );
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Update-Prüfung fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Update check failed', 'error');
     }
   };
 
@@ -294,9 +294,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
     >
       <div className={styles.settingsPanel}>
-        <div className={styles.titleCell}>Einstellungen</div>
+        <div className={styles.titleCell}>Settings</div>
         <div className={styles.closeCell}>
-          <button type="button" className="dsh-icon-btn" title="Schließen (Esc)" onClick={onClose}>
+          <button type="button" className="dsh-icon-btn" title="Close (Esc)" onClick={onClose}>
             <CloseIcon />
           </button>
         </div>
@@ -304,15 +304,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <nav className={`${styles.navRail} dsh-scroll`}>
           <button type="button" className={styles.navCell} data-active={String(tab === 'general')} onClick={() => setTab('general')}>
             <SlidersIcon />
-            <span>Allgemein</span>
+            <span>General</span>
           </button>
           <button type="button" className={styles.navCell} data-active={String(tab === 'models')} onClick={() => setTab('models')}>
             <ModelIcon />
-            <span>Modelle</span>
+            <span>Models</span>
           </button>
           <button type="button" className={styles.navCell} data-active={String(tab === 'prompt')} onClick={() => setTab('prompt')}>
             <PromptIcon />
-            <span>System-Prompt</span>
+            <span>System Prompt</span>
           </button>
           <button type="button" className={styles.navCell} data-active={String(tab === 'extensions')} onClick={() => setTab('extensions')}>
             <PackageIcon />
@@ -321,23 +321,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
           <button type="button" className={styles.navCell} data-active={String(tab === 'agent')} onClick={() => setTab('agent')}>
             <TerminalIcon size={14} />
-            <span>Agent & Checks</span>
+            <span>Agent &amp; Checks</span>
           </button>
           <button type="button" className={styles.navCell} data-active={String(tab === 'ssh')} onClick={() => setTab('ssh')}>
             <ServerIcon />
-            <span>Remote & Tasten</span>
+            <span>Remote &amp; Shortcuts</span>
           </button>
         </nav>
 
         <div className={`${styles.body} dsh-scroll`}>
           {tab === 'general' && (
             <div className={styles.section}>
-              <h2 className={styles.heading}>Allgemein</h2>
+              <h2 className={styles.heading}>General</h2>
               <div>
-                <div className={styles.groupTitle}>Darstellung</div>
+                <div className={styles.groupTitle}>Appearance</div>
                 <div className={styles.card}>
                   <div className={styles.row}>
-                    <div className={styles.label}>Erscheinungsbild</div>
+                    <div className={styles.label}>Theme</div>
                     <select
                       className="dsh-select"
                       value={prefs.theme ?? 'dark'}
@@ -345,15 +345,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onUpdatePrefs({ theme: e.target.value as UIPrefs['theme'] })
                       }
                     >
-                      <option value="dark">Dunkel</option>
-                      <option value="light">Hell</option>
+                      <option value="dark">Dark</option>
+                      <option value="light">Light</option>
                       <option value="system">System</option>
                     </select>
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Schriftgröße</div>
-                      <div className={styles.desc}>Skaliert Chat-Text und Antworten</div>
+                      <div className={styles.label}>Font size</div>
+                      <div className={styles.desc}>Scales chat text and responses</div>
                     </div>
                     <select
                       className="dsh-select"
@@ -367,7 +367,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </select>
                   </div>
                   <div className={styles.row}>
-                    <div className={styles.label}>Thinking-Schritte standardmäßig einklappen</div>
+                    <div className={styles.label}>Collapse thinking blocks by default</div>
                     <button
                       type="button"
                       className="dsh-switch"
@@ -381,12 +381,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div>
-                <div className={styles.groupTitle}>Desktop & Vertrauen</div>
+                <div className={styles.groupTitle}>Desktop &amp; Trust</div>
                 <div className={styles.card}>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Benachrichtigungen</div>
-                      <div className={styles.desc}>Wenn ein Agent-Turn oder Job fertig ist</div>
+                      <div className={styles.label}>Notifications</div>
+                      <div className={styles.desc}>When an agent turn or background job finishes</div>
                     </div>
                     <button
                       type="button"
@@ -401,17 +401,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Projekt-Vertrauen</div>
-                      <div className={styles.desc}>Lokale Extensions in neuen Repos laden</div>
+                      <div className={styles.label}>Project trust</div>
+                      <div className={styles.desc}>Load local extensions in new repositories</div>
                     </div>
                     <select
                       className="dsh-select"
                       value={String(settings.projectTrust ?? 'ask')}
                       onChange={(e) => void patchGlobal({ projectTrust: e.target.value })}
                     >
-                      <option value="ask">Nachfragen</option>
-                      <option value="always">Immer</option>
-                      <option value="never">Nie</option>
+                      <option value="ask">Ask</option>
+                      <option value="always">Always</option>
+                      <option value="never">Never</option>
                     </select>
                   </div>
                 </div>
@@ -421,12 +421,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'models' && (
             <div className={styles.section}>
-              <h2 className={styles.heading}>Modelle</h2>
+              <h2 className={styles.heading}>Models</h2>
               <div>
-                <div className={styles.groupTitle}>Standard</div>
+                <div className={styles.groupTitle}>Defaults</div>
                 <div className={styles.card}>
                   <div className={styles.row}>
-                    <div className={styles.label}>Standard-Modell</div>
+                    <div className={styles.label}>Default model</div>
                     <select
                       className="dsh-select"
                       style={{ maxWidth: 260 }}
@@ -440,7 +440,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                       }}
                     >
-                      <option value="">Automatisch (microPi)</option>
+                      <option value="">Automatic (microPi)</option>
                       {[...models]
                         .sort((a, b) => Number(b.available) - Number(a.available))
                         .map((m) => (
@@ -451,17 +451,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </select>
                   </div>
                   <div className={styles.row}>
-                    <div className={styles.label}>Thinking-Tiefe</div>
+                    <div className={styles.label}>Thinking level</div>
                     <select
                       className="dsh-select"
                       value={defaultThinking}
                       onChange={(e) => void patchGlobal({ defaultThinkingLevel: e.target.value })}
                     >
-                      <option value="high">Hoch</option>
-                      <option value="medium">Mittel</option>
-                      <option value="low">Niedrig</option>
+                      <option value="high">High</option>
+                      <option value="medium">Medium</option>
+                      <option value="low">Low</option>
                       <option value="minimal">Minimal</option>
-                      <option value="off">Aus</option>
+                      <option value="off">Off</option>
                     </select>
                   </div>
                 </div>
@@ -493,7 +493,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       transition: 'transform 120ms ease',
                     }}
                   />
-                  <span>Erweitert (Transport, Cache-Retention)</span>
+                  <span>Advanced (Transport, Cache Retention)</span>
                 </button>
                 {advOpen.models && (
                   <div className={styles.card} style={{ marginTop: 8 }}>
@@ -510,7 +510,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </select>
                     </div>
                     <div className={styles.row}>
-                      <div className={styles.label}>Prompt-Cache-Retention</div>
+                      <div className={styles.label}>Prompt cache retention</div>
                       <select
                         className="dsh-select"
                         value={String(settings.cacheRetention ?? 'short')}
@@ -530,7 +530,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'prompt' && (
             <div className={styles.section}>
               <div className={styles.sectionHead}>
-                <h2 className={styles.heading}>System-Prompt</h2>
+                <h2 className={styles.heading}>System Prompt</h2>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <div className={styles.scopeSwitch}>
                     <button
@@ -548,24 +548,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       data-active={String(promptScope === 'project' && Boolean(workspace))}
                       onClick={() => setPromptScope('project')}
                     >
-                      {workspace?.name ?? 'Projekt'}
+                      {workspace?.name ?? 'Project'}
                     </button>
                   </div>
                   <button type="button" className="dsh-primary-btn" onClick={() => void savePrompts()}>
-                    Speichern
+                    Save
                   </button>
                 </div>
               </div>
 
               <div>
                 <div className={styles.groupTitle}>
-                  Zusatz-Anweisungen (<span className="mono">{prompts?.appendPath ?? 'APPEND_SYSTEM.md'}</span>)
+                  Additional instructions (<span className="mono">{prompts?.appendPath ?? 'APPEND_SYSTEM.md'}</span>)
                 </div>
                 <div className={styles.cardPad}>
                   <textarea
                     className={styles.promptTextarea}
                     rows={6}
-                    placeholder="Zusätzliche Anweisungen an den µPi-Standard-Prompt anhängen…"
+                    placeholder="Append extra instructions to the default µPi system prompt…"
                     value={appendText}
                     onChange={(e) => setAppendText(e.target.value)}
                   />
@@ -575,14 +575,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <button type="button" className={styles.advToggle} onClick={() => toggleAdv('sys')}>
                   <ChevronRightIcon size={11} />
-                  <span>Standard-Prompt komplett ersetzen (SYSTEM.md)</span>
+                  <span>Replace default system prompt completely (SYSTEM.md)</span>
                 </button>
                 {advOpen.sys && (
                   <div className={styles.cardPad} style={{ marginTop: 8 }}>
                     <textarea
                       className={styles.promptTextarea}
                       rows={4}
-                      placeholder="Leer = µPi-Standard-Prompt bleibt erhalten…"
+                      placeholder="Empty = keep default µPi system prompt…"
                       value={systemText}
                       onChange={(e) => setSystemText(e.target.value)}
                     />
@@ -609,7 +609,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             onOpenRepoFile(name);
                           }}
                         >
-                          Öffnen
+                          Open
                         </button>
                       </div>
                     );
@@ -631,7 +631,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => setPkgScope(e.target.value as 'global' | 'project')}
                   >
                     <option value="global">Global</option>
-                    {workspace && <option value="project">Nur {workspace.name}</option>}
+                    {workspace && <option value="project">Only {workspace.name}</option>}
                   </select>
                   <button
                     type="button"
@@ -650,7 +650,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="text"
                     className="dsh-input mono"
                     style={{ flex: 1 }}
-                    placeholder="npm:pkg, git:https://…, oder lokaler Pfad"
+                    placeholder="npm:pkg, git:https://…, or local path"
                     value={customUrl}
                     onChange={(e) => setCustomUrl(e.target.value)}
                     onKeyDown={(e) => {
@@ -672,7 +672,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setCustomUrlOpen(false);
                     }}
                   >
-                    Installieren
+                    Install
                   </button>
                 </div>
               )}
@@ -694,7 +694,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                     onClick={() => setExtTab('discover')}
                   >
-                    pi.dev Katalog
+                    pi.dev Catalog
                   </button>
                   <button
                     type="button"
@@ -711,7 +711,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                     onClick={() => setExtTab('installed')}
                   >
-                    Installiert ({installed.length})
+                    Installed ({installed.length})
                   </button>
                 </div>
                 <button
@@ -726,7 +726,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }}
                   onClick={() => void checkUpdates()}
                 >
-                  Updates prüfen
+                  Check updates
                 </button>
               </div>
 
@@ -738,7 +738,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <input
                         type="text"
                         className={styles.extSearchInput}
-                        placeholder="Auf pi.dev suchen…"
+                        placeholder="Search on pi.dev…"
                         value={pkgQuery}
                         onChange={(e) => setPkgQuery(e.target.value)}
                       />
@@ -752,7 +752,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           data-selected={String(pkgKind === k)}
                           onClick={() => setPkgKind(k)}
                         >
-                          {k === 'all' ? 'Alle' : k === 'extension' ? 'Ext' : k[0].toUpperCase() + k.slice(1)}
+                          {k === 'all' ? 'All' : k === 'extension' ? 'Ext' : k[0].toUpperCase() + k.slice(1)}
                         </button>
                       ))}
                     </div>
@@ -760,11 +760,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   {catalogLoading ? (
                     <div style={{ padding: 20, textAlign: 'center', fontSize: 12, color: 'var(--ink-tertiary)' }}>
-                      Durchsuche pi.dev…
+                      Searching pi.dev…
                     </div>
                   ) : catalog.length === 0 ? (
                     <div style={{ padding: 20, textAlign: 'center', fontSize: 12, color: 'var(--ink-tertiary)' }}>
-                      Kein Paket gefunden.
+                      No packages found.
                     </div>
                   ) : (
                     <div>
@@ -792,7 +792,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div style={{ flex: 'none' }}>
                               {isInst ? (
                                 <span style={{ fontSize: 11.5, color: 'var(--green)', padding: '0 6px' }}>
-                                  Installiert
+                                  Installed
                                 </span>
                               ) : (
                                 <button
@@ -802,7 +802,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   disabled={busySource === source}
                                   onClick={() => void installSource(source)}
                                 >
-                                  {busySource === source ? '…' : 'Installieren'}
+                                  {busySource === source ? '…' : 'Install'}
                                 </button>
                               )}
                             </div>
@@ -816,7 +816,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   {installed.length === 0 ? (
                     <div style={{ padding: 20, textAlign: 'center', fontSize: 12, color: 'var(--ink-tertiary)' }}>
-                      Noch keine Pi-Pakete installiert.
+                      No Pi packages installed yet.
                     </div>
                   ) : (
                     installed.map((pkg) => {
@@ -854,7 +854,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               disabled={busySource === pkg.source}
                               onClick={() => void removeSource(pkg)}
                             >
-                              Entfernen
+                              Remove
                             </button>
                           </div>
                         </div>
@@ -868,14 +868,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'agent' && (
             <div className={styles.section}>
-              <h2 className={styles.heading}>Agent & Checks</h2>
+              <h2 className={styles.heading}>Agent &amp; Checks</h2>
               <div>
-                <div className={styles.groupTitle}>Automatik</div>
+                <div className={styles.groupTitle}>Automation</div>
                 <div className={styles.card}>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Hintergrund-Compiler-Checks</div>
-                      <div className={styles.desc}>Go, Rust, TS, Python, C/C++ und radisa</div>
+                      <div className={styles.label}>Background compiler checks</div>
+                      <div className={styles.desc}>Go, Rust, TS, Python, C/C++, and radisa</div>
                     </div>
                     <button
                       type="button"
@@ -888,8 +888,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Auto-Kompaktierung</div>
-                      <div className={styles.desc}>Compaction-Ahead und Tool-Result-Pruning</div>
+                      <div className={styles.label}>Auto compaction</div>
+                      <div className={styles.desc}>Compaction-ahead and tool-result pruning</div>
                     </div>
                     <button
                       type="button"
@@ -904,10 +904,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div>
-                <div className={styles.groupTitle}>Shell & Medien</div>
+                <div className={styles.groupTitle}>Shell &amp; Media</div>
                 <div className={styles.card}>
                   <div className={styles.row}>
-                    <div className={styles.label}>Standard-Shell</div>
+                    <div className={styles.label}>Default shell</div>
                     <input
                       type="text"
                       className="dsh-input mono"
@@ -917,7 +917,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </div>
                   <div className={styles.row}>
-                    <div className={styles.label}>Bilder automatisch skalieren</div>
+                    <div className={styles.label}>Auto-resize images</div>
                     <button
                       type="button"
                       className="dsh-switch"
@@ -935,8 +935,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className={styles.card}>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Max. parallele Subagents</div>
-                      <div className={styles.desc}>Gleichzeitig laufende Subagents pro Session</div>
+                      <div className={styles.label}>Max concurrent subagents</div>
+                      <div className={styles.desc}>Subagents running in parallel per session</div>
                     </div>
                     <input
                       type="number"
@@ -954,8 +954,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>Max. Verschachtelungstiefe</div>
-                      <div className={styles.desc}>Sentinel → Orchestrator → Worker (Standard: 3)</div>
+                      <div className={styles.label}>Max nesting depth</div>
+                      <div className={styles.desc}>Sentinel → Orchestrator → Worker (default: 3)</div>
                     </div>
                     <input
                       type="number"
@@ -973,7 +973,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   {(['fast', 'balanced', 'strong'] as const).map((tier) => (
                     <div key={tier} className={styles.row}>
-                      <div className={styles.label}>Modell-Tier: {tier}</div>
+                      <div className={styles.label}>Model tier: {tier}</div>
                       <select
                         className="dsh-select"
                         style={{ maxWidth: 220 }}
@@ -984,7 +984,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           })
                         }
                       >
-                        <option value="">Von Session erben (inherit)</option>
+                        <option value="">Inherit from session</option>
                         {[...models]
                           .sort((a, b) => Number(b.available) - Number(a.available))
                           .map((m) => (
@@ -1007,7 +1007,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       transition: 'transform 120ms ease',
                     }}
                   />
-                  <span>Rollen-Overrides (Sentinel, Orchestrator, Worker, Challenger, Verifier)</span>
+                  <span>Role overrides (Sentinel, Orchestrator, Worker, Challenger, Verifier)</span>
                 </button>
                 {advOpen.subagentRoles && (
                   <div className={styles.card} style={{ marginTop: 8 }}>
@@ -1026,7 +1026,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 })
                               }
                             >
-                              <option value="">Standard (inherit)</option>
+                              <option value="">Default (inherit)</option>
                               <option value="fast">Tier: fast</option>
                               <option value="balanced">Tier: balanced</option>
                               <option value="strong">Tier: strong</option>
@@ -1069,8 +1069,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className={styles.card}>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>/goal Max. Runden</div>
-                      <div className={styles.desc}>Pausiert autonomes /goal nach dieser Rundenzahl</div>
+                      <div className={styles.label}>/goal max rounds</div>
+                      <div className={styles.desc}>Pauses autonomous /goal after this many rounds</div>
                     </div>
                     <input
                       type="number"
@@ -1088,8 +1088,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>/goal Max. Dauer (Min.) / Kosten (USD)</div>
-                      <div className={styles.desc}>0 = unbegrenzt</div>
+                      <div className={styles.label}>/goal max duration (min) / cost (USD)</div>
+                      <div className={styles.desc}>0 = unlimited</div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <input
@@ -1097,7 +1097,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         min={0}
                         className="dsh-input mono"
                         style={{ width: 70 }}
-                        title="Max. Dauer in Minuten"
+                        title="Max duration in minutes"
                         defaultValue={Number(getNested(settings, ['workflows', 'goal', 'maxDurationMin']) ?? 0)}
                         onBlur={(e) =>
                           void patchGlobal({
@@ -1111,7 +1111,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         step="0.5"
                         className="dsh-input mono"
                         style={{ width: 70 }}
-                        title="Max. Kosten in USD"
+                        title="Max cost in USD"
                         defaultValue={Number(getNested(settings, ['workflows', 'goal', 'maxCostUSD']) ?? 0)}
                         onBlur={(e) =>
                           void patchGlobal({
@@ -1123,8 +1123,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>/goal Verifier-Subagent</div>
-                      <div className={styles.desc}>Unabhängige Prüfung vor goal_complete</div>
+                      <div className={styles.label}>/goal verifier subagent</div>
+                      <div className={styles.desc}>Independent check before goal_complete</div>
                     </div>
                     <button
                       type="button"
@@ -1146,8 +1146,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>/teamwork Watchdog (Heartbeat / Stall Sek.)</div>
-                      <div className={styles.desc}>Überwachung und Neustart hängender Orchestratoren</div>
+                      <div className={styles.label}>/teamwork watchdog (heartbeat / stall sec)</div>
+                      <div className={styles.desc}>Monitors and restarts stalled orchestrators</div>
                     </div>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <input
@@ -1155,7 +1155,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         min={10}
                         className="dsh-input mono"
                         style={{ width: 70 }}
-                        title="Heartbeat Intervall (Sek.)"
+                        title="Heartbeat interval (sec)"
                         defaultValue={Number(getNested(settings, ['workflows', 'teamwork', 'heartbeatSec']) ?? 45)}
                         onBlur={(e) =>
                           void patchGlobal({
@@ -1168,7 +1168,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         min={30}
                         className="dsh-input mono"
                         style={{ width: 70 }}
-                        title="Stall-Timeout (Sek.)"
+                        title="Stall timeout (sec)"
                         defaultValue={Number(getNested(settings, ['workflows', 'teamwork', 'stallSec']) ?? 300)}
                         onBlur={(e) =>
                           void patchGlobal({
@@ -1180,8 +1180,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <div className={styles.row}>
                     <div>
-                      <div className={styles.label}>/deep Challenger-Critic-Pass</div>
-                      <div className={styles.desc}>Gegencheck durch unabhängigen Critic-Subagent</div>
+                      <div className={styles.label}>/deep challenger critic pass</div>
+                      <div className={styles.desc}>Cross-check by an independent critic subagent</div>
                     </div>
                     <button
                       type="button"
@@ -1206,12 +1206,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <button type="button" className={styles.advToggle} onClick={() => toggleAdv('agent')}>
                   <ChevronRightIcon size={11} />
-                  <span>Erweitert (Steering, Follow-Up, Compaction-Tokens)</span>
+                  <span>Advanced (Steering, Follow-up, Compaction Tokens)</span>
                 </button>
                 {advOpen.agent && (
                   <div className={styles.card} style={{ marginTop: 8 }}>
                     <div className={styles.row}>
-                      <div className={styles.label}>Steering-Modus</div>
+                      <div className={styles.label}>Steering mode</div>
                       <select
                         className="dsh-select"
                         value={String(settings.steeringMode ?? 'one-at-a-time')}
@@ -1222,7 +1222,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </select>
                     </div>
                     <div className={styles.row}>
-                      <div className={styles.label}>Follow-Up-Modus</div>
+                      <div className={styles.label}>Follow-up mode</div>
                       <select
                         className="dsh-select"
                         value={String(settings.followUpMode ?? 'one-at-a-time')}
@@ -1233,7 +1233,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </select>
                     </div>
                     <div className={styles.row}>
-                      <div className={styles.label}>Compaction Reserve-Tokens</div>
+                      <div className={styles.label}>Compaction reserve tokens</div>
                       <input
                         type="number"
                         className="dsh-input mono"
@@ -1254,13 +1254,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'ssh' && (
             <div className={styles.section}>
-              <h2 className={styles.heading}>Remote & Tasten</h2>
+              <h2 className={styles.heading}>Remote &amp; Shortcuts</h2>
               <div>
-                <div className={styles.groupTitle}>SSH-Hosts (~/.ssh/config)</div>
+                <div className={styles.groupTitle}>SSH Hosts (~/.ssh/config)</div>
                 <div className={styles.card}>
                   {sshHosts.length === 0 ? (
                     <div className={styles.row}>
-                      <div className={styles.desc}>Keine konkreten Host-Einträge in ~/.ssh/config gefunden.</div>
+                      <div className={styles.desc}>No explicit host entries found in ~/.ssh/config.</div>
                     </div>
                   ) : (
                     sshHosts.map((h) => (
@@ -1282,7 +1282,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             onOpenHostModal();
                           }}
                         >
-                          Verbinden
+                          Connect
                         </button>
                       </div>
                     ))
@@ -1293,7 +1293,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <div className={styles.sectionHead} style={{ marginBottom: 6 }}>
                   <div className={styles.groupTitle} style={{ margin: 0 }}>
-                    Tastenkürzel (keybindings.json)
+                    Keyboard Shortcuts (keybindings.json)
                   </div>
                   <button
                     type="button"
@@ -1304,7 +1304,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onSaveKeybindings(DEFAULT_KEYBINDINGS);
                     }}
                   >
-                    Standard
+                    Reset
                   </button>
                 </div>
                 <div className={styles.card}>

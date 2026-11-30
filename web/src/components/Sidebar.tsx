@@ -81,7 +81,7 @@ function relativeTime(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
   const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
-  if (diffMin < 1) return 'jetzt';
+  if (diffMin < 1) return 'now';
   if (diffMin < 60) return `${diffMin}m`;
   const diffH = Math.floor(diffMin / 60);
   if (diffH < 24) return `${diffH}h`;
@@ -93,7 +93,7 @@ function sessionLabel(s: SessionSummary): string {
   if (s.firstMessage && s.firstMessage !== '(no messages)') {
     return s.firstMessage.slice(0, 64);
   }
-  return s.messageCount === 0 ? 'Neue Session' : s.id.slice(0, 8);
+  return s.messageCount === 0 ? 'New session' : s.id.slice(0, 8);
 }
 
 function sortSessions(list: SessionSummary[]): SessionSummary[] {
@@ -367,7 +367,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               title={opts?.showCwdTitle ? `${sess.cwd}\n${label}` : label}
             >
               {sess.pinned && !opts?.archived && (
-                <span className={styles.pinBadge} title="Angepinnt">
+                <span className={styles.pinBadge} title="Pinned">
                   <PinIcon size={10.5} filled />
                 </span>
               )}
@@ -387,8 +387,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               <button
                 type="button"
                 className={styles.rowActionBtn}
-                title={sess.archived ? 'Aus Archiv holen' : 'Archivieren'}
-                aria-label={sess.archived ? 'Aus Archiv holen' : 'Archivieren'}
+                title={sess.archived ? 'Unarchive' : 'Archive'}
+                aria-label={sess.archived ? 'Unarchive' : 'Archive'}
                 onClick={(e) => {
                   e.stopPropagation();
                   void onUpdateSessionMeta(sess.id, { archived: !sess.archived });
@@ -400,8 +400,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                 type="button"
                 className={styles.rowActionBtn}
                 data-pinned={String(Boolean(sess.pinned))}
-                title={sess.pinned ? 'Loslösen' : 'Anpinnen'}
-                aria-label={sess.pinned ? 'Loslösen' : 'Anpinnen'}
+                title={sess.pinned ? 'Unpin' : 'Pin'}
+                aria-label={sess.pinned ? 'Unpin' : 'Pin'}
                 onClick={(e) => {
                   e.stopPropagation();
                   void onUpdateSessionMeta(sess.id, { pinned: !sess.pinned });
@@ -417,8 +417,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                 data-menu-trigger="true"
                 aria-haspopup="menu"
                 aria-expanded={isMenuOpen}
-                title="Session-Optionen"
-                aria-label="Session-Optionen"
+                title="Session options"
+                aria-label="Session options"
                 onClick={(e) => handleOpenMenu('session', sess.id, e)}
               >
                 <MoreVerticalIcon size={13} />
@@ -443,8 +443,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           <input
             type="text"
             className={styles.sidebarFilterInput}
-            placeholder="Sessions filtern…"
-            aria-label="Sessions filtern"
+            placeholder="Filter sessions…"
+            aria-label="Filter sessions"
             value={filterQuery}
             onChange={(e) => setFilterQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -458,8 +458,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <button
               type="button"
               className={styles.sidebarFilterClear}
-              title="Filter leeren"
-              aria-label="Filter leeren"
+              title="Clear filter"
+              aria-label="Clear filter"
               onClick={() => setFilterQuery('')}
             >
               <CloseIcon size={10.5} />
@@ -478,14 +478,14 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             archiveTotal === 0 && (
               <div className={styles.emptyHint}>
                 {isFiltering ? (
-                  <>Keine Treffer für „{filterQuery.trim()}“.</>
+                  <>No matches for "{filterQuery.trim()}".</>
                 ) : (
                   <>
-                    Noch kein Repository hinzugefügt.
+                    No workspace added yet.
                     <div style={{ marginTop: 8 }}>
                       <button type="button" className="dsh-chip" onClick={onOpenHostModal}>
                         <PlusIcon size={12} />
-                        <span>Workspace hinzufügen</span>
+                        <span>Add workspace</span>
                       </button>
                     </div>
                   </>
@@ -540,7 +540,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                         className={styles.projToggle}
                         aria-expanded={!collapsed}
                         onClick={() => toggleGroup(ws.id)}
-                        title={collapsed ? `${ws.path} (aufklappen)` : `${ws.path} (zuklappen)`}
+                        title={collapsed ? `${ws.path} (expand)` : `${ws.path} (collapse)`}
                         style={isHighlighted ? { color: 'var(--ink-primary)' } : undefined}
                       >
                         <span className={styles.projIconWrap}>
@@ -549,7 +549,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                         </span>
                         <span className={styles.projName}>{ws.name}</span>
                         {ws.pinned && (
-                          <span className={styles.pinBadge} title="Angepinnt">
+                          <span className={styles.pinBadge} title="Pinned">
                             <PinIcon size={10.5} filled />
                           </span>
                         )}
@@ -568,8 +568,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                           type="button"
                           className={styles.rowActionBtn}
                           disabled={creatingSession}
-                          title={`Neue Session in ${ws.name}`}
-                          aria-label={`Neue Session in ${ws.name}`}
+                          title={`New session in ${ws.name}`}
+                          aria-label={`New session in ${ws.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             expandGroup(ws.id);
@@ -586,8 +586,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                           data-menu-trigger="true"
                           aria-haspopup="menu"
                           aria-expanded={isMenuOpen}
-                          title={`Projekt-Optionen (${ws.name})`}
-                          aria-label={`Projekt-Optionen (${ws.name})`}
+                          title={`Project options (${ws.name})`}
+                          aria-label={`Project options (${ws.name})`}
                           onClick={(e) => handleOpenMenu('workspace', ws.id, e)}
                         >
                           <MoreVerticalIcon size={13} />
@@ -611,15 +611,15 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                   onClick={() => toggleGroup(UNGROUPED_KEY)}
                   title={
                     ungroupedCollapsed
-                      ? 'Weitere Sessions aufklappen'
-                      : 'Weitere Sessions zuklappen'
+                      ? 'Expand other sessions'
+                      : 'Collapse other sessions'
                   }
                 >
                   <span className={styles.projIconWrap}>
                     <FolderIcon className={styles.folderIdle} />
                     <ChevronDownIcon className={styles.chevHover} />
                   </span>
-                  <span className={styles.projName}>Weitere Sessions</span>
+                  <span className={styles.projName}>Other sessions</span>
                   {ungroupedCollapsed && ungroupedRunning && (
                     <span
                       className={`${styles.dot} dot-live`}
@@ -646,13 +646,13 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                   className={styles.projToggle}
                   aria-expanded={effectiveArchiveOpen}
                   onClick={() => setArchiveOpen((v) => !v)}
-                  title={effectiveArchiveOpen ? 'Archiv zuklappen' : 'Archiv aufklappen'}
+                  title={effectiveArchiveOpen ? 'Collapse archive' : 'Expand archive'}
                 >
                   <span className={styles.projIconWrap}>
                     <ArchiveIcon size={12.5} className={styles.folderIdle} />
                     <ChevronDownIcon className={styles.chevHover} />
                   </span>
-                  <span className={styles.projName}>Archiv</span>
+                  <span className={styles.projName}>Archive</span>
                   <span className={styles.projCount}>{archiveTotal}</span>
                 </button>
               </div>
@@ -661,7 +661,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                 <>
                   {grouped.archivedWorkspaces.length > 0 && (
                     <>
-                      <div className={styles.archiveSubLabel}>Projekte</div>
+                      <div className={styles.archiveSubLabel}>Projects</div>
                       {grouped.archivedWorkspaces.map((ws) => {
                         const list = grouped.byWorkspace.get(ws.id) ?? [];
                         const isMenuOpen =
@@ -677,7 +677,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                               type="button"
                               className={styles.projToggle}
                               onClick={() => void onUpdateWorkspace(ws.id, { archived: false })}
-                              title={`${ws.path} — klicken zum Wiederherstellen`}
+                              title={`${ws.path} — click to restore`}
                             >
                               <span className={styles.projIconWrap}>
                                 <FolderIcon size={12.5} />
@@ -691,8 +691,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                               <button
                                 type="button"
                                 className={styles.rowActionBtn}
-                                title="Aus Archiv holen"
-                                aria-label="Aus Archiv holen"
+                                title="Unarchive"
+                                aria-label="Unarchive"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void onUpdateWorkspace(ws.id, { archived: false });
@@ -708,8 +708,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                                 data-menu-trigger="true"
                                 aria-haspopup="menu"
                                 aria-expanded={isMenuOpen}
-                                title={`Projekt-Optionen (${ws.name})`}
-                                aria-label={`Projekt-Optionen (${ws.name})`}
+                                title={`Project options (${ws.name})`}
+                                aria-label={`Project options (${ws.name})`}
                                 onClick={(e) => handleOpenMenu('workspace', ws.id, e)}
                               >
                                 <MoreVerticalIcon size={13} />
@@ -742,7 +742,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             type="button"
             className={styles.footerHostBtn}
             onClick={onOpenHostModal}
-            title={`Agent-Verzeichnis: ${agentDir}`}
+            title={`Agent directory: ${agentDir}`}
           >
             <FolderIcon size={12.5} />
             <span className={styles.footerHostText}>{shortAgentDir}</span>
@@ -750,7 +750,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           <button
             type="button"
             className="dsh-icon-btn"
-            title="Einstellungen"
+            title="Settings"
             onClick={onOpenSettings}
           >
             <GearIcon size={13.5} />
@@ -782,7 +782,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               <span className={styles.contextMenuItemIcon}>
                 <PlusIcon size={13} />
               </span>
-              <span>Neue Session</span>
+              <span>New session</span>
             </button>
           )}
           <button
@@ -797,7 +797,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <PinIcon size={13} filled={Boolean(menuWorkspace.pinned)} />
             </span>
-            <span>{menuWorkspace.pinned ? 'Loslösen' : 'Anpinnen'}</span>
+            <span>{menuWorkspace.pinned ? 'Unpin' : 'Pin'}</span>
           </button>
           <button
             type="button"
@@ -808,7 +808,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <EditIcon size={13} />
             </span>
-            <span>Umbenennen</span>
+            <span>Rename</span>
           </button>
 
           <div className={styles.contextMenuSep} />
@@ -839,7 +839,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <PromptIcon size={13} />
             </span>
-            <span>Projekt-Prompt…</span>
+            <span>Project prompt…</span>
           </button>
           <button
             type="button"
@@ -853,7 +853,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <PackageIcon size={13} />
             </span>
-            <span>Projekt-Extensions…</span>
+            <span>Project extensions…</span>
           </button>
 
           <div className={styles.contextMenuSep} />
@@ -870,7 +870,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <ArchiveIcon size={13} />
             </span>
-            <span>{menuWorkspace.archived ? 'Aus Archiv holen' : 'Archivieren'}</span>
+            <span>{menuWorkspace.archived ? 'Unarchive' : 'Archive'}</span>
           </button>
           <button
             type="button"
@@ -884,7 +884,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <TrashIcon size={13} />
             </span>
-            <span>Aus Liste entfernen</span>
+            <span>Remove from list</span>
           </button>
         </div>
       )}
@@ -905,7 +905,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <EditIcon size={13} />
             </span>
-            <span>Umbenennen</span>
+            <span>Rename</span>
           </button>
           <button
             type="button"
@@ -919,7 +919,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <PinIcon size={13} filled={Boolean(menuSession.pinned)} />
             </span>
-            <span>{menuSession.pinned ? 'Loslösen' : 'Anpinnen'}</span>
+            <span>{menuSession.pinned ? 'Unpin' : 'Pin'}</span>
           </button>
           <button
             type="button"
@@ -933,7 +933,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <ArchiveIcon size={13} />
             </span>
-            <span>{menuSession.archived ? 'Aus Archiv holen' : 'Archivieren'}</span>
+            <span>{menuSession.archived ? 'Unarchive' : 'Archive'}</span>
           </button>
 
           <div className={styles.contextMenuSep} />
@@ -944,10 +944,10 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             disabled={menuSession.readOnly}
             title={
               menuSession.readOnly
-                ? 'Im upi-CLI aktiv — erst übernehmen oder CLI schließen'
+                ? 'Active in upi CLI — take over or close CLI first'
                 : confirmDeleteId === menuSession.id
-                  ? 'Erneut klicken zum endgültigen Löschen'
-                  : 'Session endgültig löschen'
+                  ? 'Click again to permanently delete'
+                  : 'Permanently delete session'
             }
             className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
             style={menuSession.readOnly ? { opacity: 0.45, cursor: 'default' } : undefined}
@@ -965,7 +965,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             <span className={styles.contextMenuItemIcon}>
               <TrashIcon size={13} />
             </span>
-            <span>{confirmDeleteId === menuSession.id ? 'Wirklich löschen?' : 'Löschen'}</span>
+            <span>{confirmDeleteId === menuSession.id ? 'Confirm delete?' : 'Delete'}</span>
           </button>
         </div>
       )}

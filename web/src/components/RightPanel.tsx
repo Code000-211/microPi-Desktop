@@ -297,7 +297,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       setFileContent(res.content);
       setSavedContent(res.content);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Datei konnte nicht geladen werden', 'error');
+      onToast(err instanceof Error ? err.message : 'Failed to load file', 'error');
     }
   };
 
@@ -308,9 +308,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       await api.writeFile(workspaceId, openFilePath, fileContent, worktreePath);
       setSavedContent(fileContent);
       onRefreshDiff();
-      onToast(`${openFilePath} gespeichert`);
+      onToast(`Saved ${openFilePath}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {
       setSaving(false);
     }
@@ -323,7 +323,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       await api.gitStage(workspaceId, paths, worktreePath);
       onRefreshDiff();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Stage fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Stage failed', 'error');
     } finally {
       setGitBusy(false);
     }
@@ -336,7 +336,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       await api.gitUnstage(workspaceId, paths, worktreePath);
       onRefreshDiff();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unstage fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Unstage failed', 'error');
     } finally {
       setGitBusy(false);
     }
@@ -349,9 +349,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       await api.gitDiscard(workspaceId, [path], worktreePath);
       setConfirmDiscardPath(null);
       onRefreshDiff();
-      onToast(`${path} verworfen`);
+      onToast(`Discarded ${path}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Verwerfen fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Discard failed', 'error');
     } finally {
       setGitBusy(false);
     }
@@ -369,9 +369,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       setCommitMsg('');
       setStagedOnly(false);
       onRefreshDiff();
-      onToast(effectiveStagedOnly ? 'Gestagete Änderungen committet' : 'Commit erstellt');
+      onToast(effectiveStagedOnly ? 'Committed staged changes' : 'Commit created');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Commit fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Commit failed', 'error');
     } finally {
       setCommitting(false);
     }
@@ -382,9 +382,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     setGitBusy(true);
     try {
       const res = await api.gitPush(workspaceId, { setUpstream: true }, worktreePath);
-      onToast(`Gepusht (${res.remote}/${res.branch})`);
+      onToast(`Pushed (${res.remote}/${res.branch})`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Push fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Push failed', 'error');
     } finally {
       setGitBusy(false);
     }
@@ -446,24 +446,24 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
   const toolbarLabel =
     activeTab === 'diff'
-      ? currentDiff?.path || (isGitRepo ? 'Keine Änderungen' : 'Kein Git-Repository')
+      ? currentDiff?.path || (isGitRepo ? 'No changes' : 'Not a Git repository')
       : activeTab === 'files'
         ? openFilePath || (treePath ? `/${treePath}` : '/')
         : activeTab === 'jobs'
           ? agents.length > 0
-            ? `${agents.length} Subagent${agents.length === 1 ? '' : 's'} · ${bashJobs.length} Bash-Jobs`
+            ? `${agents.length} Subagent${agents.length === 1 ? '' : 's'} · ${bashJobs.length} Bash job${bashJobs.length === 1 ? '' : 's'}`
             : checksEffectiveEnabled
               ? checksEffectiveBusy
-                ? 'Compiler-Checks laufen…'
+                ? 'Running compiler checks…'
                 : checkErrors > 0
-                  ? `${checkErrors} Fehler in Checks`
-                  : 'Compiler-Checks aktiv'
+                  ? `${checkErrors} check ${checkErrors === 1 ? 'error' : 'errors'}`
+                  : 'Compiler checks active'
               : 'Agent & Job Hub'
           : activeTab === 'workflow'
             ? workflow?.activeMode
-              ? `Aktiver Modus: /${workflow.activeMode}`
+              ? `Active mode: /${workflow.activeMode}`
               : workflow?.deepReasoning
-                ? 'Deep Reasoning aktiv'
+                ? 'Deep Reasoning active'
                 : 'Workflows (Plan / Goal / Teamwork)'
             : cwd || '~';
 
@@ -472,7 +472,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
       <div
         className={styles.resizeHandle}
         data-dragging={String(dragWidth !== null)}
-        title="Breite anpassen (Doppelklick: Standard)"
+        title="Resize panel (double-click to reset)"
         onPointerDown={startResize}
         onDoubleClick={() => onResizeWidth?.(DEFAULT_PANEL_WIDTH)}
       />
@@ -494,7 +494,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
             data-active={String(activeTab === 'files')}
             onClick={() => onSelectTab('files')}
           >
-            Dateien
+            Files
           </button>
           <span className={styles.tabSep} />
           <button
@@ -535,7 +535,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
             Terminal
           </button>
         </div>
-        <button type="button" className="dsh-icon-btn" title="Panel schließen" onClick={onClose}>
+        <button type="button" className="dsh-icon-btn" title="Close panel" onClick={onClose}>
           <CloseIcon size={13} />
         </button>
       </div>
@@ -567,7 +567,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               style={{ height: 22, fontSize: 11.5 }}
               onClick={onRefreshDiff}
             >
-              Neu laden
+              Reload
             </button>
           )}
           {activeTab === 'files' && openFilePath && (
@@ -578,7 +578,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                 style={{ height: 22, fontSize: 11.5 }}
                 onClick={() => setOpenFilePath(null)}
               >
-                Baum
+                Tree
               </button>
               <button
                 type="button"
@@ -587,7 +587,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                 disabled={!dirty || saving}
                 onClick={() => void saveFile()}
               >
-                {saving ? '…' : 'Speichern'}
+                {saving ? '…' : 'Save'}
               </button>
             </>
           )}
@@ -613,7 +613,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     {f.staged && (
                       <span
                         className={`${styles.diffStageBadge} ${styles.diffStageBadgeStaged}`}
-                        title="Gestaged"
+                        title="Staged"
                       >
                         S
                       </span>
@@ -621,7 +621,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     {(f.unstaged || f.untracked) && (
                       <span
                         className={`${styles.diffStageBadge} ${styles.diffStageBadgeUnstaged}`}
-                        title={f.untracked ? 'Ungetrackt' : 'Ungestaged'}
+                        title={f.untracked ? 'Untracked' : 'Unstaged'}
                       >
                         {f.untracked ? '?' : 'U'}
                       </span>
@@ -668,7 +668,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                           disabled={gitBusy}
                           onClick={() => void runDiscard(currentDiff.path)}
                         >
-                          Wirklich verwerfen?
+                          Confirm discard?
                         </button>
                         <button
                           type="button"
@@ -677,7 +677,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                           disabled={gitBusy}
                           onClick={() => setConfirmDiscardPath(null)}
                         >
-                          Abbrechen
+                          Cancel
                         </button>
                       </>
                     ) : (
@@ -686,11 +686,11 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         className="dsh-chip"
                         style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
                         disabled={gitBusy}
-                        title="Änderungen an dieser Datei verwerfen"
+                        title="Discard changes to this file"
                         onClick={() => setConfirmDiscardPath(currentDiff.path)}
                       >
                         <UndoIcon size={11} />
-                        <span>Verwerfen</span>
+                        <span>Discard</span>
                       </button>
                     )
                   )}
@@ -704,7 +704,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       disabled={gitBusy}
                       onClick={() => void runStage()}
                     >
-                      Alle stagen
+                      Stage all
                     </button>
                   )}
                   {hasStagedFiles && (
@@ -715,7 +715,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       disabled={gitBusy}
                       onClick={() => void runUnstage()}
                     >
-                      Alle unstagen
+                      Unstage all
                     </button>
                   )}
                 </div>
@@ -726,10 +726,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               {!currentDiff ? (
                 <div className={styles.emptyPane}>
                   {!workspaceId
-                    ? 'Kein Workspace aktiv.'
+                    ? 'No active workspace.'
                     : !isGitRepo
-                      ? 'Kein Git-Repository — Dateien, docsearch und Terminal sind verfügbar.'
-                      : 'Arbeitsverzeichnis ist sauber.'}
+                      ? 'Not a Git repository — Files, docsearch, and Terminal are available.'
+                      : 'Working tree is clean.'}
                 </div>
               ) : (
                 <div className={styles.diffLines}>
@@ -751,7 +751,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       <div
                         key={idx}
                         className={cls}
-                        title="Klick fügt Datei:Zeile in den Composer ein"
+                        title="Click to insert file:line into composer"
                         onClick={() => {
                           if (line.lineNo) {
                             onInsertRef(`${currentDiff.path}:${line.lineNo}`);
@@ -781,7 +781,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     type="text"
                     className="dsh-input"
                     style={{ flex: 1 }}
-                    placeholder={effectiveStagedOnly ? 'Commit-Nachricht (nur gestaged)…' : 'Commit-Nachricht…'}
+                    placeholder={effectiveStagedOnly ? 'Commit message (staged only)…' : 'Commit message…'}
                     value={commitMsg}
                     onChange={(e) => setCommitMsg(e.target.value)}
                     onKeyDown={(e) => {
@@ -806,10 +806,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       data-on={String(effectiveStagedOnly)}
                       onClick={() => setStagedOnly((v) => !v)}
                     >
-                      {effectiveStagedOnly ? 'Nur gestaged aktiv' : 'Nur gestaged committen'}
+                      {effectiveStagedOnly ? 'Staged only active' : 'Commit staged only'}
                     </button>
                     <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                      {diffFiles.filter((f) => f.staged).length} / {diffFiles.length} gestaged
+                      {diffFiles.filter((f) => f.staged).length} / {diffFiles.length} staged
                     </span>
                   </div>
                 )}
@@ -824,7 +824,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     className="dsh-chip"
                     style={{ height: 23, fontSize: 11.5 }}
                     disabled={gitBusy}
-                    title="Aktuellen Branch zum Remote pushen"
+                    title="Push current branch to remote"
                     onClick={() => void runPush()}
                   >
                     <UploadIcon size={11.5} />
@@ -836,11 +836,11 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       className="dsh-chip"
                       style={{ height: 23, fontSize: 11.5, color: 'var(--accent)' }}
                       disabled={gitBusy}
-                      title="Worktree-Branch in Basis-Repo mergen"
+                      title="Merge worktree branch into base repository"
                       onClick={() => void runMerge()}
                     >
                       <MergeIcon size={11.5} />
-                      <span>Worktree mergen</span>
+                      <span>Merge worktree</span>
                     </button>
                   )}
                 </div>
@@ -862,7 +862,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     type="text"
                     className="dsh-input"
                     style={{ flex: 1, border: 0, background: 'transparent', padding: 0 }}
-                    placeholder="Mit docsearch im Projekt suchen…"
+                    placeholder="Search project with docsearch…"
                     value={searchQ}
                     onChange={(e) => setSearchQ(e.target.value)}
                   />
@@ -884,10 +884,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
                 <div className={`${styles.scrollBody} dsh-scroll`}>
                   {!workspaceId ? (
-                    <div className={styles.emptyPane}>Kein Workspace aktiv.</div>
+                    <div className={styles.emptyPane}>No active workspace.</div>
                   ) : searchHits !== null ? (
                     searchHits.length === 0 ? (
-                      <div className={styles.emptyPane}>Keine docsearch-Treffer.</div>
+                      <div className={styles.emptyPane}>No docsearch matches.</div>
                     ) : (
                       searchHits.map((hit, i) => (
                         <button
@@ -933,7 +933,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               </>
             ) : (
               <div className={styles.editorHost}>
-                <Suspense fallback={<div className={styles.emptyPane}>Editor wird geladen…</div>}>
+                <Suspense fallback={<div className={styles.emptyPane}>Loading editor…</div>}>
                   <CodeEditor
                     path={openFilePath}
                     value={fileContent}
@@ -952,7 +952,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
             <div className={styles.jobsList}>
               {(checksEffectiveEnabled || diagnostics.length > 0) && (
                 <>
-                  <div className={styles.hubSectionLabel}>Compiler-Checks</div>
+                  <div className={styles.hubSectionLabel}>Compiler Checks</div>
                   <div className={styles.jobCard}>
                     <div className={styles.jobTop}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
@@ -974,10 +974,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         />
                         <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink-primary)' }}>
                           {checksEffectiveBusy
-                            ? 'Prüfe Änderungen…'
+                            ? 'Checking changes…'
                             : diagnostics.length === 0
-                              ? 'Keine Probleme gefunden'
-                              : `${checkErrors} Fehler${checkWarnings > 0 ? `, ${checkWarnings} Warnungen` : ''}`}
+                              ? 'No issues found'
+                              : `${checkErrors} ${checkErrors === 1 ? 'error' : 'errors'}${checkWarnings > 0 ? `, ${checkWarnings} ${checkWarnings === 1 ? 'warning' : 'warnings'}` : ''}`}
                         </span>
                       </div>
                       {checks?.updatedAt && (
@@ -1005,7 +1005,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                                 <button
                                   type="button"
                                   className={styles.checkDiagLoc}
-                                  title="Datei im Editor öffnen"
+                                  title="Open file in editor"
                                   onClick={() => {
                                     onSelectTab('files');
                                     void loadFile(d.file);
@@ -1033,7 +1033,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
               {agents.length === 0 && bashJobs.length === 0 && !checksEffectiveEnabled && diagnostics.length === 0 ? (
                 <div className={styles.emptyPane}>
-                  Keine Subagents oder Hintergrund-Jobs in dieser Session.
+                  No subagents or background jobs in this session.
                 </div>
               ) : (
                 <>
@@ -1074,7 +1074,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                                   color: 'var(--ink-primary)',
                                 }}
                                 onClick={() => setInspectedAgentId(expanded ? null : job.id)}
-                                title="Klicken für Live-Transcript und Steer"
+                                title="Click for live transcript and steer"
                               >
                                 {depth > 0 && (
                                   <span className="mono" style={{ color: 'var(--ink-caption)', fontSize: 11 }}>
@@ -1157,7 +1157,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                                 <div className={`${styles.transcriptBox} dsh-scroll`}>
                                   {transcriptEntries.length === 0 ? (
                                     <div className={styles.transcriptLine}>
-                                      {job.tail || 'Noch kein Transcript aufgezeichnet.'}
+                                      {job.tail || 'No transcript recorded yet.'}
                                     </div>
                                   ) : (
                                     transcriptEntries.map((entry, idx) => (
@@ -1173,7 +1173,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                                 </div>
                                 {hubMessages.length > 0 && (
                                   <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                                    Hub-Mailbox: {hubMessages.length} Nachricht(en)
+                                    Hub mailbox: {hubMessages.length} {hubMessages.length === 1 ? 'message' : 'messages'}
                                   </div>
                                 )}
                                 {active && (
@@ -1182,7 +1182,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                                       type="text"
                                       className="dsh-input"
                                       style={{ flex: 1, height: 26, fontSize: 11.5 }}
-                                      placeholder={`Nachricht / Steer an ${job.id} senden…`}
+                                      placeholder={`Send message / steer to ${job.id}…`}
                                       value={steerInput}
                                       onChange={(e) => setSteerInput(e.target.value)}
                                       onKeyDown={(e) => {
@@ -1199,7 +1199,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                                       disabled={!steerInput.trim() || sendingSteer}
                                       onClick={() => void sendSteer(job.id)}
                                     >
-                                      Senden
+                                      Send
                                     </button>
                                   </div>
                                 )}
@@ -1213,7 +1213,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
                   {bashJobs.length > 0 && (
                     <>
-                      <div className={styles.hubSectionLabel}>Hintergrund-Jobs ({bashJobs.length})</div>
+                      <div className={styles.hubSectionLabel}>Background Jobs ({bashJobs.length})</div>
                       {bashJobs.map((job) => (
                         <div key={job.id} className={styles.jobCard}>
                           <div className={styles.jobTop}>
@@ -1289,12 +1289,12 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     </span>
                     <span className={styles.hubBadge}>
                       {workflow.plan.executing
-                        ? 'Ausführung'
+                        ? 'Executing'
                         : workflow.plan.awaitApprove
-                          ? 'Freigabe ausstehend'
+                          ? 'Awaiting approval'
                           : workflow.plan.active
-                            ? 'Nur Lesen'
-                            : 'Gespeichert'}
+                            ? 'Read-only'
+                            : 'Saved'}
                     </span>
                   </div>
                   {(workflow.plan.steps?.length ?? 0) > 0 && (
@@ -1331,7 +1331,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         style={{ height: 24, fontSize: 11.5 }}
                         onClick={() => onWorkflowAction('plan_approve')}
                       >
-                        Ausführen
+                        Execute
                       </button>
                       <button
                         type="button"
@@ -1339,7 +1339,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         style={{ height: 24, fontSize: 11.5 }}
                         onClick={() => onWorkflowAction('plan_execute_goal')}
                       >
-                        Als /goal
+                        As /goal
                       </button>
                       <button
                         type="button"
@@ -1347,7 +1347,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         style={{ height: 24, fontSize: 11.5 }}
                         onClick={() => onWorkflowAction('plan_execute_teamwork')}
                       >
-                        Als /teamwork
+                        As /teamwork
                       </button>
                       <button
                         type="button"
@@ -1355,7 +1355,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         style={{ height: 24, fontSize: 11.5, color: 'var(--red)' }}
                         onClick={() => onWorkflowAction('plan_exit')}
                       >
-                        Beenden
+                        Exit
                       </button>
                     </div>
                   )}
@@ -1369,7 +1369,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     <span className={styles.wfTitle}>Goal</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span className={styles.hubBadge}>
-                        Runde {workflow.goal.round}/{workflow.goal.maxRounds}
+                        Round {workflow.goal.round}/{workflow.goal.maxRounds}
                       </span>
                       {workflow.goal.active && (
                         <button
@@ -1433,7 +1433,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                           style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
                           onClick={() => onWorkflowAction('teamwork_stop')}
                         >
-                          Team stoppen
+                          Stop team
                         </button>
                       )}
                     </div>
@@ -1446,7 +1446,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                   <div className={styles.wfList}>
                     {(workflow.teamwork.tasks ?? []).length === 0 ? (
                       <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                        Orchestrator legt Aufgaben auf dem Board an…
+                        Orchestrator is creating tasks on the board…
                       </div>
                     ) : (
                       (workflow.teamwork.tasks ?? []).map((t) => (
@@ -1472,7 +1472,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
               {/* Quick-Start Workflows */}
               <div className={styles.wfCard}>
-                <div className={styles.wfTitle}>Workflows starten</div>
+                <div className={styles.wfTitle}>Start workflows</div>
                 <div className={styles.wfBtnRow}>
                   <button
                     type="button"
@@ -1518,7 +1518,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
         {activeTab === 'terminal' && (
           <div className={styles.terminalHost}>
-            <Suspense fallback={<div className={styles.emptyPane}>Terminal wird gestartet…</div>}>
+            <Suspense fallback={<div className={styles.emptyPane}>Starting terminal…</div>}>
               <TerminalTab cwd={worktreePath || cwd} theme={theme} />
             </Suspense>
           </div>

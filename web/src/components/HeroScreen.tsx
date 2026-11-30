@@ -162,7 +162,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
       <div className={styles.heroInner}>
         <div className={styles.heroTitleRow}>
           <span className={styles.heroBadge}>µ</span>
-          <h1 className={styles.heroHeading}>Woran arbeitest du?</h1>
+          <h1 className={styles.heroHeading}>What are you working on?</h1>
         </div>
 
         {(!workspace || isGitRepo) && (
@@ -174,7 +174,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
                 style={{ color: 'var(--ink-primary)' }}
                 onClick={onOpenHostModal}
               >
-                <span>Workspace wählen</span>
+                <span>Select workspace</span>
               </button>
             )}
             {isGitRepo && (
@@ -185,7 +185,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
                 style={workspace ? { marginLeft: 'auto' } : undefined}
                 onClick={onToggleWorktree}
               >
-                <span>{useWorktree ? 'Neuer Worktree' : 'Direkt im Repo'}</span>
+                <span>{useWorktree ? 'New worktree' : 'Direct in repo'}</span>
               </button>
             )}
           </div>
@@ -220,8 +220,8 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
             value={draft}
             placeholder={
               workspace
-                ? `Aufgabe für ${workspace.name} beschreiben (oder Screenshot einfügen)…`
-                : 'Erst oben einen Workspace wählen, dann Aufgabe schreiben…'
+                ? `Describe a task for ${workspace.name} (or paste a screenshot)…`
+                : 'Select a workspace above, then describe a task…'
             }
             onChange={(e) => setDraft(e.target.value)}
             onPaste={(e) => {
@@ -261,7 +261,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
                   background: 'var(--bg-selector)',
                   color: 'var(--ink-primary)',
                 }}
-                title="Workspace hinzufügen"
+                title="Add workspace"
                 onClick={onOpenHostModal}
               >
                 <PlusIcon size={14} />
@@ -269,20 +269,20 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
               <button
                 type="button"
                 className="dsh-icon-btn"
-                title="Bild anhängen (PNG, JPEG, WebP, GIF)"
-                aria-label="Bild anhängen"
+                title="Attach image (PNG, JPEG, WebP, GIF)"
+                aria-label="Attach image"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImageIcon size={14} />
               </button>
               <button type="button" className="dsh-chip" onClick={onOpenPromptSettings}>
-                System-Prompt
+                System Prompt
               </button>
               <button
                 type="button"
                 className="dsh-chip"
                 onClick={cycleThinking}
-                title="Thinking-Tiefe wechseln"
+                title="Cycle thinking level"
               >
                 <span>Thinking: {thinkingLevel || 'medium'}</span>
               </button>
@@ -301,7 +301,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
                 type="button"
                 className={styles.sendBtn}
                 disabled={(!draft.trim() && images.length === 0) || busy}
-                title="Session starten (Enter)"
+                title="Start session (Enter)"
                 onClick={submit}
               >
                 <ArrowUpIcon />

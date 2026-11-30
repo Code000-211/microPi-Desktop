@@ -189,7 +189,7 @@ function summarizeToolArgs(name: string, args?: Record<string, unknown>): { labe
 
   if (pathArg) {
     if (name === 'edit' || name === 'write') {
-      return { label: `Bearbeitet ${pathArg}`, fileHint: pathArg };
+      return { label: `Edited ${pathArg}`, fileHint: pathArg };
     }
     return { label: `${name} · ${pathArg}`, fileHint: pathArg };
   }
@@ -298,7 +298,7 @@ function attachLiveOverlay(
     extraSteps.push({
       id: `live-${t.toolCallId}`,
       toolName: t.toolName,
-      label: t.toolLabel || `${t.toolName} läuft…`,
+      label: t.toolLabel || `Running ${t.toolName}…`,
       detail: [t.argsText, t.partialText].filter(Boolean).join('\n\n'),
       running: true,
     });
@@ -409,12 +409,12 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   );
 
   const thinkingLabel = turn.thinkingLive
-    ? 'Denkt nach…'
+    ? 'Thinking…'
     : thinkingDurationSec && thinkingDurationSec > 0
-      ? `Gedacht · ${thinkingDurationSec} s`
+      ? `Thought for ${thinkingDurationSec}s`
       : turn.thinkingBlocks.length > 1
-        ? 'Überlegungen'
-        : 'Überlegung';
+        ? 'Thoughts'
+        : 'Thought';
 
   return (
     <div
@@ -432,7 +432,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                   <img
                     key={i}
                     src={`data:${img.mimeType};base64,${img.data}`}
-                    alt={`Anhang ${i + 1}`}
+                    alt={`Attachment ${i + 1}`}
                     className={styles.userImageThumb}
                   />
                 ))}
@@ -504,7 +504,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                   />
                 </span>
                 <span className={turn.running && !turn.thinkingLive ? 'shimmer' : undefined}>
-                  {turn.steps.length === 1 ? '1 Schritt' : `${turn.steps.length} Schritte`}
+                  {turn.steps.length === 1 ? '1 step' : `${turn.steps.length} steps`}
                   {turn.running && workingMessage ? ` · ${workingMessage}` : ''}
                 </span>
               </button>
@@ -568,7 +568,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
 
           {turn.running && !hasThinking && turn.steps.length === 0 && !renderedHtml && (
             <div className={styles.procRow}>
-              <span className="shimmer">{workingMessage || 'µPi arbeitet…'}</span>
+              <span className="shimmer">{workingMessage || 'µPi is working…'}</span>
             </div>
           )}
 
@@ -586,12 +586,12 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
 });
 
 const DEFAULT_SLASH_COMMANDS: SlashCommandInfo[] = [
-  { name: 'grill-me', description: 'Strukturiertes Design-Interview per ask_question', source: 'extension' },
-  { name: 'plan', description: 'Read-Only Planungsmodus mit Plan-Artifact & Approval Gate', source: 'extension' },
-  { name: 'goal', description: 'Autonome Ziel-Schleife mit Verifikation & Guardrails', source: 'extension' },
-  { name: 'deep', description: 'Deep Reasoning (Max Thinking + Parallel-Analyse + Critic)', source: 'extension' },
-  { name: 'teamwork', description: '3-Tier Multi-Agent Team (Sentinel -> Orchestrator -> Worker)', source: 'extension' },
-  { name: 'compact', description: 'Kontext zusammenfassen und Tokens sparen', source: 'builtin' },
+  { name: 'grill-me', description: 'Structured design interview via ask_question', source: 'extension' },
+  { name: 'plan', description: 'Read-only planning mode with plan artifact and approval gate', source: 'extension' },
+  { name: 'goal', description: 'Autonomous goal loop with verification and guardrails', source: 'extension' },
+  { name: 'deep', description: 'Deep reasoning (max thinking + parallel analysis + critic)', source: 'extension' },
+  { name: 'teamwork', description: '3-tier multi-agent team (Sentinel -> Orchestrator -> Worker)', source: 'extension' },
+  { name: 'compact', description: 'Summarize context to save tokens', source: 'builtin' },
 ];
 
 interface ChatComposerProps {
@@ -880,7 +880,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
                 type="button"
                 className={styles.refChipClose}
                 onClick={() => onRemoveRef(ref)}
-                title="Referenz entfernen"
+                title="Remove reference"
               >
                 <CloseIcon size={10} />
               </button>
@@ -906,12 +906,12 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
         disabled={readOnly}
         placeholder={
           readOnly
-            ? 'Session im upi-CLI aktiv — oben auf „Übernehmen“ klicken…'
+            ? 'Session active in upi CLI — click "Take over" above…'
             : running
               ? queueMode === 'followUp'
-                ? 'Follow-up einreihen (läuft nach diesem Turn, Enter)…'
-                : 'Steer-Nachricht während des Laufs senden (Enter)…'
-              : 'Aufgabe schreiben, Bilder einfügen oder / für Befehle…'
+                ? 'Queue follow-up (runs after this turn, Enter)…'
+                : 'Send steering message while running (Enter)…'
+              : 'Describe a task, paste images, or type / for commands…'
         }
         onChange={(e) => handleDraftChange(e.target.value)}
         onPaste={(e) => {
@@ -980,8 +980,8 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             type="button"
             className="dsh-icon-btn"
             disabled={readOnly}
-            title="Bild anhängen (PNG, JPEG, WebP, GIF)"
-            aria-label="Bild anhängen"
+            title="Attach image (PNG, JPEG, WebP, GIF)"
+            aria-label="Attach image"
             onClick={() => fileInputRef.current?.click()}
           >
             <ImageIcon size={13.5} />
@@ -991,7 +991,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             className="dsh-chip mono"
             disabled={readOnly}
             data-on={String(slashOpen)}
-            title="Slash-Befehle (/grill-me, /plan, /goal, /deep, /teamwork, /compact)"
+            title="Slash commands (/grill-me, /plan, /goal, /deep, /teamwork, /compact)"
             onClick={() => setSlashForceOpen((v) => !v)}
           >
             /
@@ -1014,7 +1014,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             className="dsh-chip"
             disabled={readOnly}
             onClick={cycleThinking}
-            title="Thinking-Tiefe wechseln"
+            title="Cycle thinking level"
           >
             <span>Thinking: {thinkingLevel ?? 'medium'}</span>
           </button>
@@ -1024,7 +1024,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             disabled={readOnly}
             data-on={String(Boolean(workflow?.deepReasoning))}
             onClick={() => onWorkflowAction('deep_toggle')}
-            title="Deep Reasoning umschalten (Max Thinking + Parallel-Analyse + Critic)"
+            title="Toggle Deep Reasoning (max thinking + parallel analysis + critic)"
           >
             <span>Deep{workflow?.deepPhase ? `: ${workflow.deepPhase}` : ''}</span>
           </button>
@@ -1038,12 +1038,12 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
               data-on={String(queueMode === 'followUp')}
               title={
                 queueMode === 'followUp'
-                  ? 'Modus: Danach (Follow-up nach aktuellem Turn) — klicken für Steer'
-                  : 'Modus: Steer (unterbricht nach aktuellem Tool) — klicken für Danach'
+                  ? 'Mode: Follow-up (runs after current turn) — click for Steer'
+                  : 'Mode: Steer (interrupts after current tool) — click for Follow-up'
               }
               onClick={() => setQueueMode((m) => (m === 'steer' ? 'followUp' : 'steer'))}
             >
-              {queueMode === 'followUp' ? 'Danach' : 'Steer'}
+              {queueMode === 'followUp' ? 'Follow-up' : 'Steer'}
             </button>
           )}
 
@@ -1062,7 +1062,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             <button
               type="button"
               className={`${styles.sendBtn} ${styles.stopBtn}`}
-              title="Lauf abbrechen (Esc)"
+              title="Abort run (Esc)"
               onClick={onAbort}
             >
               <StopIcon />
@@ -1075,9 +1075,9 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
               title={
                 running
                   ? queueMode === 'followUp'
-                    ? 'Als Follow-up einreihen'
-                    : 'Steer senden'
-                  : 'Senden (Enter)'
+                    ? 'Queue as follow-up'
+                    : 'Send steer'
+                  : 'Send (Enter)'
               }
               onClick={handleSubmit}
             >
@@ -1264,7 +1264,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
     setSearchCursor((c) => (c + delta + searchMatches.length) % searchMatches.length);
   };
 
-  const displayTitle = session.ui?.title || session.name || 'Neue Session';
+  const displayTitle = session.ui?.title || session.name || 'New session';
   const statusEntries = Object.entries(session.ui?.statuses ?? {});
   const tokensUsed = session.contextUsage?.tokens;
   const contextWin = session.contextUsage?.contextWindow;
@@ -1300,8 +1300,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             type="button"
             className="dsh-icon-btn"
             data-active={String(searchOpen)}
-            title="Im Chat suchen (Ctrl+F)"
-            aria-label="Im Chat suchen"
+            title="Search in chat (Ctrl+F)"
+            aria-label="Search in chat"
             onClick={() => onToggleSearch(!searchOpen)}
           >
             <SearchIcon size={13} />
@@ -1311,7 +1311,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
               type="button"
               className={`dsh-icon-btn ${styles.diffStatBtn}`}
               onClick={() => onOpenRight('diff')}
-              title="Änderungen öffnen"
+              title="Open changes"
             >
               <span style={{ color: 'var(--green)' }}>+{totals.added}</span>
               <span style={{ color: 'var(--red)' }}>-{totals.removed}</span>
@@ -1337,8 +1337,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             ref={searchInputRef}
             type="text"
             className={styles.chatSearchInput}
-            placeholder="Im Verlauf suchen… (Enter = nächster Treffer)"
-            aria-label="Im Verlauf suchen"
+            placeholder="Search conversation… (Enter = next match)"
+            aria-label="Search conversation"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -1355,7 +1355,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             <span className={styles.chatSearchCount}>
               {searchMatches.length > 0
                 ? `${(searchCursor % searchMatches.length) + 1} / ${searchMatches.length}`
-                : '0 Treffer'}
+                : '0 matches'}
             </span>
           )}
           <button
@@ -1363,25 +1363,25 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             className="dsh-chip"
             style={{ height: 22, fontSize: 11 }}
             disabled={searchMatches.length === 0}
-            title="Vorheriger Treffer (Shift+Enter)"
+            title="Previous match (Shift+Enter)"
             onClick={() => stepSearch(-1)}
           >
-            Zurück
+            Prev
           </button>
           <button
             type="button"
             className="dsh-chip"
             style={{ height: 22, fontSize: 11 }}
             disabled={searchMatches.length === 0}
-            title="Nächster Treffer (Enter)"
+            title="Next match (Enter)"
             onClick={() => stepSearch(1)}
           >
-            Weiter
+            Next
           </button>
           <button
             type="button"
             className="dsh-icon-btn"
-            title="Suche schließen (Esc)"
+            title="Close search (Esc)"
             onClick={() => onToggleSearch(false)}
           >
             <CloseIcon size={12} />
@@ -1391,16 +1391,16 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
 
       {session.readOnly && (
         <div className={styles.readOnlyBanner}>
-          <span>Im upi-CLI aktiv — nur Lesen (Live-Updates über fsnotify)</span>
+          <span>Active in upi CLI — read-only (live updates via fsnotify)</span>
           <button type="button" className="dsh-primary-btn" onClick={onTakeover}>
-            Übernehmen
+            Take over
           </button>
         </div>
       )}
 
       {/* Left Turn Navigator Rail */}
       {turns.length > 1 && (
-        <div className={styles.turnRail} aria-label="Turn-Navigator">
+        <div className={styles.turnRail} aria-label="Turn navigator">
           {turns.map((turn, idx) => (
             <button
               key={turn.id}
@@ -1408,7 +1408,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
               className={styles.turnTick}
               data-active={String(idx === activeTurnIdx)}
               data-busy={String(Boolean(turn.running))}
-              title={`Turn ${idx + 1}${turn.running ? ' (läuft)' : ''}`}
+              title={`Turn ${idx + 1}${turn.running ? ' (running)' : ''}`}
               onClick={() => scrollToTurn(turn.id, idx)}
             />
           ))}
@@ -1420,7 +1420,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         <div className={styles.thread}>
           {turns.length === 0 && (
             <div style={{ textAlign: 'center', color: 'var(--ink-tertiary)', fontSize: 12.5, paddingTop: 48 }}>
-              Bereit. Schreibe unten eine Aufgabe an µPi oder tippe / für Workflows.
+              Ready. Describe a task for µPi below or type / for workflows.
             </div>
           )}
 
@@ -1447,8 +1447,8 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                   {retryableTurn.errorMessage
                     ? retryableTurn.errorMessage
                     : retryableTurn.stopReason === 'aborted'
-                      ? 'Antwort wurde abgebrochen.'
-                      : 'Antwort mit Fehler beendet.'}
+                      ? 'Response was aborted.'
+                      : 'Response ended with an error.'}
                 </span>
               </div>
               <button
@@ -1458,7 +1458,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 onClick={onRetry}
               >
                 <RefreshIcon size={11.5} />
-                <span>Erneut versuchen</span>
+                <span>Retry</span>
               </button>
             </div>
           )}
@@ -1476,10 +1476,10 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 {wf.activeMode === 'plan' && (
                   <span className={styles.modePill}>
                     {wf.plan?.executing
-                      ? 'Plan läuft'
+                      ? 'Plan running'
                       : wf.plan?.awaitApprove
-                        ? 'Plan bereit'
-                        : 'Plan (Nur Lesen)'}
+                        ? 'Plan ready'
+                        : 'Plan (read-only)'}
                   </span>
                 )}
                 {wf.activeMode === 'goal' && (
@@ -1507,7 +1507,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                     style={{ height: 22, fontSize: 11, padding: '0 8px' }}
                     onClick={() => onWorkflowAction('plan_approve')}
                   >
-                    Plan starten
+                    Approve plan
                   </button>
                 )}
                 <button
@@ -1551,7 +1551,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
               ))}
               {queuedFollowUp.map((msg, i) => (
                 <div key={`fu-${i}`} className={styles.queueRow}>
-                  <span className={`${styles.queueBadge} ${styles.queueBadgeFollow}`}>Danach</span>
+                  <span className={`${styles.queueBadge} ${styles.queueBadgeFollow}`}>Follow-up</span>
                   <span className={styles.queueText} title={msg}>{msg}</span>
                 </div>
               ))}
@@ -1609,11 +1609,11 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                   type="button"
                   className={styles.statsActionBtn}
                   disabled={compacting || session.running || session.readOnly}
-                  title="Kontext zusammenfassen (/compact)"
+                  title="Compact context (/compact)"
                   onClick={() => onCompact()}
                 >
                   <span className={compacting ? 'shimmer' : undefined}>
-                    {compacting ? 'Komprimiere…' : 'Komprimieren'}
+                    {compacting ? 'Compacting…' : 'Compact'}
                   </span>
                 </button>
               </>
@@ -1631,17 +1631,17 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                         ? 'var(--amber)'
                         : undefined,
                   }}
-                  title="Compiler-Checks im Hub öffnen"
+                  title="Open compiler checks in Hub"
                   onClick={() => onOpenRight('jobs')}
                 >
                   <span className={checksBusyNow ? 'shimmer' : undefined}>
                     {checksBusyNow
-                      ? 'Checks laufen…'
+                      ? 'Checks running…'
                       : checkErrors > 0
-                        ? `${checkErrors} Fehler${checkWarnings > 0 ? `, ${checkWarnings} Warn.` : ''}`
+                        ? `${checkErrors} ${checkErrors === 1 ? 'error' : 'errors'}${checkWarnings > 0 ? `, ${checkWarnings} warn` : ''}`
                         : checkWarnings > 0
-                          ? `${checkWarnings} Warn.`
-                          : 'Checks aktiv'}
+                          ? `${checkWarnings} warn`
+                          : 'Checks active'}
                   </span>
                 </button>
               </>

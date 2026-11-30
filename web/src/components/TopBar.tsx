@@ -58,7 +58,7 @@ export const TopBar: React.FC<TopBarProps> = memo(({
       title={`Host & Worktree (${formatShortcut(bindings.openHostModal)})`}
       onClick={onOpenHostModal}
     >
-      <span className={styles.hostWorkspace}>{workspaceName || 'Kein Workspace'}</span>
+      <span className={styles.hostWorkspace}>{workspaceName || 'No workspace'}</span>
       {branch && (
         <>
           <span className={styles.sep}>/</span>
@@ -80,10 +80,10 @@ export const TopBar: React.FC<TopBarProps> = memo(({
           className={`dsh-icon-btn ${styles.jobsBtn}`}
           style={{ color: wsState === 'offline' ? 'var(--red)' : 'var(--amber)' }}
           onClick={onReconnectWS}
-          title="WebSocket-Verbindung jetzt neu aufbauen"
+          title="Reconnect WebSocket now"
         >
           <RefreshIcon size={11.5} />
-          <span>{wsState === 'offline' ? 'Offline' : 'Verbinde neu…'}</span>
+          <span>{wsState === 'offline' ? 'Offline' : 'Reconnecting…'}</span>
         </button>
       )}
       {runningJobs > 0 && (
@@ -91,7 +91,7 @@ export const TopBar: React.FC<TopBarProps> = memo(({
           type="button"
           className={`dsh-icon-btn ${styles.jobsBtn}`}
           onClick={onOpenJobs}
-          title="Hintergrund-Jobs anzeigen"
+          title="Show background jobs"
         >
           <span className={`${styles.dot} dot-live`} style={{ background: 'var(--accent)' }} />
           <span>{runningJobs === 1 ? '1 Job' : `${runningJobs} Jobs`}</span>
@@ -101,7 +101,7 @@ export const TopBar: React.FC<TopBarProps> = memo(({
         type="button"
         className="dsh-icon-btn"
         data-active={String(rightOpen)}
-        title={`Rechtes Panel (${formatShortcut(bindings.toggleRightPanel)})`}
+        title={`Right panel (${formatShortcut(bindings.toggleRightPanel)})`}
         onClick={onToggleRight}
       >
         <RightPanelIcon />
@@ -109,7 +109,7 @@ export const TopBar: React.FC<TopBarProps> = memo(({
       <button
         type="button"
         className="dsh-icon-btn"
-        title={`Einstellungen (${formatShortcut(bindings.openSettings)})`}
+        title={`Settings (${formatShortcut(bindings.openSettings)})`}
         onClick={onOpenSettings}
       >
         <GearIcon />

@@ -49,7 +49,7 @@ describe('DirectoryPicker', () => {
     expect(listSpy).toHaveBeenLastCalledWith('/home/user/projects', true);
 
     // Select current directory
-    fireEvent.click(screen.getByRole('button', { name: 'Aktuellen Ordner hinzufügen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add current folder' }));
     expect(onSelect).toHaveBeenCalledWith('/home/user/projects');
 
     listSpy.mockRestore();

@@ -22,14 +22,14 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
 };
 
 export const KEYBINDING_LABELS: Record<KeyAction, string> = {
-  toggleSidebar: 'Sidebar ein-/ausblenden',
-  toggleRightPanel: 'Rechtes Panel umschalten',
-  newSession: 'Neue Session',
-  openHostModal: 'Host / Worktree wechseln',
-  openSettings: 'Einstellungen öffnen',
-  saveFile: 'Datei speichern',
-  searchChat: 'Im Chat suchen',
-  abort: 'Lauf abbrechen / Dialog schließen',
+  toggleSidebar: 'Toggle sidebar',
+  toggleRightPanel: 'Toggle right panel',
+  newSession: 'New session',
+  openHostModal: 'Switch host / worktree',
+  openSettings: 'Open settings',
+  saveFile: 'Save file',
+  searchChat: 'Search in chat',
+  abort: 'Abort run / close dialog',
 };
 
 export function mergeKeybindings(raw: Record<string, unknown> | null | undefined): KeybindingMap {

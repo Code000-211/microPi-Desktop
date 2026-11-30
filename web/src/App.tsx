@@ -279,7 +279,7 @@ export const App: React.FC = () => {
       if (err instanceof ApiError && err.status === 401) {
         setAuthNeeded(true);
       } else {
-        showToast(err instanceof Error ? err.message : 'Verbindung zu upi-daemon fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Failed to connect to upi-daemon', 'error');
       }
     }
   }, [activeWorkspaceId, loadModels, showToast]);
@@ -562,7 +562,7 @@ export const App: React.FC = () => {
               .catch(() => setActiveSession((prev) => (prev ? { ...prev, running: false } : prev)));
             void deps.refreshDiff();
             void deps.refreshSessions();
-            deps.notifyDesktop('microPi', 'Agent-Turn abgeschlossen');
+            deps.notifyDesktop('microPi', 'Agent turn finished');
           } else if (kind === 'session_info_changed') {
             const name = String(ae.name ?? '');
             setActiveSession((prev) => (prev ? { ...prev, name } : prev));
@@ -586,7 +586,7 @@ export const App: React.FC = () => {
             return { ...prev, jobs: next };
           });
           if (payload.event === 'end') {
-            deps.notifyDesktop('microPi Hub', `${payload.job.id} beendet (${payload.job.status})`);
+            deps.notifyDesktop('microPi Hub', `${payload.job.id} finished (${payload.job.status})`);
           }
           break;
         }
@@ -604,7 +604,7 @@ export const App: React.FC = () => {
         }
         case 'prompt_error': {
           finishThinking();
-          const errMsg = String((env.payload as { error?: string })?.error ?? 'Prompt fehlgeschlagen');
+          const errMsg = String((env.payload as { error?: string })?.error ?? 'Prompt failed');
           deps.showToast(errMsg, 'error');
           setActiveSession((prev) => (prev ? { ...prev, running: false } : prev));
           break;
@@ -820,7 +820,7 @@ export const App: React.FC = () => {
       } catch (err) {
         if (seq !== openReqSeqRef.current) return;
         if (!cached) {
-          showToast(err instanceof Error ? err.message : 'Session konnte nicht geöffnet werden', 'error');
+          showToast(err instanceof Error ? err.message : 'Failed to open session', 'error');
         }
       }
     },
@@ -831,7 +831,7 @@ export const App: React.FC = () => {
     async (promptText: string, images?: ImagePayload[]) => {
       if (!activeWorkspace) {
         setModal('host');
-        showToast('Bitte zuerst einen Workspace hinzufügen', 'warning');
+        showToast('Please add a workspace first', 'warning');
         return;
       }
       setStartingSession(true);
@@ -859,7 +859,7 @@ export const App: React.FC = () => {
         await api.sendPrompt(created.id, promptText, images);
         void refreshSessions();
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Session-Start fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Failed to start session', 'error');
       } finally {
         setStartingSession(false);
       }
@@ -1039,7 +1039,7 @@ export const App: React.FC = () => {
         setComposerFocusSeq((n) => n + 1);
         void refreshSessions();
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Neue Session fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Failed to create session', 'error');
       } finally {
         startingSessionRef.current = false;
         setStartingSession(false);
@@ -1058,14 +1058,14 @@ export const App: React.FC = () => {
           setActiveWorktreePath(undefined);
         }
         if (patch.name !== undefined) {
-          showToast(`Projekt umbenannt: „${updated.name}“`);
+          showToast(`Project renamed: "${updated.name}"`);
         } else if (patch.archived !== undefined) {
-          showToast(patch.archived ? `„${updated.name}“ archiviert` : `„${updated.name}“ wiederhergestellt`);
+          showToast(patch.archived ? `Archived "${updated.name}"` : `Restored "${updated.name}"`);
         } else if (patch.pinned !== undefined) {
-          showToast(patch.pinned ? `„${updated.name}“ angepinnt` : `„${updated.name}“ losgelöst`);
+          showToast(patch.pinned ? `Pinned "${updated.name}"` : `Unpinned "${updated.name}"`);
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Projekt-Änderung fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Failed to update project', 'error');
       }
     },
     [activeWorkspaceId, showToast],
@@ -1081,9 +1081,9 @@ export const App: React.FC = () => {
           setActiveWorkspaceId(null);
           setActiveWorktreePath(undefined);
         }
-        showToast('Workspace entfernt');
+        showToast('Workspace removed');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Entfernen fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Remove failed', 'error');
       }
     },
     [activeWorkspaceId, showToast],
@@ -1113,12 +1113,12 @@ export const App: React.FC = () => {
           ),
         );
         if (patch.archived !== undefined) {
-          showToast(patch.archived ? 'Session archiviert' : 'Session wiederhergestellt');
+          showToast(patch.archived ? 'Session archived' : 'Session restored');
         } else if (patch.pinned !== undefined) {
-          showToast(patch.pinned ? 'Session angepinnt' : 'Session losgelöst');
+          showToast(patch.pinned ? 'Session pinned' : 'Session unpinned');
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Session-Änderung fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Failed to update session', 'error');
       }
     },
     [showToast],
@@ -1135,9 +1135,9 @@ export const App: React.FC = () => {
         if (cached) {
           sessionCacheRef.current.set(id, { ...cached, name: nextName });
         }
-        showToast(`Session umbenannt: „${nextName}“`);
+        showToast(`Session renamed: "${nextName}"`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Umbenennen fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Rename failed', 'error');
       }
     },
     [showToast],
@@ -1153,9 +1153,9 @@ export const App: React.FC = () => {
           setActiveSession(null);
           setScreen('hero');
         }
-        showToast('Session gelöscht');
+        showToast('Session deleted');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Delete failed', 'error');
       }
     },
     [showToast],
@@ -1179,7 +1179,7 @@ export const App: React.FC = () => {
 
   const handleInsertRef = useCallback((ref: string) => {
     setComposerRefs((prev) => (prev.includes(ref) ? prev : [...prev, ref]));
-    showToast(`${ref} in Composer eingefügt`);
+    showToast(`Inserted ${ref} into composer`);
   }, [showToast]);
 
   const handleSend = useCallback((text: string, images?: ImagePayload[]) => {
@@ -1187,7 +1187,7 @@ export const App: React.FC = () => {
     if (!id) return;
     setComposerRefs([]);
     void api.sendPrompt(id, text, images).catch((err) => {
-      showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
+      showToast(err instanceof Error ? err.message : 'Send failed', 'error');
     });
   }, [showToast]);
 
@@ -1198,10 +1198,10 @@ export const App: React.FC = () => {
     void api
       .steerSession(id, text, images)
       .then(() => {
-        showToast('Steer eingereiht');
+        showToast('Steer queued');
       })
       .catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Steer fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Steer failed', 'error');
       });
   }, [showToast]);
 
@@ -1212,10 +1212,10 @@ export const App: React.FC = () => {
     void api
       .followUpSession(id, text, images)
       .then(() => {
-        showToast('Follow-up eingereiht');
+        showToast('Follow-up queued');
       })
       .catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Follow-up fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Follow-up failed', 'error');
       });
   }, [showToast]);
 
@@ -1223,14 +1223,14 @@ export const App: React.FC = () => {
     const id = keyStateRef.current.activeSession?.id;
     if (!id) return;
     void api.abortSession(id);
-    showToast('Lauf abgebrochen');
+    showToast('Run aborted');
   }, [showToast]);
 
   const handleRetry = useCallback(() => {
     const id = keyStateRef.current.activeSession?.id;
     if (!id) return;
     void api.retrySession(id).catch((err) => {
-      showToast(err instanceof Error ? err.message : 'Wiederholung fehlgeschlagen', 'error');
+      showToast(err instanceof Error ? err.message : 'Retry failed', 'error');
     });
   }, [showToast]);
 
@@ -1243,10 +1243,10 @@ export const App: React.FC = () => {
       .then(() => api.getSession(id))
       .then((fresh) => {
         setActiveSession(fresh);
-        showToast('Kontext komprimiert');
+        showToast('Context compacted');
       })
       .catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Komprimierung fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Compaction failed', 'error');
       })
       .finally(() => {
         setCompacting(false);
@@ -1278,16 +1278,16 @@ export const App: React.FC = () => {
           if (activeWorktreePath === wtPath) setActiveWorktreePath(undefined);
         }
         void refreshDiff(workspaceId, activeWorktreePath);
-        showToast(`Gemergt: ${res.sourceBranch} -> ${res.targetBranch}`);
+        showToast(`Merged: ${res.sourceBranch} -> ${res.targetBranch}`);
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           const conflicts = Array.isArray(err.data?.conflicts)
             ? (err.data?.conflicts as unknown[]).filter((c): c is string => typeof c === 'string')
             : [];
           const list = conflicts.length > 0 ? `: ${conflicts.slice(0, 4).join(', ')}` : '';
-          showToast(`Merge-Konflikt (automatisch abgebrochen)${list}`, 'error');
+          showToast(`Merge conflict (automatically aborted)${list}`, 'error');
         } else {
-          showToast(err instanceof Error ? err.message : 'Merge fehlgeschlagen', 'error');
+          showToast(err instanceof Error ? err.message : 'Merge failed', 'error');
         }
       }
     },
@@ -1305,10 +1305,10 @@ export const App: React.FC = () => {
         if (!taken.readOnly) {
           setWsReconnectSeq((n) => n + 1);
         }
-        showToast(taken.readOnly ? 'CLI hält den Lock noch' : 'Session übernommen');
+        showToast(taken.readOnly ? 'CLI still holds the lock' : 'Session taken over');
       })
       .catch((err) =>
-        showToast(err instanceof Error ? err.message : 'Übernahme fehlgeschlagen', 'error'),
+        showToast(err instanceof Error ? err.message : 'Takeover failed', 'error'),
       );
   }, [showToast]);
 
@@ -1319,10 +1319,10 @@ export const App: React.FC = () => {
       .setSessionModel(sessId, provider, id)
       .then((m) => {
         setActiveSession((prev) => (prev ? { ...prev, model: m } : prev));
-        showToast(`Modell: ${m.name}`);
+        showToast(`Model: ${m.name}`);
       })
       .catch((err) =>
-        showToast(err instanceof Error ? err.message : 'Modellwechsel fehlgeschlagen', 'error'),
+        showToast(err instanceof Error ? err.message : 'Failed to switch model', 'error'),
       );
   }, [showToast]);
 
@@ -1335,7 +1335,7 @@ export const App: React.FC = () => {
         setActiveSession((prev) => (prev ? { ...prev, thinkingLevel: res.level } : prev));
       })
       .catch((err) =>
-        showToast(err instanceof Error ? err.message : 'Thinking-Wechsel fehlgeschlagen', 'error'),
+        showToast(err instanceof Error ? err.message : 'Failed to switch thinking level', 'error'),
       );
   }, [showToast]);
 
@@ -1370,7 +1370,7 @@ export const App: React.FC = () => {
     const sessId = keyStateRef.current.activeSession?.id;
     if (!sessId) return;
     void api.killSessionJob(sessId, jobId).then(() => {
-      showToast(`Job ${jobId} gestoppt`);
+      showToast(`Stopped job ${jobId}`);
     });
   }, [showToast]);
 
@@ -1379,9 +1379,9 @@ export const App: React.FC = () => {
     if (!sessId) return;
     try {
       await api.messageSessionJob(sessId, jobId, text);
-      showToast(`Nachricht an ${jobId} gesendet`);
+      showToast(`Sent message to ${jobId}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Senden fehlgeschlagen', 'error');
+      showToast(err instanceof Error ? err.message : 'Send failed', 'error');
     }
   }, [showToast]);
 
@@ -1394,7 +1394,7 @@ export const App: React.FC = () => {
         setActiveSession((prev) => (prev ? { ...prev, workflow: wf } : prev));
       })
       .catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Workflow-Aktion fehlgeschlagen', 'error');
+        showToast(err instanceof Error ? err.message : 'Workflow action failed', 'error');
       });
   }, [showToast]);
 
@@ -1440,7 +1440,7 @@ export const App: React.FC = () => {
         workspaceName={activeWorkspace?.name ?? ''}
         branch={branch}
         hostLabel={hostLabel}
-        isRemote={hostLabel !== 'Lokal'}
+        isRemote={hostLabel !== 'Local'}
         runningJobs={runningJobs}
         wsState={wsState}
         bindings={bindings}
@@ -1591,8 +1591,8 @@ export const App: React.FC = () => {
             setBindings(next);
             void api
               .putKeybindings(next)
-              .then(() => showToast('Tastenkürzel gespeichert'))
-              .catch(() => showToast('Speichern fehlgeschlagen', 'error'));
+              .then(() => showToast('Keyboard shortcuts saved'))
+              .catch(() => showToast('Save failed', 'error'));
           }}
           onOpenHostModal={() => setModal('host')}
           onOpenRepoFile={(relPath) => {
@@ -1623,9 +1623,9 @@ export const App: React.FC = () => {
               setWorkspaces((prev) => [...prev.filter((w) => w.id !== ws.id), ws]);
               setActiveWorkspaceId(ws.id);
               setActiveWorktreePath(undefined);
-              showToast(`Workspace „${ws.name}“ hinzugefügt`);
+              showToast(`Added workspace "${ws.name}"`);
             } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Workspace ungültig', 'error');
+              showToast(err instanceof Error ? err.message : 'Invalid workspace', 'error');
             }
           }}
           onSelectWorkspace={(ws) => {
@@ -1638,9 +1638,9 @@ export const App: React.FC = () => {
               const wt = await api.createWorktree(wsId, branchName);
               setWorktrees((prev) => [...prev, wt]);
               setActiveWorktreePath(wt.path);
-              showToast(`Worktree ${wt.branch} angelegt`);
+              showToast(`Created worktree ${wt.branch}`);
             } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Worktree-Erstellung fehlgeschlagen', 'error');
+              showToast(err instanceof Error ? err.message : 'Failed to create worktree', 'error');
             }
           }}
           onSelectWorktree={(wtPath) => setActiveWorktreePath(wtPath)}
@@ -1649,9 +1649,9 @@ export const App: React.FC = () => {
               await api.removeWorktree(wsId, wtPath, true);
               setWorktrees((prev) => prev.filter((w) => w.path !== wtPath));
               if (activeWorktreePath === wtPath) setActiveWorktreePath(undefined);
-              showToast('Worktree gelöscht');
+              showToast('Worktree deleted');
             } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen', 'error');
+              showToast(err instanceof Error ? err.message : 'Delete failed', 'error');
             }
           }}
           onMergeWorktree={handleMergeWorktree}
@@ -1669,12 +1669,12 @@ export const App: React.FC = () => {
                 setHeroModel(null);
                 setScreen('hero');
                 setModal(null);
-                showToast('Lokaler upi-daemon aktiv');
+                showToast('Local upi-daemon active');
                 void bootstrap();
               });
           }}
           onConnectSSHHost={async (alias) => {
-            showToast(`Verbinde mit ${alias} (installiert upi-daemon bei Bedarf)…`);
+            showToast(`Connecting to ${alias} (installs upi-daemon if needed)…`);
             try {
               const ep = await api.connectSSH(alias);
               setConnection(ep);
@@ -1686,7 +1686,7 @@ export const App: React.FC = () => {
               setHeroModel(null);
               setScreen('hero');
               setModal(null);
-              showToast(`Verbunden mit ssh: ${alias}`);
+              showToast(`Connected to ssh: ${alias}`);
               void bootstrap();
             } catch (err) {
               showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -1698,21 +1698,21 @@ export const App: React.FC = () => {
       {authNeeded && (
         <div className={styles.connectOverlay}>
           <div className={styles.connectCard}>
-            <div style={{ fontSize: 14.5, fontWeight: 500 }}>Mit upi-daemon verbinden</div>
+            <div style={{ fontSize: 14.5, fontWeight: 500 }}>Connect to upi-daemon</div>
             <div style={{ fontSize: 12, color: 'var(--ink-tertiary)', lineHeight: '18px' }}>
-              Bearer-Token aus <span className="mono">~/.micropi/app/daemon.json</span> eingeben (bei Start über <span className="mono">upi-desktop</span> automatisch).
+              Enter the bearer token from <span className="mono">~/.micropi/app/daemon.json</span> (automatic when launched via <span className="mono">upi-desktop</span>).
             </div>
             <input
               type="text"
               className="dsh-input mono"
-              placeholder="Base-URL (leer = aktueller Host)"
+              placeholder="Base URL (blank = current host)"
               value={baseInput}
               onChange={(e) => setBaseInput(e.target.value)}
             />
             <input
               type="password"
               className="dsh-input mono"
-              placeholder="Bearer-Token"
+              placeholder="Bearer token"
               value={tokenInput}
               autoFocus
               onChange={(e) => setTokenInput(e.target.value)}
@@ -1734,7 +1734,7 @@ export const App: React.FC = () => {
                   void bootstrap();
                 }}
               >
-                Verbinden
+                Connect
               </button>
             </div>
           </div>

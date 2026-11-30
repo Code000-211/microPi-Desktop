@@ -17,9 +17,9 @@ function readFileAsDataURL(file: Blob): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('Bild konnte nicht gelesen werden'));
+      else reject(new Error('Failed to read image'));
     };
-    reader.onerror = () => reject(reader.error ?? new Error('Bild konnte nicht gelesen werden'));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
     reader.readAsDataURL(file);
   });
 }
@@ -35,39 +35,39 @@ export async function filesToImageAttachments(
   for (const file of files) {
     const mime = (file.type || '').toLowerCase().trim();
     if (!ALLOWED_IMAGE_MIMES.has(mime)) {
-      errors.push(`${file.name || 'Datei'}: Format nicht unterstützt (PNG, JPEG, WebP, GIF)`);
+      errors.push(`${file.name || 'File'}: unsupported format (PNG, JPEG, WebP, GIF)`);
       continue;
     }
     if (file.size > MAX_IMAGE_FILE_BYTES) {
-      errors.push(`${file.name || 'Bild'}: größer als 10 MB`);
+      errors.push(`${file.name || 'Image'}: exceeds 10 MB limit`);
       continue;
     }
     if (runningBytes + file.size > MAX_TOTAL_IMAGE_BYTES) {
-      errors.push(`${file.name || 'Bild'}: Gesamtgröße überschreitet Limit (14 MB)`);
+      errors.push(`${file.name || 'Image'}: total size exceeds limit (14 MB)`);
       continue;
     }
     try {
       const dataUrl = await readFileAsDataURL(file);
       const commaIdx = dataUrl.indexOf(',');
       if (commaIdx < 0) {
-        errors.push(`${file.name || 'Bild'}: ungültige Kodierung`);
+        errors.push(`${file.name || 'Image'}: invalid encoding`);
         continue;
       }
       const base64 = dataUrl.slice(commaIdx + 1).trim();
       if (!base64) {
-        errors.push(`${file.name || 'Bild'}: leere Bilddaten`);
+        errors.push(`${file.name || 'Image'}: empty image data`);
         continue;
       }
       runningBytes += file.size;
       attachments.push({
         id: `img-${Date.now()}-${++imgSeq}`,
-        name: file.name || `bild.${mime.split('/')[1] || 'png'}`,
+        name: file.name || `image.${mime.split('/')[1] || 'png'}`,
         mimeType: mime,
         data: base64,
         previewUrl: dataUrl,
       });
     } catch (err) {
-      errors.push(err instanceof Error ? err.message : 'Bild konnte nicht geladen werden');
+      errors.push(err instanceof Error ? err.message : 'Failed to load image');
     }
   }
 

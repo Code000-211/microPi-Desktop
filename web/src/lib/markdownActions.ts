@@ -43,12 +43,12 @@ export function handleRenderedMarkdownClick(
     const markCopied = () => {
       copyBtn.dataset.copied = 'true';
       const labelEl = copyBtn.querySelector<HTMLElement>('[data-copy-label]');
-      if (labelEl) labelEl.textContent = 'Kopiert';
+      if (labelEl) labelEl.textContent = 'Copied';
       const prevTimer = Number(copyBtn.dataset.copyTimer ?? '0');
       if (prevTimer) window.clearTimeout(prevTimer);
       const timer = window.setTimeout(() => {
         delete copyBtn.dataset.copied;
-        if (labelEl) labelEl.textContent = 'Kopieren';
+        if (labelEl) labelEl.textContent = 'Copy';
       }, 1800);
       copyBtn.dataset.copyTimer = String(timer);
     };

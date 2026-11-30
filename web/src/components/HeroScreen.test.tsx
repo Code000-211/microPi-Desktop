@@ -42,20 +42,20 @@ describe('HeroScreen meta bar', () => {
     renderHero({ workspace: WORKSPACE, isGitRepo: false });
 
     expect(screen.queryByRole('button', { name: 'Test' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Workspace wählen' })).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/Aufgabe für Test beschreiben/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Select workspace' })).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Describe a task for Test/)).toBeInTheDocument();
   });
 
-  it('shows Workspace wählen when no workspace is selected', () => {
+  it('shows Select workspace when no workspace is selected', () => {
     renderHero({ workspace: null, isGitRepo: false });
 
-    expect(screen.getByRole('button', { name: 'Workspace wählen' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Select workspace' })).toBeInTheDocument();
   });
 
   it('shows only the worktree toggle when active workspace is a Git repository', () => {
     renderHero({ workspace: WORKSPACE, isGitRepo: true, useWorktree: false });
 
     expect(screen.queryByRole('button', { name: 'Test' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Direkt im Repo' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Direct in repo' })).toBeInTheDocument();
   });
 });

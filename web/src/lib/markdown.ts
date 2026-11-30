@@ -64,11 +64,11 @@ renderer.code = ({ text, lang }) => {
 
   const langClass = hl.hljsLang ? `hljs language-${escapeHtml(hl.hljsLang)}` : 'hljs';
   const filenameHtml = hl.filename
-    ? `<span class="upi-code-sep">·</span><button type="button" class="upi-code-file" data-file-ref="${escapeHtml(hl.filename)}" title="${escapeHtml(hl.filename)} öffnen">${escapeHtml(hl.filename)}</button>`
+    ? `<span class="upi-code-sep">·</span><button type="button" class="upi-code-file" data-file-ref="${escapeHtml(hl.filename)}" title="Open ${escapeHtml(hl.filename)}">${escapeHtml(hl.filename)}</button>`
     : '';
   const lineCountHtml =
     highlightedLines.length >= 8
-      ? `<span class="upi-code-count">${highlightedLines.length} Zeilen</span>`
+      ? `<span class="upi-code-count">${highlightedLines.length} lines</span>`
       : '';
 
   return (
@@ -80,8 +80,8 @@ renderer.code = ({ text, lang }) => {
     lineCountHtml +
     `</div>` +
     `<div class="upi-code-actions">` +
-    `<button type="button" class="upi-code-btn" data-code-wrap="true" data-active="false" title="Zeilenumbruch umschalten">${WRAP_ICON_SVG}<span>Wrap</span></button>` +
-    `<button type="button" class="upi-code-btn" data-code-copy="true" title="Code kopieren">${COPY_ICON_SVG}<span data-copy-label="true">Kopieren</span></button>` +
+    `<button type="button" class="upi-code-btn" data-code-wrap="true" data-active="false" title="Toggle line wrap">${WRAP_ICON_SVG}<span>Wrap</span></button>` +
+    `<button type="button" class="upi-code-btn" data-code-copy="true" title="Copy code">${COPY_ICON_SVG}<span data-copy-label="true">Copy</span></button>` +
     `</div>` +
     `</div>` +
     `<pre class="upi-code-pre dsh-scroll"><code class="${langClass}">${lineHtml}</code></pre>` +

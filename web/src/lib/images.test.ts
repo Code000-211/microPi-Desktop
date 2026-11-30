@@ -24,7 +24,7 @@ describe('images helpers', () => {
     const { attachments, errors } = await filesToImageAttachments([svg]);
     expect(attachments).toEqual([]);
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain('nicht unterstützt');
+    expect(errors[0]).toContain('unsupported format');
   });
 
   it('rejects files exceeding single-file or total size limits', async () => {
@@ -37,7 +37,7 @@ describe('images helpers', () => {
     const okFile = new File(['abc'], 'ok.png', { type: 'image/png' });
     const res2 = await filesToImageAttachments([okFile], 14 * 1024 * 1024);
     expect(res2.attachments).toEqual([]);
-    expect(res2.errors[0]).toContain('Gesamtgröße');
+    expect(res2.errors[0]).toContain('total size');
   });
 
   it('extracts image files from clipboard DataTransfer items or files fallback', () => {

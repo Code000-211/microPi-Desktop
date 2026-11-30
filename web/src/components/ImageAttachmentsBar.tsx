@@ -64,8 +64,8 @@ export const ImageAttachmentsBar: React.FC<ImageAttachmentsBarProps> = ({
             type="button"
             className="dsh-icon-btn"
             style={{ width: 18, height: 18, borderRadius: 5 }}
-            title="Bild entfernen"
-            aria-label={`${img.name} entfernen`}
+            title="Remove image"
+            aria-label={`Remove ${img.name}`}
             onClick={() => onRemove(img.id)}
           >
             <CloseIcon size={10} />

@@ -21,7 +21,7 @@ const PRESETS: ProviderPreset[] = [
   { id: 'llama-cpp', label: 'llama.cpp', baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions' },
   { id: 'llama-router', label: 'llama.cpp Router', baseUrl: 'http://127.0.0.1:9931/v1', api: 'openai-completions' },
   { id: 'vllm', label: 'vLLM / SGLang', baseUrl: 'http://127.0.0.1:8000/v1', api: 'openai-completions' },
-  { id: 'local', label: 'Benutzerdefiniert', baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions' },
+  { id: 'local', label: 'Custom', baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions' },
 ];
 
 interface EditableModel extends CustomModelConfig {
@@ -102,7 +102,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
         if (!res.reachable) {
           setProbeMsg({
             ok: false,
-            text: `${res.error || 'Server nicht erreichbar'} — Modelle können auch manuell eingetragen werden.`,
+            text: `${res.error || 'Server unreachable'} — models can also be added manually.`,
           });
           return;
         }
@@ -127,13 +127,13 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
           ok: true,
           text:
             found.length > 0
-              ? `Verbunden · ${found.length} ${found.length === 1 ? 'Modell' : 'Modelle'} erkannt`
-              : 'Verbunden · Server meldet aktuell keine geladenen Modelle (manuelle Eingabe möglich).',
+              ? `Connected · ${found.length} ${found.length === 1 ? 'model' : 'models'} detected`
+              : 'Connected · server reports no loaded models yet (manual entry available).',
         });
       } catch (err) {
         setProbeMsg({
           ok: false,
-          text: err instanceof Error ? err.message : 'Verbindungstest fehlgeschlagen',
+          text: err instanceof Error ? err.message : 'Connection test failed',
         });
       } finally {
         setProbing(false);
@@ -187,7 +187,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
     setSetAsDefault(!hasDefaultModel);
     setProbeMsg({
       ok: true,
-      text: `Verbunden · ${srv.models.length} ${srv.models.length === 1 ? 'Modell' : 'Modelle'} erkannt`,
+      text: `Connected · ${srv.models.length} ${srv.models.length === 1 ? 'model' : 'models'} detected`,
     });
   };
 
@@ -209,9 +209,9 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
       }
       onModelsChanged();
       void runDiscovery();
-      onToast(`${srv.label} eingebunden (${srv.models.length} Modelle)`);
+      onToast(`Connected ${srv.label} (${srv.models.length} ${srv.models.length === 1 ? 'model' : 'models'})`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Einbinden fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Connect failed', 'error');
     } finally {
       setSyncingId(null);
     }
@@ -222,11 +222,11 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
     try {
       const probe = await api.probeProvider({ baseUrl: p.baseUrl, api: p.api });
       if (!probe.reachable) {
-        onToast(probe.error || `${p.id} nicht erreichbar`, 'warning');
+        onToast(probe.error || `${p.id} unreachable`, 'warning');
         return;
       }
       if (probe.models.length === 0) {
-        onToast(`${p.id} erreichbar, aber keine Modelle gemeldet`, 'warning');
+        onToast(`${p.id} reachable, but no models reported`, 'warning');
         return;
       }
       const existingById = new Map(p.models.map((m) => [m.id, m]));
@@ -241,9 +241,9 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
       });
       setCustomProviders(res.providers ?? []);
       onModelsChanged();
-      onToast(`${p.id}: ${merged.length} Modelle aktualisiert`);
+      onToast(`${p.id}: updated ${merged.length} ${merged.length === 1 ? 'model' : 'models'}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Sync fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Sync failed', 'error');
     } finally {
       setSyncingId(null);
     }
@@ -258,9 +258,9 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
       }
       onModelsChanged();
       void runDiscovery();
-      onToast(`Provider „${id}“ entfernt`);
+      onToast(`Removed provider "${id}"`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Entfernen fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Remove failed', 'error');
     }
   };
 
@@ -304,15 +304,15 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
         maxTokens: maxTokens > 0 ? maxTokens : 8192,
       }));
     if (!id) {
-      onToast('Bitte eine Provider-ID angeben (z. B. ollama)', 'warning');
+      onToast('Please enter a provider ID (e.g. ollama)', 'warning');
       return;
     }
     if (!url) {
-      onToast('Bitte eine Server-URL angeben', 'warning');
+      onToast('Please enter a server URL', 'warning');
       return;
     }
     if (chosen.length === 0) {
-      onToast('Mindestens ein Modell auswählen oder manuell hinzufügen', 'warning');
+      onToast('Select at least one model or add one manually', 'warning');
       return;
     }
     setSaving(true);
@@ -330,9 +330,9 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
       setFormOpen(false);
       onModelsChanged();
       void runDiscovery();
-      onToast(`Provider „${id}“ gespeichert (${chosen.length} ${chosen.length === 1 ? 'Modell' : 'Modelle'})`);
+      onToast(`Saved provider "${id}" (${chosen.length} ${chosen.length === 1 ? 'model' : 'models'})`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen', 'error');
+      onToast(err instanceof Error ? err.message : 'Save failed', 'error');
     } finally {
       setSaving(false);
     }
@@ -347,7 +347,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
         style={{ marginBottom: 6 }}
       >
         <div className={styles.groupTitle} style={{ marginBottom: 0 }}>
-          Lokale & eigene Modell-Server (~/.micropi/agent/models.json)
+          Local &amp; Custom Model Servers (~/.micropi/agent/models.json)
         </div>
         <button
           type="button"
@@ -356,7 +356,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
           disabled={scanning}
           onClick={() => void runDiscovery()}
         >
-          {scanning ? 'Suche…' : 'Lokal suchen'}
+          {scanning ? 'Scanning…' : 'Scan local'}
         </button>
       </div>
 
@@ -376,9 +376,9 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                       flex: 'none',
                     }}
                   />
-                  <span className={styles.label}>{srv.label} erkannt</span>
+                  <span className={styles.label}>{srv.label} detected</span>
                   <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                    {srv.models.length} {srv.models.length === 1 ? 'Modell' : 'Modelle'}
+                    {srv.models.length} {srv.models.length === 1 ? 'model' : 'models'}
                   </span>
                 </div>
                 <div className={`${styles.desc} mono`}>{srv.baseUrl}</div>
@@ -390,7 +390,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                   style={{ height: 24, fontSize: 11.5 }}
                   onClick={() => openDiscoveredForEdit(srv)}
                 >
-                  Anpassen
+                  Customize
                 </button>
                 <button
                   type="button"
@@ -399,7 +399,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                   disabled={syncingId === srv.presetId}
                   onClick={() => void quickConnectDiscovered(srv)}
                 >
-                  {syncingId === srv.presetId ? '…' : 'Einbinden'}
+                  {syncingId === srv.presetId ? '…' : 'Connect'}
                 </button>
               </div>
             </div>
@@ -427,32 +427,32 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
         <div className={styles.providerForm} style={{ marginBottom: 10 }}>
           <div className={styles.formGrid}>
             <label className={styles.field}>
-              <span className={styles.fieldLabel}>Provider-ID</span>
+              <span className={styles.fieldLabel}>Provider ID</span>
               <input
                 type="text"
                 className="dsh-input mono"
-                placeholder="z. B. ollama, lm-studio"
+                placeholder="e.g. ollama, lm-studio"
                 value={providerId}
                 disabled={editingExisting}
                 onChange={(e) => setProviderId(e.target.value)}
               />
             </label>
             <label className={styles.field}>
-              <span className={styles.fieldLabel}>API-Typ</span>
+              <span className={styles.fieldLabel}>API Type</span>
               <select
                 className="dsh-select"
                 value={apiType}
                 onChange={(e) => setApiType(e.target.value)}
               >
-                <option value="openai-completions">OpenAI-kompatibel (Standard)</option>
+                <option value="openai-completions">OpenAI-compatible (default)</option>
                 <option value="openai-responses">OpenAI Responses</option>
-                <option value="anthropic-messages">Anthropic-kompatibel</option>
+                <option value="anthropic-messages">Anthropic-compatible</option>
               </select>
             </label>
           </div>
 
           <div className={styles.field}>
-            <span className={styles.fieldLabel}>Server-URL</span>
+            <span className={styles.fieldLabel}>Server URL</span>
             <div className={styles.inlineRow}>
               <input
                 type="text"
@@ -475,20 +475,20 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                 disabled={probing || !baseUrl.trim()}
                 onClick={() => void probeIntoForm(baseUrl, apiType, apiKey)}
               >
-                {probing ? 'Prüfe…' : 'Modelle erkennen'}
+                {probing ? 'Probing…' : 'Detect models'}
               </button>
             </div>
           </div>
 
           <label className={styles.field}>
-            <span className={styles.fieldLabel}>API-Key (optional für lokale Server)</span>
+            <span className={styles.fieldLabel}>API Key (optional for local servers)</span>
             <input
               type="password"
               className="dsh-input mono"
               placeholder={
                 existingKeyHint
-                  ? `Unverändert lassen (${existingKeyHint})`
-                  : 'Leer lassen für lokale Server oder $ENV_VAR'
+                  ? `Leave unchanged (${existingKeyHint})`
+                  : 'Leave blank for local servers or $ENV_VAR'
               }
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
@@ -503,7 +503,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
 
           <div className={styles.field}>
             <span className={styles.fieldLabel}>
-              Modelle ({formModels.filter((m) => m.selected).length} ausgewählt · Kontext-Fenster in Tokens)
+              Models ({formModels.filter((m) => m.selected).length} selected · context window in tokens)
             </span>
             {formModels.length > 0 && (
               <div className={`${styles.modelEditorList} dsh-scroll`}>
@@ -528,7 +528,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                       className="dsh-chip"
                       data-on={String(m.reasoning)}
                       style={{ height: 21, fontSize: 10.5, padding: '0 6px' }}
-                      title="Unterstützt Thinking / Reasoning"
+                      title="Supports thinking / reasoning"
                       onClick={() =>
                         setFormModels((prev) =>
                           prev.map((x) =>
@@ -544,7 +544,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                       min={1024}
                       step={1024}
                       className={styles.ctxInput}
-                      title="Context Window (Tokens)"
+                      title="Context window (tokens)"
                       value={m.contextWindow}
                       onChange={(e) => {
                         const val = Math.max(1024, Number(e.target.value) || 32768);
@@ -557,7 +557,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                       type="button"
                       className="dsh-icon-btn"
                       style={{ width: 20, height: 20 }}
-                      title="Entfernen"
+                      title="Remove"
                       onClick={() =>
                         setFormModels((prev) => prev.filter((x) => x.id !== m.id))
                       }
@@ -574,7 +574,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                 type="text"
                 className="dsh-input mono"
                 style={{ flex: 1 }}
-                placeholder="Modell-ID manuell hinzufügen (z. B. qwen2.5-coder:14b)"
+                placeholder="Add model ID manually (e.g. qwen2.5-coder:14b)"
                 value={manualModelId}
                 onChange={(e) => setManualModelId(e.target.value)}
                 onKeyDown={(e) => {
@@ -591,7 +591,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                 onClick={addManualModel}
               >
                 <PlusIcon size={12} />
-                <span>Hinzufügen</span>
+                <span>Add</span>
               </button>
             </div>
           </div>
@@ -612,7 +612,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                 checked={setAsDefault}
                 onChange={(e) => setSetAsDefault(e.target.checked)}
               />
-              <span>Erstes Modell als Standard setzen</span>
+              <span>Set first model as default</span>
             </label>
             <div className={styles.inlineRow}>
               <button
@@ -620,7 +620,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                 className="dsh-chip"
                 onClick={() => setFormOpen(false)}
               >
-                Abbrechen
+                Cancel
               </button>
               <button
                 type="button"
@@ -628,7 +628,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                 disabled={saving}
                 onClick={() => void saveForm()}
               >
-                {saving ? 'Speichere…' : 'Speichern'}
+                {saving ? 'Saving…' : 'Save'}
               </button>
             </div>
           </div>
@@ -640,7 +640,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
         {customProviders.length === 0 ? (
           <div className={styles.row}>
             <div className={styles.desc}>
-              Noch kein lokaler Provider eingebunden. Oben ein Preset wählen (z. B. Ollama, LM Studio, llama.cpp) oder per „Lokal suchen“ automatisch erkennen.
+              No local provider configured yet. Pick a preset above (e.g. Ollama, LM Studio, llama.cpp) or click "Scan local" to detect running servers.
             </div>
           </div>
         ) : (
@@ -659,7 +659,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                   />
                   <span className={styles.label}>{p.id}</span>
                   <span className={styles.extTag}>
-                    {p.models.length} {p.models.length === 1 ? 'Modell' : 'Modelle'}
+                    {p.models.length} {p.models.length === 1 ? 'model' : 'models'}
                   </span>
                 </div>
                 <div
@@ -682,7 +682,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                   className="dsh-chip"
                   style={{ height: 23, fontSize: 11.5 }}
                   disabled={syncingId === p.id}
-                  title="Modelle vom Server neu laden"
+                  title="Reload models from server"
                   onClick={() => void syncExistingProvider(p)}
                 >
                   {syncingId === p.id ? '…' : 'Sync'}
@@ -693,7 +693,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                   style={{ height: 23, fontSize: 11.5 }}
                   onClick={() => openEdit(p)}
                 >
-                  Bearbeiten
+                  Edit
                 </button>
                 <button
                   type="button"
@@ -701,7 +701,7 @@ export const LocalProvidersSection: React.FC<LocalProvidersSectionProps> = ({
                   style={{ height: 23, fontSize: 11.5, color: 'var(--red)' }}
                   onClick={() => void removeProvider(p.id)}
                 >
-                  Entfernen
+                  Remove
                 </button>
               </div>
             </div>

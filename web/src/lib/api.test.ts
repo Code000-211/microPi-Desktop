@@ -49,14 +49,14 @@ describe('initialConnection', () => {
     expect(mod.getLocalConnection()).not.toBe(mod.getConnection());
   });
 
-  it('defaults hostLabel to Lokal when window.__UPI_DAEMON__.hostLabel is omitted', async () => {
+  it('defaults hostLabel to Local when window.__UPI_DAEMON__.hostLabel is omitted', async () => {
     window.__UPI_DAEMON__ = {
       baseUrl: 'http://127.0.0.1:7777',
       token: 'injected-tok',
     };
 
     const mod = await loadFreshApi();
-    expect(mod.getConnection().hostLabel).toBe('Lokal');
+    expect(mod.getConnection().hostLabel).toBe('Local');
   });
 
   it('reads ?token from URL, persists it, clears stale base, and scrubs token while keeping other params', async () => {
@@ -67,7 +67,7 @@ describe('initialConnection', () => {
     expect(mod.getConnection()).toEqual({
       baseUrl: '',
       token: 'abc123',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
     expect(localStorage.getItem('upi_daemon_token')).toBe('abc123');
     expect(localStorage.getItem('upi_daemon_base')).toBeNull();
@@ -89,7 +89,7 @@ describe('initialConnection', () => {
     expect(mod.getConnection()).toEqual({
       baseUrl: 'http://127.0.0.1:8080',
       token: 'tok1',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
     expect(localStorage.getItem('upi_daemon_token')).toBe('tok1');
     expect(localStorage.getItem('upi_daemon_base')).toBe('http://127.0.0.1:8080');
@@ -105,7 +105,7 @@ describe('initialConnection', () => {
     expect(mod.getConnection()).toEqual({
       baseUrl: 'http://127.0.0.1:9090',
       token: 'saved-tok',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
     expect(localStorage.getItem('upi_daemon_base')).toBe('http://127.0.0.1:9090');
   });
@@ -118,22 +118,22 @@ describe('initialConnection', () => {
     expect(mod.getConnection()).toEqual({
       baseUrl: 'http://localhost:4123',
       token: 'saved-tok',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
   });
 
-  it('returns empty baseUrl/token and Lokal hostLabel in a clean environment', async () => {
+  it('returns empty baseUrl/token and Local hostLabel in a clean environment', async () => {
     const mod = await loadFreshApi();
     expect(mod.getConnection()).toEqual({
       baseUrl: '',
       token: '',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
   });
 });
 
 describe('setConnection, getConnection, and getLocalConnection', () => {
-  it('updates both connections and localStorage when hostLabel is Lokal', async () => {
+  it('updates both connections and localStorage when hostLabel is Local', async () => {
     const mod = await loadFreshApi();
     const updated = mod.setConnection({
       baseUrl: 'http://127.0.0.1:4177/',
@@ -143,7 +143,7 @@ describe('setConnection, getConnection, and getLocalConnection', () => {
     expect(updated).toEqual({
       baseUrl: 'http://127.0.0.1:4177',
       token: 'local-tok',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
     expect(mod.getConnection()).toEqual(updated);
     expect(mod.getLocalConnection()).toEqual(updated);
@@ -151,7 +151,7 @@ describe('setConnection, getConnection, and getLocalConnection', () => {
     expect(localStorage.getItem('upi_daemon_base')).toBe('http://127.0.0.1:4177');
   });
 
-  it('removes upi_daemon_base from localStorage when clearing baseUrl on Lokal', async () => {
+  it('removes upi_daemon_base from localStorage when clearing baseUrl on Local', async () => {
     const mod = await loadFreshApi();
     mod.setConnection({ baseUrl: 'http://127.0.0.1:4177', token: 'local-tok' });
     expect(localStorage.getItem('upi_daemon_base')).toBe('http://127.0.0.1:4177');
@@ -179,7 +179,7 @@ describe('setConnection, getConnection, and getLocalConnection', () => {
     expect(mod.getLocalConnection()).toEqual({
       baseUrl: 'http://127.0.0.1:7000',
       token: 'local-tok',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
     expect(localStorage.getItem('upi_daemon_base')).toBe('http://127.0.0.1:7000');
     expect(localStorage.getItem('upi_daemon_token')).toBe('local-tok');
@@ -193,7 +193,7 @@ describe('setConnection, getConnection, and getLocalConnection', () => {
     expect(mod.getConnection()).toEqual({
       baseUrl: 'http://127.0.0.1:7000',
       token: 'new-tok',
-      hostLabel: 'Lokal',
+      hostLabel: 'Local',
     });
   });
 });

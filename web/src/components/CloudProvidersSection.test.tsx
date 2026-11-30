@@ -35,15 +35,15 @@ describe('CloudProvidersSection', () => {
       />,
     );
 
-    expect(screen.getByText('Umgebungsvariable')).toBeInTheDocument();
-    expect(screen.getByText('nicht konfiguriert')).toBeInTheDocument();
+    expect(screen.getByText('Environment variable')).toBeInTheDocument();
+    expect(screen.getByText('not configured')).toBeInTheDocument();
     expect(screen.getByText('auth.json')).toBeInTheDocument();
 
     // Set key for anthropic
-    fireEvent.click(screen.getByRole('button', { name: 'Key setzen' }));
-    const input = screen.getByPlaceholderText(/API-Key für anthropic/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Set key' }));
+    const input = screen.getByPlaceholderText(/API key for anthropic/i);
     fireEvent.change(input, { target: { value: 'sk-ant-test-123' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
       expect(putSpy).toHaveBeenCalledWith('anthropic', 'sk-ant-test-123');
@@ -51,8 +51,8 @@ describe('CloudProvidersSection', () => {
     expect(onProvidersChanged).toHaveBeenCalled();
     expect(onModelsChanged).toHaveBeenCalled();
 
-    // Remove stored key for google (only stored providers have Entfernen button)
-    fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }));
+    // Remove stored key for google (only stored providers have Remove button)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => {
       expect(delSpy).toHaveBeenCalledWith('google');
     });
