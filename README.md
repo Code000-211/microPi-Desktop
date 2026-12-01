@@ -44,7 +44,7 @@ curl -fsSL https://github.com/Code000-211/microPi-Desktop/releases/latest/downlo
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MICROPI_DESKTOP_VERSION` | `latest` | Pin a specific release tag (for example `v0.1.0`) |
+| `MICROPI_DESKTOP_VERSION` | `latest` | Pin a specific release tag (for example `v0.2.0`) |
 | `MICROPI_DESKTOP_PREFIX` / `PREFIX` | `~/.local` | Install prefix (`<prefix>/bin` and `<prefix>/share`) |
 | `MICROPI_DESKTOP_BIN_DIR` | `~/.local/bin` | Override binary install directory |
 | `MICROPI_DESKTOP_SHARE_DIR` | `~/.local/share` | Override desktop entry and icon directory |
@@ -92,7 +92,7 @@ flowchart LR
 
 ## Capabilities
 
-| Area | Included in v0.1.0 |
+| Area | Included in v0.2.0 |
 |---|---|
 | **Chat & Streaming** | Live streaming with collapsible thinking blocks, tool traces, and inline edit diff previews; `@`-file mention autocomplete; syntax-highlighted code blocks (31 languages, copy, soft-wrap, line numbers, clickable file links); copy/edit message actions; image paste, drag-and-drop, and upload (`PNG`, `JPEG`, `WebP`, `GIF`); live `Steer` vs `Follow-up` queues; context fill meter, cost display, live background `Checks` toggle, and manual `/compact`; in-chat search (`Ctrl+F`); WebSocket auto-reconnect with full snapshot recovery. |
 | **Projects & Worktrees** | Command Palette (`Ctrl+P`) across workspace files, sessions, and actions; collapsible project sidebar with dirty/error status dots, pinning, archiving, inline rename, quick-filter search, and two-step session deletion; Hero screen recent-session & status summary; browseable directory picker (local and remote); Git worktree creation, switching, merge with automatic conflict abort, and cleanup. |
