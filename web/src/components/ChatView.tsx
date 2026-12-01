@@ -1956,7 +1956,15 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 <span>·</span>
                 <span
                   className={styles.ctxMeterWrap}
-                  title={ctxPercent !== undefined ? `Context usage: ${Math.round(ctxPercent)}%` : undefined}
+                  title={
+                    ctxPercent !== undefined
+                      ? `Context usage: ${Math.round(ctxPercent)}%${
+                          session.compactionThreshold && session.compactionThreshold > 0
+                            ? ` · Auto-compact at ${Math.round(session.compactionThreshold / 1000)}k`
+                            : ''
+                        }`
+                      : undefined
+                  }
                 >
                   {ctxPercent !== undefined && (
                     <span className={styles.ctxBar} aria-hidden="true">

@@ -3354,3 +3354,73 @@ func TestWorkspaceFilesGitLogBranchesAndCheckout(t *testing.T) {
 		t.Fatalf("unexpected terminal prefs: %+v", prefOut.Prefs)
 	}
 }
+
+func TestSettingsPatchCompactionLimitReloadsLiveSession(t *testing.T) {
+	srv, ts := newTestServer(t, Options{Token: "tok"})
+	cwd := t.TempDir()
+
+	// Create an open live session before patching settings.
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]any{"cwd": cwd})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/sessions = %d", createResp.StatusCode)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, createResp, &created)
+	ms, ok := srv.hub.Get(created.ID)
+	if !ok {
+		t.Fatalf("session %s missing from hub", created.ID)
+	}
+	sess, err := ms.waitHydrated(context.Background())
+	if err != nil {
+		t.Fatalf("waitHydrated: %v", err)
+	}
+
+	// Invalid maxContextTokens: 0 is rejected cleanly with 400.
+	badResp := doReq(t, http.MethodPatch, ts.URL+"/api/settings?scope=global", "tok", map[string]any{
+		"settings": map[string]any{
+			"compaction": map[string]any{"maxContextTokens": 0},
+		},
+	})
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH maxContextTokens=0 status = %d, want 400", badResp.StatusCode)
+	}
+	_ = badResp.Body.Close()
+
+	// Update compaction limit to 64,000 -> persisted and reloaded into live session immediately.
+	resp := doReq(t, http.MethodPatch, ts.URL+"/api/settings?scope=global", "tok", map[string]any{
+		"settings": map[string]any{
+			"compaction": map[string]any{"maxContextTokens": 64000, "keepRecentTokens": 12000},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH maxContextTokens=64000 status = %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	gotMax, err := sess.SettingsManager().GetCompactionMaxContextTokens()
+	if err != nil || gotMax != 64000 {
+		t.Fatalf("live session GetCompactionMaxContextTokens() = %d, %v; want 64000", gotMax, err)
+	}
+	gotCfg, err := sess.SettingsManager().GetCompactionSettings()
+	if err != nil || gotCfg.KeepRecentTokens != 12000 {
+		t.Fatalf("live session KeepRecentTokens = %+v, %v; want 12000", gotCfg, err)
+	}
+
+	// Switch to "model window" (null maxContextTokens + explicit reserveTokens) -> live session resolves 0 (no cap).
+	resp2 := doReq(t, http.MethodPatch, ts.URL+"/api/settings?scope=global", "tok", map[string]any{
+		"settings": map[string]any{
+			"compaction": map[string]any{"maxContextTokens": nil, "reserveTokens": 16384},
+		},
+	})
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH model-window status = %d", resp2.StatusCode)
+	}
+	_ = resp2.Body.Close()
+
+	gotMax, err = sess.SettingsManager().GetCompactionMaxContextTokens()
+	if err != nil || gotMax != 0 {
+		t.Fatalf("live session after model-window patch = %d, %v; want 0", gotMax, err)
+	}
+}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -91,6 +93,35 @@ func deepMergeMap(dst, patch map[string]any) {
 	}
 }
 
+func validateCompactionPatch(patch map[string]any) error {
+	rawComp, ok := patch["compaction"]
+	if !ok || rawComp == nil {
+		return nil
+	}
+	comp, ok := rawComp.(map[string]any)
+	if !ok {
+		return errors.New("compaction must be an object")
+	}
+	checkInt := func(key string, minVal float64) error {
+		val, exists := comp[key]
+		if !exists || val == nil {
+			return nil
+		}
+		num, ok := val.(float64)
+		if !ok || math.IsNaN(num) || math.IsInf(num, 0) || math.Trunc(num) != num || num < minVal || num > (1<<53-1) {
+			return fmt.Errorf("invalid compaction.%s: expected an integer >= %.0f", key, minVal)
+		}
+		return nil
+	}
+	if err := checkInt("maxContextTokens", 1); err != nil {
+		return err
+	}
+	if err := checkInt("reserveTokens", 0); err != nil {
+		return err
+	}
+	return checkInt("keepRecentTokens", 0)
+}
+
 func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
 	cwd := r.URL.Query().Get("cwd")
@@ -126,6 +157,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 
 	var updatedSettings map[string]any
 	if req.Settings != nil {
+		if err := validateCompactionPatch(req.Settings); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		path, err := s.settingsFilePath(scope, cwd)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -142,13 +177,14 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updatedSettings = cur
-		if enabled, ok := extractChecksEnabled(req.Settings); ok {
-			if scope == "project" && strings.TrimSpace(cwd) != "" {
-				s.hub.SetChecksEnabledForCWD(cwd, enabled)
-			} else {
-				s.hub.SetChecksEnabledForCWD("", enabled)
-			}
+		scopeCWD := ""
+		if scope == "project" && strings.TrimSpace(cwd) != "" {
+			scopeCWD = cwd
 		}
+		if enabled, ok := extractChecksEnabled(req.Settings); ok {
+			s.hub.SetChecksEnabledForCWD(scopeCWD, enabled)
+		}
+		s.hub.ReloadSettingsForCWD(scopeCWD)
 	}
 
 	prefs := s.state.Snapshot().Prefs

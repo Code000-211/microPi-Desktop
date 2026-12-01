@@ -373,6 +373,7 @@ export interface SessionDetail {
   messages?: AgentMessage[];
   stats?: SessionStats;
   contextUsage?: ContextUsage;
+  compactionThreshold?: number;
   thinkingLevel?: string;
   availableThinkingLevels?: string[];
   model?: ModelRef;

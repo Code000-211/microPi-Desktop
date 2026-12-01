@@ -380,6 +380,7 @@ func (m *managedSession) metaPayload(sess *coding.Session) map[string]any {
 		"hydrating":               false,
 		"stats":                   sess.GetSessionStats(),
 		"contextUsage":            sess.ContextUsage(),
+		"compactionThreshold":     sess.CompactionThreshold(),
 		"thinkingLevel":           sess.ThinkingLevel(),
 		"availableThinkingLevels": sess.AvailableThinkingLevels(),
 		"jobs":                    sess.JobsSnapshot(),
@@ -540,6 +541,7 @@ func (m *managedSession) detailPayload() map[string]any {
 		out["messages"] = sess.Messages()
 		out["stats"] = sess.GetSessionStats()
 		out["contextUsage"] = sess.ContextUsage()
+		out["compactionThreshold"] = sess.CompactionThreshold()
 		out["thinkingLevel"] = sess.ThinkingLevel()
 		out["availableThinkingLevels"] = sess.AvailableThinkingLevels()
 		out["jobs"] = sess.JobsSnapshot()
@@ -1752,6 +1754,34 @@ func (h *SessionHub) SetChecksEnabledForCWD(cwd string, enabled bool) {
 	for _, ms := range targets {
 		if sess := ms.liveSession(); sess != nil {
 			sess.SetChecksEnabled(enabled)
+		}
+	}
+}
+
+// ReloadSettingsForCWD reloads settings.json on all live writable sessions (or those matching cwd when non-empty)
+// and broadcasts updated session metadata (including the live compaction threshold).
+func (h *SessionHub) ReloadSettingsForCWD(cwd string) {
+	cleanCWD := ""
+	if strings.TrimSpace(cwd) != "" {
+		cleanCWD = filepath.Clean(cwd)
+	}
+	h.mu.RLock()
+	targets := make([]*managedSession, 0, len(h.byID))
+	for _, ms := range h.byID {
+		if ms.readOnly {
+			continue
+		}
+		if cleanCWD != "" && filepath.Clean(ms.cwd) != cleanCWD {
+			continue
+		}
+		targets = append(targets, ms)
+	}
+	h.mu.RUnlock()
+
+	for _, ms := range targets {
+		if sess := ms.liveSession(); sess != nil {
+			sess.ReloadSettings()
+			ms.broadcast("session_meta", ms.metaPayload(sess))
 		}
 	}
 }

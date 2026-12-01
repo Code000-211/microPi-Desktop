@@ -75,6 +75,21 @@ function formatReloadSuffix(reload?: { reloaded: number; skipped: number }): str
     : ` · ${reload.reloaded} sessions reloaded`;
 }
 
+const DEFAULT_COMPACTION_MAX_CONTEXT = 128000;
+const DEFAULT_COMPACTION_RESERVE = 16384;
+const DEFAULT_COMPACTION_KEEP_RECENT = 20000;
+const COMPACTION_LIMIT_PRESETS: Array<{ value: number; label: string }> = [
+  { value: 32000, label: '32k' },
+  { value: 64000, label: '64k' },
+  { value: 96000, label: '96k' },
+  { value: 128000, label: '128k (default)' },
+  { value: 200000, label: '200k' },
+  { value: 256000, label: '256k' },
+  { value: 400000, label: '400k' },
+  { value: 512000, label: '512k' },
+  { value: 1000000, label: '1M' },
+];
+
 function kindIcon(kind?: string): React.ReactNode {
   if (kind === 'skill') return <BookIcon />;
   if (kind === 'theme') return <ThemeIcon />;
@@ -280,6 +295,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const hideThinking = Boolean(settings.hideThinkingBlock);
   const bgChecks = getNested(settings, ['checks', 'enabled']) !== false;
   const autoCompaction = getNested(settings, ['compaction', 'enabled']) !== false;
+  const rawMaxContext = getNested(settings, ['compaction', 'maxContextTokens']);
+  const rawReserve = getNested(settings, ['compaction', 'reserveTokens']);
+  const rawKeepRecent = getNested(settings, ['compaction', 'keepRecentTokens']);
+  const hasExplicitMaxContext =
+    typeof rawMaxContext === 'number' && Number.isFinite(rawMaxContext) && rawMaxContext >= 1;
+  const hasExplicitReserve =
+    typeof rawReserve === 'number' && Number.isFinite(rawReserve) && rawReserve >= 0;
+  const reserveTokens = hasExplicitReserve ? Math.trunc(rawReserve) : DEFAULT_COMPACTION_RESERVE;
+  const keepRecentTokens =
+    typeof rawKeepRecent === 'number' && Number.isFinite(rawKeepRecent) && rawKeepRecent >= 0
+      ? Math.trunc(rawKeepRecent)
+      : DEFAULT_COMPACTION_KEEP_RECENT;
+  const effectiveCompactionLimit: number | null = hasExplicitMaxContext
+    ? Math.trunc(rawMaxContext)
+    : hasExplicitReserve
+      ? null
+      : DEFAULT_COMPACTION_MAX_CONTEXT;
+
+  const [compactionLimitDraft, setCompactionLimitDraft] = useState(
+    String(effectiveCompactionLimit ?? DEFAULT_COMPACTION_MAX_CONTEXT),
+  );
+  const [reserveDraft, setReserveDraft] = useState(String(reserveTokens));
+  const [keepRecentDraft, setKeepRecentDraft] = useState(String(keepRecentTokens));
+
+  useEffect(() => {
+    if (effectiveCompactionLimit !== null) {
+      setCompactionLimitDraft(String(effectiveCompactionLimit));
+    }
+  }, [effectiveCompactionLimit]);
+
+  useEffect(() => {
+    setReserveDraft(String(reserveTokens));
+  }, [reserveTokens]);
+
+  useEffect(() => {
+    setKeepRecentDraft(String(keepRecentTokens));
+  }, [keepRecentTokens]);
+
+  const commitCompactionLimit = (rawValue: string) => {
+    if (effectiveCompactionLimit === null) return;
+    const parsed = Math.trunc(Number(rawValue));
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setCompactionLimitDraft(String(effectiveCompactionLimit));
+      return;
+    }
+    if (parsed === effectiveCompactionLimit && hasExplicitMaxContext) return;
+    void patchGlobal({ compaction: { maxContextTokens: parsed } });
+  };
+
+  const commitReserveTokens = (rawValue: string) => {
+    const parsed = Math.trunc(Number(rawValue));
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setReserveDraft(String(reserveTokens));
+      return;
+    }
+    if (parsed === reserveTokens && hasExplicitReserve) return;
+    const compactionPatch: Record<string, unknown> = { reserveTokens: parsed };
+    if (effectiveCompactionLimit !== null) {
+      compactionPatch.maxContextTokens = effectiveCompactionLimit;
+    }
+    void patchGlobal({ compaction: compactionPatch });
+  };
+
+  const commitKeepRecentTokens = (rawValue: string) => {
+    const parsed = Math.trunc(Number(rawValue));
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setKeepRecentDraft(String(keepRecentTokens));
+      return;
+    }
+    if (parsed === keepRecentTokens && typeof rawKeepRecent === 'number') return;
+    void patchGlobal({ compaction: { keepRecentTokens: parsed } });
+  };
+
+  const compactionLimitSelectValue =
+    effectiveCompactionLimit === null
+      ? 'model'
+      : COMPACTION_LIMIT_PRESETS.some((p) => p.value === effectiveCompactionLimit)
+        ? String(effectiveCompactionLimit)
+        : 'custom';
+
   const autoResize = getNested(settings, ['images', 'autoResize']) !== false;
   const defaultProvider = String(settings.defaultProvider ?? '');
   const defaultModel = String(settings.defaultModel ?? '');
@@ -900,6 +995,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="dsh-switch-knob" />
                     </button>
                   </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>Compaction limit</div>
+                      <div className={styles.desc}>
+                        {effectiveCompactionLimit === null
+                          ? 'Compacts at full model window minus reserve tokens'
+                          : `Compacts at min(model window - reserve, ${effectiveCompactionLimit.toLocaleString('en-US')}) tokens`}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <select
+                        aria-label="Compaction limit preset"
+                        className="dsh-select"
+                        style={{ width: 132 }}
+                        value={compactionLimitSelectValue}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === 'model') {
+                            void patchGlobal({
+                              compaction: { maxContextTokens: null, reserveTokens },
+                            });
+                          } else if (v !== 'custom') {
+                            const next = Number(v);
+                            setCompactionLimitDraft(String(next));
+                            void patchGlobal({ compaction: { maxContextTokens: next } });
+                          }
+                        }}
+                      >
+                        {COMPACTION_LIMIT_PRESETS.map((p) => (
+                          <option key={p.value} value={String(p.value)}>
+                            {p.label}
+                          </option>
+                        ))}
+                        {compactionLimitSelectValue === 'custom' && (
+                          <option value="custom">Custom</option>
+                        )}
+                        <option value="model">Model window</option>
+                      </select>
+                      {effectiveCompactionLimit !== null && (
+                        <input
+                          aria-label="Compaction limit tokens"
+                          type="number"
+                          min={1000}
+                          step={1000}
+                          className="dsh-input mono"
+                          style={{ width: 100 }}
+                          value={compactionLimitDraft}
+                          onChange={(e) => setCompactionLimitDraft(e.target.value)}
+                          onBlur={(e) => commitCompactionLimit(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1233,17 +1386,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </select>
                     </div>
                     <div className={styles.row}>
-                      <div className={styles.label}>Compaction reserve tokens</div>
+                      <div>
+                        <div className={styles.label}>Compaction reserve tokens</div>
+                        <div className={styles.desc}>Headroom kept below the model context window</div>
+                      </div>
                       <input
+                        aria-label="Compaction reserve tokens"
                         type="number"
+                        min={0}
+                        step={1024}
                         className="dsh-input mono"
                         style={{ width: 100 }}
-                        defaultValue={Number(getNested(settings, ['compaction', 'reserveTokens']) ?? 16384)}
-                        onBlur={(e) =>
-                          void patchGlobal({
-                            compaction: { reserveTokens: Number(e.target.value) || 16384 },
-                          })
-                        }
+                        value={reserveDraft}
+                        onChange={(e) => setReserveDraft(e.target.value)}
+                        onBlur={(e) => commitReserveTokens(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className={styles.row}>
+                      <div>
+                        <div className={styles.label}>Compaction keep recent tokens</div>
+                        <div className={styles.desc}>Recent conversation tokens kept verbatim after compaction</div>
+                      </div>
+                      <input
+                        aria-label="Compaction keep recent tokens"
+                        type="number"
+                        min={0}
+                        step={1000}
+                        className="dsh-input mono"
+                        style={{ width: 100 }}
+                        value={keepRecentDraft}
+                        onChange={(e) => setKeepRecentDraft(e.target.value)}
+                        onBlur={(e) => commitKeepRecentTokens(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          }
+                        }}
                       />
                     </div>
                   </div>

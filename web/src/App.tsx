@@ -434,6 +434,10 @@ export const App: React.FC = () => {
               name: meta.name !== undefined ? meta.name : prev.name,
               stats: meta.stats ?? prev.stats,
               contextUsage: meta.contextUsage ?? prev.contextUsage,
+              compactionThreshold:
+                meta.compactionThreshold !== undefined
+                  ? meta.compactionThreshold
+                  : prev.compactionThreshold,
               thinkingLevel: meta.thinkingLevel ?? prev.thinkingLevel,
               availableThinkingLevels: meta.availableThinkingLevels ?? prev.availableThinkingLevels,
               jobs: meta.jobs ?? prev.jobs,
