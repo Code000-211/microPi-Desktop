@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://code000-211.github.io/microPi/"><b>Interactive Demo</b></a> ·
   <a href="#installation">Install</a> ·
   <a href="#showcase">Showcase</a> ·
   <a href="#architecture">Architecture</a> ·

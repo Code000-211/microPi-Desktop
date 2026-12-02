@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ type Server struct {
 	locker       *SessionLocker
 	hub          *SessionHub
 	sshTunnels   *SSHTunnelManager
+	settingsMu   sync.Mutex
 	httpClient   *http.Client
 	upgrader     websocket.Upgrader
 	mux          *http.ServeMux
@@ -285,8 +287,15 @@ func isAllowedOrigin(r *http.Request) bool {
 }
 
 func isAllowedOriginHeader(origin string) bool {
-	return strings.HasPrefix(origin, "http://127.0.0.1:") ||
-		strings.HasPrefix(origin, "http://localhost:")
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	host := u.Hostname()
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

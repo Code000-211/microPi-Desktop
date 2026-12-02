@@ -3424,3 +3424,77 @@ func TestSettingsPatchCompactionLimitReloadsLiveSession(t *testing.T) {
 		t.Fatalf("live session after model-window patch = %d, %v; want 0", gotMax, err)
 	}
 }
+
+func TestOriginValidationDeepMergeAndKeybindingsPreserve(t *testing.T) {
+	// Origin validation must reject spoofed loopback prefixes.
+	for _, allowed := range []string{
+		"http://127.0.0.1:38421",
+		"http://localhost:5173",
+		"http://[::1]:5173",
+		"https://localhost:8443",
+	} {
+		if !isAllowedOriginHeader(allowed) {
+			t.Fatalf("isAllowedOriginHeader(%q) = false, want true", allowed)
+		}
+	}
+	for _, blocked := range []string{
+		"http://localhost.evil.com:80",
+		"http://127.0.0.1.evil.com:5173",
+		"ftp://localhost:21",
+		"not a url://%",
+	} {
+		if isAllowedOriginHeader(blocked) {
+			t.Fatalf("isAllowedOriginHeader(%q) = true, want false", blocked)
+		}
+	}
+
+	// deepMergeMap must strip nested null markers even when dst[k] did not exist yet.
+	dst := map[string]any{}
+	deepMergeMap(dst, map[string]any{
+		"compaction": map[string]any{
+			"maxContextTokens": nil,
+			"reserveTokens":    16384,
+		},
+	})
+	comp, ok := dst["compaction"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected compaction map, got %#v", dst)
+	}
+	if _, exists := comp["maxContextTokens"]; exists {
+		t.Fatalf("expected nil maxContextTokens to be stripped, got %#v", comp)
+	}
+	if comp["reserveTokens"] != 16384 {
+		t.Fatalf("expected reserveTokens=16384, got %#v", comp)
+	}
+
+	// PUT /api/keybindings must merge with existing file and preserve CLI keys.
+	srv, ts := newTestServer(t, Options{Token: "tok"})
+	kbPath := filepath.Join(srv.agentDir, "keybindings.json")
+	if err := writeJSONObject(kbPath, map[string]any{
+		"app.exit":      "ctrl+q",
+		"tui.select.up": "up",
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := doReq(t, http.MethodPut, ts.URL+"/api/keybindings", "tok", map[string]any{
+		"desktop.toggleSidebar": "ctrl+b",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/keybindings = %d, want 200", resp.StatusCode)
+	}
+	var putPayload struct {
+		Saved       bool           `json:"saved"`
+		Keybindings map[string]any `json:"keybindings"`
+	}
+	decodeJSON(t, resp, &putPayload)
+	if !putPayload.Saved {
+		t.Fatalf("expected saved=true, got %+v", putPayload)
+	}
+	if putPayload.Keybindings["app.exit"] != "ctrl+q" || putPayload.Keybindings["tui.select.up"] != "up" {
+		t.Fatalf("CLI keybindings were not preserved: %+v", putPayload.Keybindings)
+	}
+	if putPayload.Keybindings["desktop.toggleSidebar"] != "ctrl+b" {
+		t.Fatalf("desktop keybinding missing: %+v", putPayload.Keybindings)
+	}
+}

@@ -168,7 +168,7 @@ func (m *managedSession) startPumps(sess *coding.Session) {
 			m.mu.Lock()
 			m.running = true
 			m.mu.Unlock()
-		case agent.AgentEndEvent, agent.AgentSettledEvent:
+		case agent.AgentSettledEvent:
 			m.mu.Lock()
 			m.running = false
 			m.mu.Unlock()
@@ -441,6 +441,7 @@ func (m *managedSession) hydrate(ctx context.Context, agentDir string, sm *codin
 	m.mu.Lock()
 	if m.closed || ctx.Err() != nil {
 		m.mu.Unlock()
+		res.Session.EmitSessionShutdown("quit")
 		_ = res.Session.Close()
 		svcs.Close()
 		return
@@ -507,6 +508,7 @@ func (m *managedSession) close(locker *SessionLocker) {
 		m.ui.CancelAll()
 	}
 	if sess != nil {
+		sess.EmitSessionShutdown("quit")
 		_ = sess.Close()
 	}
 	if services != nil {
@@ -902,7 +904,7 @@ func (h *SessionHub) Create(ctx context.Context, cwd string, opts CreateSessionO
 	ms := newManagedSession(res.Session.ID(), path, res.Session.CWD(), false)
 	ms.services = svcs
 	ms.sess = res.Session
-	_ = res.Session.BindExtensions(ctx, coding.ExtensionBindings{
+	_ = res.Session.BindExtensions(context.Background(), coding.ExtensionBindings{
 		UIContext: ms.ui,
 		Mode:      extension.ModeRPC,
 	})
@@ -1806,10 +1808,12 @@ func (s *Server) handleSessionChecksSet(w http.ResponseWriter, r *http.Request) 
 	snap := normalizeChecksSnapshot(sess.SetChecksEnabled(enabled))
 
 	if settingsPath, err := s.settingsFilePath("global", ""); err == nil {
+		s.settingsMu.Lock()
 		if cur, err := readJSONObject(settingsPath); err == nil {
 			deepMergeMap(cur, map[string]any{"checks": map[string]any{"enabled": enabled}})
 			_ = writeJSONObject(settingsPath, cur, 0o600)
 		}
+		s.settingsMu.Unlock()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

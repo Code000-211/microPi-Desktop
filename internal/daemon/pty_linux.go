@@ -4,9 +4,7 @@ package daemon
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -166,11 +164,11 @@ func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if readErr != nil {
-				if !errors.Is(readErr, io.EOF) {
-					writeMu.Lock()
-					_ = conn.WriteJSON(map[string]any{"type": "exit"})
-					writeMu.Unlock()
-				}
+				writeMu.Lock()
+				_ = conn.WriteJSON(map[string]any{"type": "exit"})
+				_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "shell exited"))
+				writeMu.Unlock()
+				_ = conn.Close()
 				return
 			}
 		}

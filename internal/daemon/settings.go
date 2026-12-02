@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -59,18 +58,38 @@ func readJSONObject(path string) (map[string]any, error) {
 }
 
 func writeJSONObject(path string, obj map[string]any, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), mode); err != nil {
+	f, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpPath := f.Name()
+	if _, err := f.Write(append(raw, '\n')); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func deepMergeMap(dst, patch map[string]any) {
@@ -85,7 +104,7 @@ func deepMergeMap(dst, patch map[string]any) {
 				continue
 			}
 			cp := make(map[string]any, len(subPatch))
-			maps.Copy(cp, subPatch)
+			deepMergeMap(cp, subPatch)
 			dst[k] = cp
 			continue
 		}
@@ -166,13 +185,14 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.settingsMu.Lock()
 		cur, err := readJSONObject(path)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+		if err == nil {
+			deepMergeMap(cur, req.Settings)
+			err = writeJSONObject(path, cur, 0o600)
 		}
-		deepMergeMap(cur, req.Settings)
-		if err := writeJSONObject(path, cur, 0o600); err != nil {
+		s.settingsMu.Unlock()
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -530,11 +550,21 @@ func (s *Server) handleKeybindingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := filepath.Join(s.agentDir, "keybindings.json")
-	if err := writeJSONObject(path, req, 0o600); err != nil {
+	s.settingsMu.Lock()
+	cur, err := readJSONObject(path)
+	if err != nil {
+		s.settingsMu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"saved": true})
+	deepMergeMap(cur, req)
+	err = writeJSONObject(path, cur, 0o600)
+	s.settingsMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "keybindings": cur})
 }
 
 func (s *Server) defaultShellPath(cwd string) string {
