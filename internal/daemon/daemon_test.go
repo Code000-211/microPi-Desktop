@@ -3498,3 +3498,66 @@ func TestOriginValidationDeepMergeAndKeybindingsPreserve(t *testing.T) {
 		t.Fatalf("desktop keybinding missing: %+v", putPayload.Keybindings)
 	}
 }
+
+func TestWSPriorityChannelAndAutoApprove(t *testing.T) {
+	// Priority events (ui_request) must never be dropped even when the streaming delta buffer is 100% full.
+	ms := newManagedSession("s-prio", "", t.TempDir(), false)
+	sub := ms.addSubscriber()
+	defer ms.removeSubscriber(sub)
+
+	for i := 0; i < 400; i++ {
+		ms.broadcast("agent_event", map[string]any{"type": "message_update", "seq": i})
+	}
+	if len(sub.ch) != cap(sub.ch) {
+		t.Fatalf("expected streaming channel to be full (%d), got %d", cap(sub.ch), len(sub.ch))
+	}
+	ms.broadcast("ui_request", UIRequest{ID: "req-1", Kind: "confirm", Title: "Allow bash?"})
+	select {
+	case raw := <-sub.priority:
+		if !strings.Contains(string(raw), `"ui_request"`) || !strings.Contains(string(raw), `"req-1"`) {
+			t.Fatalf("unexpected priority frame: %s", raw)
+		}
+	default:
+		t.Fatalf("ui_request was dropped or not routed to priority channel")
+	}
+
+	// WebUIContext AutoApprove: resolves pending confirm dialogs immediately and short-circuits future ones.
+	ui := NewWebUIContext(func(string, any) {})
+	confirmDone := make(chan bool, 1)
+	go func() {
+		ok, err := ui.Confirm(context.Background(), "Run tool?", "bash", extension.ExtensionUIDialogOptions{})
+		if err != nil {
+			confirmDone <- false
+			return
+		}
+		confirmDone <- ok
+	}()
+
+	// Wait until the dialog is registered as pending.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(ui.Snapshot().Pending) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(ui.Snapshot().Pending) != 1 {
+		t.Fatalf("expected 1 pending confirm dialog, got %d", len(ui.Snapshot().Pending))
+	}
+
+	ui.SetAutoApprove(true)
+	select {
+	case ok := <-confirmDone:
+		if !ok {
+			t.Fatalf("expected pending confirm dialog to be auto-approved")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("pending confirm dialog did not resolve after SetAutoApprove(true)")
+	}
+
+	// Future Confirm calls resolve immediately without blocking.
+	ok, err := ui.Confirm(context.Background(), "Another tool?", "edit", extension.ExtensionUIDialogOptions{})
+	if err != nil || !ok {
+		t.Fatalf("Confirm with AutoApprove=true = (%v, %v), want (true, nil)", ok, err)
+	}
+	if !ui.Snapshot().AutoApprove {
+		t.Fatalf("expected UISnapshot.AutoApprove = true")
+	}
+}

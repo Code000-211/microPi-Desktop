@@ -74,7 +74,23 @@ type wsEnvelope struct {
 }
 
 type wsSubscriber struct {
-	ch chan []byte
+	priority chan []byte
+	ch       chan []byte
+	closed   chan struct{}
+}
+
+// isPriorityWSEvent reports whether msgType carries critical UI/control state that must
+// never be dropped due to high-frequency streaming delta backpressure.
+func isPriorityWSEvent(msgType string) bool {
+	switch msgType {
+	case "ui_request", "ui_resolved", "ui_auto_approve", "ui_notify",
+		"ui_widget", "ui_status", "ui_working", "ui_title",
+		"session_meta", "session_reloaded", "workflow_event",
+		"check_report", "prompt_error", "readonly_updated":
+		return true
+	default:
+		return false
+	}
 }
 
 // managedSession owns either a live writable coding.Session (hydrated asynchronously
@@ -130,19 +146,41 @@ func (m *managedSession) broadcast(msgType string, payload any) {
 	if err != nil {
 		return
 	}
+	prio := isPriorityWSEvent(msgType)
 	m.mu.Lock()
 	for sub := range m.subscribers {
+		if prio {
+			select {
+			case sub.priority <- raw:
+			default:
+				// Priority buffer is isolated from streaming deltas and holds 256 messages;
+				// evict the oldest queued delta if ever full so critical UI events still win.
+				select {
+				case <-sub.priority:
+				default:
+				}
+				select {
+				case sub.priority <- raw:
+				default:
+				}
+			}
+			continue
+		}
 		select {
 		case sub.ch <- raw:
 		default:
-			// Slow subscriber drops delta; full state can always be reloaded via REST.
+			// Slow subscriber drops streaming delta; critical UI/control events use sub.priority.
 		}
 	}
 	m.mu.Unlock()
 }
 
 func (m *managedSession) addSubscriber() *wsSubscriber {
-	sub := &wsSubscriber{ch: make(chan []byte, 128)}
+	sub := &wsSubscriber{
+		priority: make(chan []byte, 256),
+		ch:       make(chan []byte, 256),
+		closed:   make(chan struct{}),
+	}
 	m.mu.Lock()
 	m.subscribers[sub] = struct{}{}
 	m.mu.Unlock()
@@ -153,7 +191,7 @@ func (m *managedSession) removeSubscriber(sub *wsSubscriber) {
 	m.mu.Lock()
 	if _, ok := m.subscribers[sub]; ok {
 		delete(m.subscribers, sub)
-		close(sub.ch)
+		close(sub.closed)
 	}
 	m.mu.Unlock()
 }
@@ -1823,6 +1861,28 @@ func (s *Server) handleSessionChecksSet(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func (s *Server) handleSessionAutoApprove(w http.ResponseWriter, r *http.Request) {
+	ms, _, ok := s.requireWritableSession(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	enabled := ms.ui.SetAutoApprove(*req.Enabled)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"autoApprove": enabled,
+	})
+}
+
 func (s *Server) handleSessionJobKill(w http.ResponseWriter, r *http.Request) {
 	_, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
@@ -1974,18 +2034,38 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
 		ticker := time.NewTicker(wsPingInterval)
 		defer ticker.Stop()
+		writeFrame := func(raw []byte) bool {
+			writeMu.Lock()
+			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			writeErr := conn.WriteMessage(websocket.TextMessage, raw)
+			writeMu.Unlock()
+			if writeErr != nil {
+				_ = conn.Close()
+				return false
+			}
+			return true
+		}
 		for {
+			// Always deliver critical UI/control events before streaming deltas.
 			select {
-			case raw, ok := <-sub.ch:
-				if !ok {
+			case <-sub.closed:
+				return
+			case raw := <-sub.priority:
+				if !writeFrame(raw) {
 					return
 				}
-				writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				writeErr := conn.WriteMessage(websocket.TextMessage, raw)
-				writeMu.Unlock()
-				if writeErr != nil {
-					_ = conn.Close()
+				continue
+			default:
+			}
+			select {
+			case <-sub.closed:
+				return
+			case raw := <-sub.priority:
+				if !writeFrame(raw) {
+					return
+				}
+			case raw := <-sub.ch:
+				if !writeFrame(raw) {
 					return
 				}
 			case <-ticker.C:

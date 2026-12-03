@@ -406,6 +406,12 @@ export const api = {
       checksBusy: boolean;
       checks: ChecksSnapshot;
     }>('POST', `/api/sessions/${encodeURIComponent(id)}/checks`, { enabled }),
+  setSessionAutoApprove: (id: string, enabled: boolean) =>
+    request<{ autoApprove: boolean }>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/auto-approve`,
+      { enabled },
+    ),
   killSessionJob: (id: string, jobId: string) =>
     request<{ killed: boolean }>(
       'POST',

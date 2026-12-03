@@ -316,6 +316,7 @@ export interface UISnapshot {
   title?: string;
   workingMessage?: string | null;
   workingVisible: boolean;
+  autoApprove?: boolean;
   statuses: Record<string, string>;
   widgets: Record<string, UIWidgetState>;
   pending: UIRequest[];

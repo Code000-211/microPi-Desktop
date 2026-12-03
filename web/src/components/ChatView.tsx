@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { highlightLineByPath } from '../lib/highlight';
 import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
@@ -89,6 +89,7 @@ interface ChatViewProps {
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
   onToggleChecks: (enabled: boolean) => void;
+  onToggleAutoApprove?: (enabled: boolean) => void;
   onReloadModels: () => void;
   onManageProviders: () => void;
   onOpenRight: (tab: RightTab, filePath?: string) => void;
@@ -845,6 +846,14 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     return () => window.clearTimeout(syncTimerRef.current);
   }, []);
 
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 48), 220);
+    el.style.height = `${nextHeight}px`;
+  }, [draft]);
+
   const addImageFiles = async (files: Iterable<File>) => {
     if (readOnly) return;
     const existingBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
@@ -1419,6 +1428,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onSelectModel,
   onSelectThinking,
   onToggleChecks,
+  onToggleAutoApprove,
   onReloadModels,
   onManageProviders,
   onOpenRight,
@@ -1438,11 +1448,40 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const pinnedToBottomRef = useRef(true);
   const scrollRafRef = useRef<number>(0);
   const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const prevSettledTurnsRef = useRef<DisplayTurn[]>([]);
 
-  const settledTurns = useMemo(
-    () => buildSettledTurns(session.messages ?? []),
-    [session.messages],
-  );
+  const settledTurns = useMemo(() => {
+    const built = buildSettledTurns(session.messages ?? []);
+    const prev = prevSettledTurnsRef.current;
+    // Reuse previous DisplayTurn references for unchanged earlier turns so React.memo(TurnItem)
+    // completely skips reconciling them on message_end, ui_request, or agent_settled.
+    const stabilized = built.map((next, idx) => {
+      const old = prev[idx];
+      if (!old) return next;
+      if (
+        old.id === next.id &&
+        old.index === next.index &&
+        old.userText === next.userText &&
+        old.userImages.length === next.userImages.length &&
+        old.assistantMarkdown === next.assistantMarkdown &&
+        old.stopReason === next.stopReason &&
+        old.errorMessage === next.errorMessage &&
+        old.running === next.running &&
+        old.thinkingLive === next.thinkingLive &&
+        old.thinkingBlocks.length === next.thinkingBlocks.length &&
+        old.steps.length === next.steps.length &&
+        (old.steps.length === 0 ||
+          (old.steps[old.steps.length - 1].id === next.steps[next.steps.length - 1].id &&
+            old.steps[old.steps.length - 1].detail === next.steps[next.steps.length - 1].detail &&
+            old.steps[old.steps.length - 1].isError === next.steps[next.steps.length - 1].isError))
+      ) {
+        return old;
+      }
+      return next;
+    });
+    prevSettledTurnsRef.current = stabilized;
+    return stabilized;
+  }, [session.messages]);
 
   const turns = useMemo(
     () =>
@@ -2040,6 +2079,32 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                         : 'Checks off'}
                   </span>
                 </button>
+                {onToggleAutoApprove && (
+                  <>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      className={styles.statsActionBtn}
+                      disabled={session.readOnly}
+                      aria-pressed={Boolean(session.ui?.autoApprove)}
+                      style={{
+                        color: session.ui?.autoApprove ? 'var(--amber)' : 'var(--ink-caption)',
+                      }}
+                      title={
+                        session.readOnly
+                          ? 'Session is read-only'
+                          : session.ui?.autoApprove
+                            ? 'Disable auto-approve for confirmation prompts in this session'
+                            : 'Auto-approve confirmation prompts in this session'
+                      }
+                      onClick={() => onToggleAutoApprove(!session.ui?.autoApprove)}
+                    >
+                      <span>
+                        {session.ui?.autoApprove ? 'Auto-approve on' : 'Auto-approve off'}
+                      </span>
+                    </button>
+                  </>
+                )}
               </>
             )}
             {(checkErrors > 0 || checkWarnings > 0) && (

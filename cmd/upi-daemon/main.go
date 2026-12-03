@@ -64,6 +64,9 @@ func main() {
 		// If a healthy local upi-daemon is already running, open a window against it instead of
 		// starting a duplicate daemon (avoids Chromium single-profile handoff shutting down a new port).
 		if existing, ok := probeRunningDaemon(discoveryPath); ok {
+			if focusExistingAppWindow() {
+				return
+			}
 			appURL := buildAppURL(existing.Addr, existing.Token)
 			profileDir := filepath.Join(appDataDir, "browser-profile")
 			if _, err := launchAppWindow(browser, appURL, profileDir); err != nil {

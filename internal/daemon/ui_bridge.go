@@ -51,6 +51,7 @@ type UISnapshot struct {
 	Title          string                   `json:"title,omitempty"`
 	WorkingMessage *string                  `json:"workingMessage,omitempty"`
 	WorkingVisible bool                     `json:"workingVisible"`
+	AutoApprove    bool                     `json:"autoApprove"`
 	Statuses       map[string]string        `json:"statuses"`
 	Widgets        map[string]UIWidgetState `json:"widgets"`
 	Pending        []UIRequest              `json:"pending"`
@@ -66,6 +67,7 @@ type WebUIContext struct {
 	title           string
 	workingMsg      *string
 	workingVisible  bool
+	autoApprove     bool
 	editorText      string
 	statuses        map[string]string
 	widgets         map[string]UIWidgetState
@@ -90,6 +92,40 @@ func NewWebUIContext(emit func(msgType string, payload any)) *WebUIContext {
 	}
 }
 
+// AutoApprove reports whether confirmation dialogs are automatically approved for this session.
+func (u *WebUIContext) AutoApprove() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.autoApprove
+}
+
+// SetAutoApprove toggles per-session auto-approval for Confirm dialogs. When enabled,
+// any currently pending confirm dialogs are immediately approved.
+func (u *WebUIContext) SetAutoApprove(enabled bool) bool {
+	u.mu.Lock()
+	u.autoApprove = enabled
+	var toApprove []pendingUIDialog
+	if enabled {
+		for id, p := range u.pending {
+			if p.req.Kind == "confirm" {
+				toApprove = append(toApprove, p)
+				delete(u.pending, id)
+			}
+		}
+	}
+	u.mu.Unlock()
+
+	for _, p := range toApprove {
+		select {
+		case p.ch <- UIResponse{ID: p.req.ID, Confirmed: true}:
+		default:
+		}
+		u.emit("ui_resolved", map[string]string{"id": p.req.ID, "reason": "auto_approved"})
+	}
+	u.emit("ui_auto_approve", map[string]bool{"enabled": enabled})
+	return enabled
+}
+
 // Snapshot returns the current UI state for WebSocket reconnect replay.
 func (u *WebUIContext) Snapshot() UISnapshot {
 	u.mu.Lock()
@@ -107,6 +143,7 @@ func (u *WebUIContext) Snapshot() UISnapshot {
 		Title:          u.title,
 		WorkingMessage: wm,
 		WorkingVisible: u.workingVisible,
+		AutoApprove:    u.autoApprove,
 		Statuses:       maps.Clone(u.statuses),
 		Widgets:        maps.Clone(u.widgets),
 		Pending:        pending,
@@ -196,6 +233,9 @@ func (u *WebUIContext) Select(ctx context.Context, title string, options []strin
 
 // Confirm asks the frontend for a yes/no confirmation.
 func (u *WebUIContext) Confirm(ctx context.Context, title, message string, opts extension.ExtensionUIDialogOptions) (bool, error) {
+	if u.AutoApprove() {
+		return true, nil
+	}
 	resp, err := u.ask(ctx, UIRequest{Kind: "confirm", Title: title, Message: message, TimeoutMs: opts.Timeout})
 	if err != nil {
 		return false, err

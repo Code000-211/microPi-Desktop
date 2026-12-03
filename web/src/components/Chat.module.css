@@ -380,6 +380,8 @@
   flex-direction: column;
   gap: 16px;
   border-radius: 12px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
   transition: box-shadow 140ms ease, background-color 140ms ease;
 }
 .turnItem[data-search-match="true"] {
@@ -731,6 +733,9 @@
 
 .textarea {
   width: 100%;
+  min-height: 48px;
+  max-height: 220px;
+  overflow-y: auto;
   resize: none;
   background: transparent;
   border: 0;

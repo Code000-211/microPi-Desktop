@@ -557,7 +557,13 @@ export const App: React.FC = () => {
               .getSession(activeSessionId)
               .then((fresh) => setActiveSession(fresh))
               .catch(() => {});
-          } else if (kind === 'agent_end' || kind === 'agent_settled') {
+          } else if (kind === 'agent_end') {
+            finishThinking();
+            clearPendingStream();
+            setStreamingText('');
+            setStreamingThinking('');
+            setActiveTools([]);
+          } else if (kind === 'agent_settled') {
             finishThinking();
             clearPendingStream();
             setStreamingText('');
@@ -635,6 +641,15 @@ export const App: React.FC = () => {
           setActiveSession((prev) => {
             if (!prev || !prev.ui) return prev;
             return { ...prev, ui: { ...prev.ui, pending: prev.ui.pending.filter((p) => p.id !== id) } };
+          });
+          break;
+        }
+        case 'ui_auto_approve': {
+          const enabled = Boolean((env.payload as { enabled?: boolean })?.enabled);
+          setActiveSession((prev) => {
+            if (!prev) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            return { ...prev, ui: { ...ui, autoApprove: enabled } };
           });
           break;
         }
@@ -1396,6 +1411,31 @@ export const App: React.FC = () => {
     [showToast],
   );
 
+  const handleToggleAutoApprove = useCallback(
+    (enabled: boolean) => {
+      const sess = keyStateRef.current.activeSession;
+      if (!sess || sess.readOnly) return;
+      void api
+        .setSessionAutoApprove(sess.id, enabled)
+        .then((res) => {
+          setActiveSession((prev) => {
+            if (!prev || prev.id !== sess.id) return prev;
+            const ui = prev.ui ?? defaultUISnapshot();
+            return { ...prev, ui: { ...ui, autoApprove: res.autoApprove } };
+          });
+          showToast(
+            res.autoApprove
+              ? 'Auto-approve enabled for this session'
+              : 'Auto-approve disabled for this session',
+          );
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to toggle auto-approve', 'error');
+        });
+    },
+    [showToast],
+  );
+
   const handleOpenRight = useCallback((tab: RightTab, filePath?: string) => {
     setRightTab(tab);
     if (filePath) setSelectedRightFile(filePath);
@@ -1648,6 +1688,7 @@ export const App: React.FC = () => {
                   onSelectModel={handleSelectModel}
                   onSelectThinking={handleSelectThinking}
                   onToggleChecks={handleToggleChecks}
+                  onToggleAutoApprove={handleToggleAutoApprove}
                   onReloadModels={handleReloadModels}
                   onManageProviders={handleOpenModelSettings}
                   onOpenRight={handleOpenRight}

@@ -77,3 +77,35 @@ func TestProbeRunningDaemon(t *testing.T) {
 		t.Fatalf("expected closed server to return ok=false")
 	}
 }
+
+func TestBuildBrowserArgsFlatpakAndNative(t *testing.T) {
+	if !isFlatpakAppID("com.google.Chrome") || isFlatpakAppID("/usr/bin/google-chrome") || isFlatpakAppID("chromium") {
+		t.Fatalf("isFlatpakAppID classification mismatch")
+	}
+	fpArgs := buildBrowserArgs(
+		browserLaunch{bin: "/usr/bin/flatpak", flatpakAppID: "com.google.Chrome", isChromium: true},
+		"http://127.0.0.1:4242/?token=abc",
+		"/tmp/upi-profile",
+	)
+	joined := strings.Join(fpArgs, " ")
+	for _, want := range []string{
+		"run --filesystem=/tmp/upi-profile com.google.Chrome",
+		"--app=http://127.0.0.1:4242/?token=abc",
+		"--user-data-dir=/tmp/upi-profile",
+		"--class=microPi",
+		"--name=microPi",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("flatpak args %q missing %q", joined, want)
+		}
+	}
+
+	nativeArgs := buildBrowserArgs(
+		browserLaunch{bin: "/usr/bin/chromium", isChromium: true},
+		"http://127.0.0.1:4242/",
+		"/tmp/upi-profile",
+	)
+	if nativeArgs[0] != "--app=http://127.0.0.1:4242/" {
+		t.Fatalf("unexpected native args: %v", nativeArgs)
+	}
+}

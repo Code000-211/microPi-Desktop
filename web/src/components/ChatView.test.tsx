@@ -123,6 +123,21 @@ describe('ChatView checks toggle button', () => {
     fireEvent.click(diagBtn);
     expect(onOpenRight).toHaveBeenCalledWith('jobs');
   });
+
+  it('toggles per-session auto-approve when onToggleAutoApprove is provided', () => {
+    const onToggleAutoApprove = vi.fn();
+    renderChat(
+      makeSession({
+        ui: { workingVisible: false, autoApprove: false, statuses: {}, widgets: {}, pending: [] },
+      }),
+      { onToggleAutoApprove },
+    );
+
+    const btn = screen.getByRole('button', { name: 'Auto-approve off' });
+    expect(btn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(btn);
+    expect(onToggleAutoApprove).toHaveBeenCalledWith(true);
+  });
 });
 
 describe('ChatView ergonomics: @-mentions, inline edit diff, reuse, and cost/context meter', () => {
