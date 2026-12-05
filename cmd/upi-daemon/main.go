@@ -22,6 +22,14 @@ import (
 	"github.com/MichaelKinsy/PiG/coding"
 )
 
+// resolvedAgentDirFor is the agent directory for an --agent-dir flag value.
+func resolvedAgentDirFor(flagValue string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	return coding.DefaultAgentDir()
+}
+
 type daemonDiscovery struct {
 	PID       int       `json:"pid"`
 	Addr      string    `json:"addr"`
@@ -41,8 +49,42 @@ func main() {
 		printJSON  = flag.Bool("print-discovery", false, "Print discovery JSON (addr + token) to stdout on startup")
 		appMode    = flag.Bool("app", defaultAppMode, "Open microPi in a standalone Chromium app window and shut down on window close")
 		browserBin = flag.String("browser", "", "Override browser binary for --app mode (or set UPI_BROWSER)")
+		allowHost  = flag.String("allow-host", "", "Comma-separated extra hostnames the daemon answers to besides loopback, for other desktop apps (or UPI_ALLOW_HOSTS)")
+		tokenFile  = flag.String("token-file", "", "Read the bearer token from this file; with --listen it is created (0600) when missing, so the token survives restarts (or UPI_DAEMON_TOKEN)")
+		connectURL = flag.String("connect", "", "Open an app window on a remote upi-daemon (http[s]://host:port) instead of starting a daemon; needs its token")
 	)
 	flag.Parse()
+
+	if *connectURL != "" {
+		token := *tokenFlag
+		if token == "" {
+			token = os.Getenv("UPI_DAEMON_TOKEN")
+		}
+		if token == "" && *tokenFile != "" {
+			var err error
+			if token, err = loadOrCreateToken(*tokenFile, false); err != nil {
+				log.Fatalf("read token file: %v", err)
+			}
+		}
+		appURL, err := buildConnectURL(*connectURL, token)
+		if err != nil {
+			log.Fatal(err)
+		}
+		browser, err := resolveAppBrowser(*browserBin)
+		if err != nil {
+			log.Fatal(err)
+		}
+		// Its own profile: the local app window's profile belongs to the local daemon.
+		profileDir := filepath.Join(filepath.Dir(resolvedAgentDirFor(*agentDir)), "app", "browser-profile-remote")
+		cmd, err := launchAppWindow(browser, appURL, profileDir)
+		if err != nil {
+			log.Fatalf("launch app window: %v", err)
+		}
+		if browser.isChromium {
+			_ = cmd.Wait()
+		}
+		return
+	}
 
 	resolvedAgentDir := *agentDir
 	if resolvedAgentDir == "" {
@@ -78,11 +120,29 @@ func main() {
 
 	token := *tokenFlag
 	if token == "" {
+		token = os.Getenv("UPI_DAEMON_TOKEN")
+	}
+	if token == "" && *tokenFile != "" {
+		var err error
+		if token, err = loadOrCreateToken(*tokenFile, true); err != nil {
+			log.Fatalf("token file: %v", err)
+		}
+	}
+	if token == "" {
 		var buf [32]byte
 		if _, err := rand.Read(buf[:]); err != nil {
 			log.Fatalf("generate bearer token: %v", err)
 		}
 		token = hex.EncodeToString(buf[:])
+	}
+
+	hosts := splitHosts(*allowHost)
+	hosts = append(hosts, splitHosts(os.Getenv("UPI_ALLOW_HOSTS"))...)
+	if !*appMode && *unixSock == "" && !isLoopbackListen(*listenAddr) {
+		if len(hosts) == 0 {
+			log.Printf("warning: --listen %s is not loopback; browsers on other machines are refused until you set --allow-host (their hostnames or IPs)", *listenAddr)
+		}
+		log.Printf("warning: the daemon speaks plain HTTP; reach it only over an encrypted network such as Tailscale or an SSH tunnel")
 	}
 
 	webFS, err := webdist.FS()
@@ -91,9 +151,10 @@ func main() {
 	}
 
 	srv, err := daemon.NewServer(daemon.Options{
-		AgentDir: resolvedAgentDir,
-		Token:    token,
-		WebFS:    webFS,
+		AgentDir:     resolvedAgentDir,
+		Token:        token,
+		WebFS:        webFS,
+		AllowedHosts: hosts,
 	})
 	if err != nil {
 		log.Fatalf("init upi-daemon: %v", err)

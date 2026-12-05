@@ -24,6 +24,9 @@ type Options struct {
 	SSHConfig   string
 	NPMRegistry string
 	WebFS       fs.FS
+	// AllowedHosts are extra hostnames (Tailscale names, IPs) the daemon answers to besides loopback, for a daemon other desktop apps connect
+	// to. Empty keeps the loopback-only behaviour.
+	AllowedHosts []string
 }
 
 // Server serves the microPi-Desktop REST + WebSocket API and embedded web frontend.
@@ -43,6 +46,8 @@ type Server struct {
 	handler      http.Handler
 	providersMu  sync.Mutex
 	localPresets []localServerPreset
+	// allowedHosts is Options.AllowedHosts, lower case.
+	allowedHosts map[string]bool
 }
 
 // NewServer initializes state, advisory locking, the session hub, and routes.
@@ -61,22 +66,26 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	locker := NewSessionLocker()
 	s := &Server{
-		agentDir:    agentDir,
-		token:       opts.Token,
-		sshConfig:   opts.SSHConfig,
-		npmRegistry: opts.NPMRegistry,
-		state:       store,
-		locker:      locker,
-		hub:         NewSessionHub(agentDir, locker),
-		sshTunnels:  NewSSHTunnelManager(),
-		httpClient:  &http.Client{Timeout: 15 * time.Second},
-		upgrader: websocket.Upgrader{
-			CheckOrigin: isAllowedOrigin,
-		},
-		mux: http.NewServeMux(),
+		agentDir:     agentDir,
+		token:        opts.Token,
+		sshConfig:    opts.SSHConfig,
+		npmRegistry:  opts.NPMRegistry,
+		state:        store,
+		locker:       locker,
+		hub:          NewSessionHub(agentDir, locker),
+		sshTunnels:   NewSSHTunnelManager(),
+		httpClient:   &http.Client{Timeout: 15 * time.Second},
+		mux:          http.NewServeMux(),
+		allowedHosts: map[string]bool{},
 	}
+	for _, host := range opts.AllowedHosts {
+		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
+			s.allowedHosts[host] = true
+		}
+	}
+	s.upgrader = websocket.Upgrader{CheckOrigin: s.isAllowedOrigin}
 	s.registerRoutes(opts.WebFS)
-	s.handler = s.withCORS(s.withAuth(s.mux))
+	s.handler = s.withHost(s.withCORS(s.withAuth(s.mux)))
 	return s, nil
 }
 
@@ -256,10 +265,34 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 	})
 }
 
+// withHost rejects a request whose Host is neither loopback nor an allowed host, once allowed hosts are configured.
+//
+// µPi-Desktop: a daemon that other desktop apps reach over a network must not answer to a name an attacker points at it (DNS rebinding), so
+// the Host header is checked against the allowed hosts. Without any, the loopback-only behaviour stays as it was.
+func (s *Server) withHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(s.allowedHosts) > 0 && !s.hostAllowed(r.Host) {
+			writeError(w, http.StatusForbidden, "host not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hostAllowed reports whether a Host header names loopback or one of the allowed hosts.
+func (s *Server) hostAllowed(hostport string) bool {
+	u, err := url.Parse("http://" + hostport)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return isLoopbackHostname(host) || s.allowedHosts[host]
+}
+
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" && isAllowedOriginHeader(origin) {
+		if origin != "" && s.isAllowedOriginHeader(origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -282,9 +315,25 @@ func extractToken(r *http.Request) string {
 	return ""
 }
 
-func isAllowedOrigin(r *http.Request) bool {
+func (s *Server) isAllowedOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	return origin == "" || isAllowedOriginHeader(origin)
+	return origin == "" || s.isAllowedOriginHeader(origin)
+}
+
+// isAllowedOriginHeader is the loopback check widened by the allowed hosts.
+func (s *Server) isAllowedOriginHeader(origin string) bool {
+	if isAllowedOriginHeader(origin) {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	return s.allowedHosts[strings.ToLower(u.Hostname())]
+}
+
+func isLoopbackHostname(host string) bool {
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 func isAllowedOriginHeader(origin string) bool {
@@ -295,8 +344,7 @@ func isAllowedOriginHeader(origin string) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
-	host := u.Hostname()
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	return isLoopbackHostname(u.Hostname())
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

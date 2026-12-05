@@ -139,11 +139,37 @@ upi-desktop [flags]   # symlink to upi-daemon; defaults to --app=true
   --unix string      Optional Unix domain socket path instead of TCP loopback
   --agent-dir string Override microPi agent directory (default ~/.micropi/agent)
   --state-file path  Optional discovery JSON path (default ~/.micropi/app/daemon.json)
-  --token string     Explicit bearer token (default: random 256-bit hex)
+  --token string     Explicit bearer token (default: random 256-bit hex; or UPI_DAEMON_TOKEN)
+  --token-file path  Read the token from this file; created (0600, random) if missing
+  --allow-host list  Comma-separated extra host names the daemon answers to (or UPI_ALLOW_HOSTS)
+  --connect URL      Open an app window on a remote daemon instead of starting one
   --print-discovery  Print discovery JSON (pid, addr, token) to stdout on startup
 ```
 
 </details>
+
+## Remote access (Tailscale or SSH)
+
+The daemon serves the whole UI, so another desktop connects to it with `upi-desktop --connect`.
+
+Server:
+
+```bash
+upi-daemon --listen 100.64.0.1:4177 \
+  --allow-host box.tailnet.ts.net,100.64.0.1 \
+  --token-file ~/.micropi/app/token
+```
+
+Client (token from the server's token file; use `UPI_DAEMON_TOKEN` to keep it out of the process list):
+
+```bash
+UPI_DAEMON_TOKEN=... upi-desktop --connect http://box.tailnet.ts.net:4177
+```
+
+- Without `--allow-host`, requests with any Host other than loopback are not restricted, but browsers only accept loopback origins. With it, a foreign Host header is rejected (403), which blocks DNS rebinding.
+- The daemon speaks plain HTTP. Tailscale encrypts the link; do not expose the port on the open internet.
+- Systemd user unit: `ExecStart=%h/.local/bin/upi-daemon --listen 100.64.0.1:4177 --allow-host box.tailnet.ts.net,100.64.0.1 --token-file %h/.micropi/app/token`, then `loginctl enable-linger $USER`.
+- SSH alternative, no flags needed: `ssh -L 4177:127.0.0.1:4177 server`, then open `http://127.0.0.1:4177/?token=...`.
 
 ## Building from Source
 
