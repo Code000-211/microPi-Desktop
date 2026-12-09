@@ -141,4 +141,106 @@ describe('RightPanel polish: split diff, git log, branch switcher, and multi-fil
     treeSpy.mockRestore();
     readSpy.mockRestore();
   });
+
+  it('renders /swarm board with inline unit expand, filter pills, retry/stop actions, synthesis, and Plan As /swarm', () => {
+    const onWorkflowAction = vi.fn();
+    const onSendCommand = vi.fn();
+
+    render(
+      <RightPanel
+        sessionId="s-1"
+        workspaceId="ws-1"
+        cwd="/tmp/repo"
+        isGitRepo={true}
+        activeTab="workflow"
+        theme="dark"
+        diffFiles={[]}
+        jobs={[]}
+        workflow={{
+          activeMode: 'swarm',
+          deepReasoning: false,
+          plan: {
+            active: true,
+            executing: false,
+            awaitApprove: true,
+            title: 'Parallel audit',
+            steps: [{ step: 1, text: 'Audit A', completed: false }],
+          },
+          swarm: {
+            active: true,
+            objective: 'Audit backend packages',
+            maxConcurrent: 4,
+            maxRetries: 1,
+            synthesisPath: '/tmp/swarm/SWARM_SYNTHESIS.md',
+            synthesisMarkdown: '## Summary\nAll findings merged.',
+            units: [
+              {
+                id: 'U1',
+                title: 'internal/jobs',
+                typeName: 'research',
+                workspace: 'inherit',
+                status: 'done',
+                workerId: 'w1',
+                summary: 'Detailed findings for U1.',
+              },
+              {
+                id: 'U2',
+                title: 'internal/memory',
+                typeName: 'implementer',
+                workspace: 'worktree',
+                worktreeBranch: 'swarm/u2-fix',
+                status: 'failed',
+                workerId: 'w2',
+                retries: 1,
+                error: 'HTTP 429 rate limit',
+              },
+            ],
+          },
+        }}
+        checksEnabled={true}
+        checksBusy={false}
+        selectedFile={null}
+        onSelectTab={vi.fn()}
+        onClose={vi.fn()}
+        onRefreshDiff={vi.fn()}
+        onInsertRef={vi.fn()}
+        onKillJob={vi.fn()}
+        onMessageJob={vi.fn()}
+        onWorkflowAction={onWorkflowAction}
+        onSendCommand={onSendCommand}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Plan -> As /swarm button
+    fireEvent.click(screen.getByRole('button', { name: 'As /swarm' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('plan_execute_swarm');
+
+    // Swarm header actions
+    expect(screen.getByText('Audit backend packages')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Failed (1)' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('swarm_retry_failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('swarm_stop');
+
+    // Synthesis toggle
+    fireEvent.click(screen.getByRole('button', { name: /SWARM_SYNTHESIS\.md/ }));
+    expect(screen.getByText(/All findings merged\./)).toBeInTheDocument();
+
+    // Filter to Failed only -> hides U1, keeps U2
+    fireEvent.click(screen.getByRole('button', { name: 'Failed (1)' }));
+    expect(screen.queryByText('internal/jobs')).not.toBeInTheDocument();
+    expect(screen.getByText('internal/memory')).toBeInTheDocument();
+
+    // Expand U2 inline -> reveals worktree branch and single-unit Retry U2 button
+    fireEvent.click(screen.getByRole('button', { name: /internal\/memory/ }));
+    expect(screen.getByText('swarm/u2-fix')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry U2' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('swarm_retry_failed', { unitId: 'U2' });
+
+    // Quick-start /swarm chip
+    fireEvent.click(screen.getByRole('button', { name: '/swarm' }));
+    expect(onSendCommand).toHaveBeenCalledWith('/swarm ');
+  });
 });
+

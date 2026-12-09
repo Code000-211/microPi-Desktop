@@ -604,6 +604,13 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     () => (workflow?.plan?.markdown ? renderMarkdown(workflow.plan.markdown) : ''),
     [workflow?.plan?.markdown],
   );
+  const swarmSynthesisHtml = useMemo(
+    () => (workflow?.swarm?.synthesisMarkdown ? renderMarkdown(workflow.swarm.synthesisMarkdown) : ''),
+    [workflow?.swarm?.synthesisMarkdown],
+  );
+  const [swarmFilter, setSwarmFilter] = useState<'all' | 'running' | 'done' | 'failed' | 'pending'>('all');
+  const [expandedSwarmUnits, setExpandedSwarmUnits] = useState<Record<string, boolean>>({});
+  const [swarmSynthesisOpen, setSwarmSynthesisOpen] = useState(false);
 
   const diagnostics = checks?.diagnostics ?? [];
   const checkErrors = diagnostics.filter((d) => d.severity === 'error').length;
@@ -1773,6 +1780,14 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       <button
                         type="button"
                         className="dsh-chip"
+                        style={{ height: 24, fontSize: 11.5 }}
+                        onClick={() => onWorkflowAction('plan_execute_swarm')}
+                      >
+                        As /swarm
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-chip"
                         style={{ height: 24, fontSize: 11.5, color: 'var(--red)' }}
                         onClick={() => onWorkflowAction('plan_exit')}
                       >
@@ -1891,6 +1906,224 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                 </div>
               )}
 
+              {/* Swarm Fan-Out / Fan-In Board Card */}
+              {workflow?.swarm && (workflow.swarm.active || (workflow.swarm.units?.length ?? 0) > 0 || workflow.swarm.objective) && (() => {
+                const sw = workflow.swarm;
+                const units = sw.units ?? [];
+                const total = units.length;
+                const doneCount = units.filter((u) => u.status === 'done').length;
+                const runningCount = units.filter((u) => u.status === 'running').length;
+                const failedCount = units.filter((u) => u.status === 'failed').length;
+                const pendingCount = units.filter((u) => u.status === 'pending').length;
+                const pctDone = total > 0 ? (doneCount / total) * 100 : 0;
+                const pctRunning = total > 0 ? (runningCount / total) * 100 : 0;
+                const pctFailed = total > 0 ? (failedCount / total) * 100 : 0;
+                const visibleUnits = units.filter((u) => swarmFilter === 'all' || u.status === swarmFilter);
+                const maxConc = sw.maxConcurrent || 6;
+
+                return (
+                  <div className={styles.wfCard}>
+                    <div className={styles.wfCardHead}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span className={styles.wfTitle}>Swarm</span>
+                        <span className={styles.hubBadge}>
+                          {sw.active ? `${runningCount}/${maxConc} slots` : 'completed'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {failedCount > 0 && (
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ height: 22, fontSize: 11, color: 'var(--amber, var(--accent))' }}
+                            onClick={() => onWorkflowAction('swarm_retry_failed')}
+                          >
+                            Retry Failed ({failedCount})
+                          </button>
+                        )}
+                        {sw.active && (
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                            onClick={() => onWorkflowAction('swarm_stop')}
+                          >
+                            Stop
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {sw.objective && (
+                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        {sw.objective}
+                      </div>
+                    )}
+
+                    {total > 0 && (
+                      <>
+                        <div className={styles.swarmProgressTrack}>
+                          <div className={styles.swarmSegDone} style={{ width: `${pctDone}%` }} />
+                          <div className={styles.swarmSegRunning} style={{ width: `${pctRunning}%` }} />
+                          <div className={styles.swarmSegFailed} style={{ width: `${pctFailed}%` }} />
+                        </div>
+                        <div className={styles.swarmCountsRow}>
+                          <span>
+                            {doneCount}/{total} done · {runningCount} running · {pendingCount} pending
+                            {failedCount > 0 ? ` · ${failedCount} failed` : ''}
+                          </span>
+                          {typeof sw.maxRetries === 'number' && <span>max retries: {sw.maxRetries}</span>}
+                        </div>
+                      </>
+                    )}
+
+                    {(sw.synthesisMarkdown || sw.synthesisPath) && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <button
+                          type="button"
+                          className={styles.swarmSynthesisToggle}
+                          onClick={() => setSwarmSynthesisOpen((prev) => !prev)}
+                        >
+                          <span style={{ fontWeight: 500, color: 'var(--green)' }}>
+                            SWARM_SYNTHESIS.md
+                          </span>
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                            {swarmSynthesisOpen ? 'Hide' : 'Show'}
+                          </span>
+                        </button>
+                        {swarmSynthesisOpen && swarmSynthesisHtml && (
+                          <div
+                            className={`${styles.wfMarkdown} dsh-markdown dsh-markdown-compact dsh-scroll`}
+                            onClick={(e) =>
+                              handleRenderedMarkdownClick(e, (file) => {
+                                onSelectTab('files');
+                                void loadFile(file);
+                              })
+                            }
+                            dangerouslySetInnerHTML={{ __html: swarmSynthesisHtml }}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {total === 0 ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                        Waiting for swarm_dispatch work units…
+                      </div>
+                    ) : (
+                      <>
+                        <div className={styles.swarmFilterRow}>
+                          {([
+                            ['all', `All (${total})`],
+                            ['running', `Running (${runningCount})`],
+                            ['done', `Done (${doneCount})`],
+                            ['failed', `Failed (${failedCount})`],
+                            ['pending', `Pending (${pendingCount})`],
+                          ] as const).map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              className="dsh-chip"
+                              data-on={String(swarmFilter === key)}
+                              style={{ height: 21, fontSize: 10.5 }}
+                              onClick={() => setSwarmFilter(key)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className={styles.swarmUnitList}>
+                          {visibleUnits.map((u) => {
+                            const expanded = Boolean(expandedSwarmUnits[u.id]);
+                            const dotClass =
+                              u.status === 'done'
+                                ? styles.swarmDotDone
+                                : u.status === 'running'
+                                  ? styles.swarmDotRunning
+                                  : u.status === 'failed'
+                                    ? styles.swarmDotFailed
+                                    : styles.swarmDotPending;
+                            const preview = u.error || u.summary || (u.status === 'pending' ? 'Queued' : 'Running…');
+                            return (
+                              <div key={u.id} className={styles.swarmUnitItem}>
+                                <button
+                                  type="button"
+                                  className={styles.swarmUnitHead}
+                                  aria-expanded={expanded}
+                                  onClick={() =>
+                                    setExpandedSwarmUnits((prev) => ({
+                                      ...prev,
+                                      [u.id]: !prev[u.id],
+                                    }))
+                                  }
+                                >
+                                  <div className={styles.swarmUnitTop}>
+                                    <div className={styles.swarmUnitIdent}>
+                                      <span className={`${styles.swarmDot} ${dotClass}`} />
+                                      <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{u.id}</span>
+                                      <span className={styles.swarmUnitTitle}>{u.title}</span>
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                                      {u.typeName && <span className={styles.hubBadge}>{u.typeName}</span>}
+                                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
+                                        {expanded ? '▾' : '▸'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div
+                                    className={styles.swarmUnitPreview}
+                                    style={u.error ? { color: 'var(--red)' } : undefined}
+                                  >
+                                    {preview}
+                                  </div>
+                                </button>
+                                {expanded && (
+                                  <div className={styles.swarmUnitDetail}>
+                                    <div className={styles.hubMetaRow}>
+                                      <span className={styles.hubBadge}>{u.status}</span>
+                                      {u.workspace && <span className="mono">{u.workspace}</span>}
+                                      {u.workerId && <span className="mono">@{u.workerId}</span>}
+                                      {u.worktreeBranch && <span className="mono">{u.worktreeBranch}</span>}
+                                      {(u.retries ?? 0) > 0 && (
+                                        <span className="mono">retries: {u.retries}</span>
+                                      )}
+                                    </div>
+                                    {u.error && (
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                        <span style={{ fontSize: 11.5, color: 'var(--red)', wordBreak: 'break-word' }}>
+                                          {u.error}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          className="dsh-chip"
+                                          style={{ height: 22, fontSize: 11, flex: 'none' }}
+                                          onClick={() => onWorkflowAction('swarm_retry_failed', { unitId: u.id })}
+                                        >
+                                          Retry {u.id}
+                                        </button>
+                                      </div>
+                                    )}
+                                    {u.summary && (
+                                      <pre className={`${styles.swarmUnitReport} dsh-scroll`}>{u.summary}</pre>
+                                    )}
+                                    {!u.summary && !u.error && (
+                                      <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                        {u.status === 'running' ? 'Worker is still running…' : 'Queued for next available worker slot.'}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Quick-Start Workflows */}
               <div className={styles.wfCard}>
                 <div className={styles.wfTitle}>Start workflows</div>
@@ -1922,6 +2155,13 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     onClick={() => onSendCommand('/teamwork ')}
                   >
                     /teamwork
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-chip"
+                    onClick={() => onSendCommand('/swarm ')}
+                  >
+                    /swarm
                   </button>
                   <button
                     type="button"

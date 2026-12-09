@@ -277,13 +277,42 @@ export interface TeamworkSnapshot {
   artifactPath?: string;
 }
 
+export interface SwarmUnitSnapshot {
+  id: string;
+  title: string;
+  typeName: string;
+  workspace?: string;
+  model?: string;
+  status: 'pending' | 'running' | 'done' | 'failed' | string;
+  workerId?: string;
+  worktreeBranch?: string;
+  resultPath?: string;
+  summary?: string;
+  error?: string;
+  retries?: number;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface SwarmSnapshot {
+  active: boolean;
+  objective?: string;
+  maxConcurrent?: number;
+  maxRetries?: number;
+  artifactPath?: string;
+  synthesisPath?: string;
+  synthesisMarkdown?: string;
+  units?: SwarmUnitSnapshot[];
+}
+
 export interface WorkflowSnapshot {
-  activeMode?: '' | 'grill' | 'plan' | 'goal' | 'teamwork' | string;
+  activeMode?: '' | 'grill' | 'plan' | 'goal' | 'teamwork' | 'swarm' | string;
   deepReasoning: boolean;
   deepPhase?: string;
   plan?: PlanSnapshot;
   goal?: GoalSnapshot;
   teamwork?: TeamworkSnapshot;
+  swarm?: SwarmSnapshot;
 }
 
 export interface UIWidgetState {
