@@ -294,6 +294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const hideThinking = Boolean(settings.hideThinkingBlock);
   const bgChecks = getNested(settings, ['checks', 'enabled']) !== false;
+  const subagentCacheReuse = getNested(settings, ['subagents', 'cacheReuse']) !== false;
   const autoCompaction = getNested(settings, ['compaction', 'enabled']) !== false;
   const rawMaxContext = getNested(settings, ['compaction', 'maxContextTokens']);
   const rawReserve = getNested(settings, ['compaction', 'reserveTokens']);
@@ -977,6 +978,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="dsh-switch"
                       data-on={String(bgChecks)}
                       onClick={() => void patchGlobal({ checks: { enabled: !bgChecks } })}
+                    >
+                      <span className="dsh-switch-knob" />
+                    </button>
+                  </div>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>Subagent cache reuse</div>
+                      <div className={styles.desc}>
+                        Allow forked subagents to share the parent conversation prefix and reuse the provider&apos;s prompt cache (saves tokens when parent and subagent use the same model with a warm cache; opt-in via fork: true)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="dsh-switch"
+                      data-on={String(subagentCacheReuse)}
+                      onClick={() =>
+                        void patchGlobal({ subagents: { cacheReuse: !subagentCacheReuse } })
+                      }
                     >
                       <span className="dsh-switch-knob" />
                     </button>
