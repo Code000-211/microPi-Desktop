@@ -507,6 +507,81 @@ export interface WSEnvelope {
   payload?: unknown;
 }
 
-export type RightTab = 'diff' | 'files' | 'jobs' | 'workflow' | 'terminal';
+export interface MemorySettings {
+  enabled: boolean;
+  autoRecall: boolean;
+  autoRecallLimit: number;
+  autoRecallMaxChars: number;
+  reviewIntervalDays: number;
+  includeSystemInRecall: boolean;
+  checkFileStaleness: boolean;
+}
+
+export interface MemoryEvidence {
+  id: string;
+  source_kind: string;
+  body: string;
+  file_paths?: string[];
+  created_at: string;
+}
+
+export interface MemoryRecord {
+  id: string;
+  scope_key: string;
+  scope_label: 'project' | 'system';
+  kind: 'fact' | 'decision' | 'lesson' | 'dead_end';
+  subject: string;
+  predicate: string;
+  value: string;
+  status: string;
+  valid_from: string;
+  valid_to?: string;
+  recorded_at: string;
+  created_by: string;
+  approved_by?: string;
+  approved_at?: string;
+  last_reviewed_at?: string;
+  review_interval_days: number;
+  review_due: boolean;
+  supersedes_id?: string;
+  conflict_ids?: string[];
+  stale_reason?: string;
+  evidence?: MemoryEvidence[];
+}
+
+export interface MemoryTombstone {
+  id: string;
+  scope_label: 'project' | 'system';
+  canonical_key: string;
+  normalized_value: string;
+  reason: string;
+  rejected_by: string;
+  rejected_at: string;
+}
+
+export interface MemoryAuditRecord {
+  seq: number;
+  ts: string;
+  scope_label: 'project' | 'system';
+  actor: string;
+  action: string;
+  target_id: string;
+  reason?: string;
+}
+
+export interface MemorySnapshot {
+  enabled: boolean;
+  settings: MemorySettings;
+  scope_key: string;
+  pending_count: number;
+  due_count: number;
+  candidates: MemoryRecord[];
+  verified: MemoryRecord[];
+  due_for_review: MemoryRecord[];
+  tombstones: MemoryTombstone[];
+  audit: MemoryAuditRecord[];
+}
+
+export type RightTab = 'diff' | 'files' | 'jobs' | 'workflow' | 'memory' | 'terminal';
 export type SettingsTab = 'general' | 'models' | 'prompt' | 'extensions' | 'agent' | 'ssh';
 export type Screen = 'hero' | 'chat';

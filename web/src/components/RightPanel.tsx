@@ -29,6 +29,7 @@ import {
   UndoIcon,
   UploadIcon,
 } from './Icons';
+import { MemoryTab } from './MemoryTab';
 import styles from './RightPanel.module.css';
 
 const CodeEditor = lazy(() => import('./CodeEditor'));
@@ -617,6 +618,28 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     ? currentDiff.path.split('/').pop() || 'Diff'
     : `Diff${diffFiles.length ? ` (${diffFiles.length})` : ''}`;
 
+  const [memoryAttention, setMemoryAttention] = useState(0);
+  useEffect(() => {
+    if (!workspaceId) {
+      setMemoryAttention(0);
+      return;
+    }
+    let cancelled = false;
+    api
+      .workspaceMemory(workspaceId)
+      .then((snap) => {
+        if (!cancelled) {
+          setMemoryAttention(snap.enabled ? snap.pending_count + snap.due_count : 0);
+        }
+      })
+      .catch(() => {
+        /* ignore background badge fetch errors */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
+
   const toolbarLabel =
     activeTab === 'diff'
       ? currentDiff?.path || (isGitRepo ? 'No changes' : 'Not a Git repository')
@@ -638,7 +661,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               : workflow?.deepReasoning
                 ? 'Deep Reasoning active'
                 : 'Workflows (Plan / Goal / Teamwork)'
-            : cwd || '~';
+            : activeTab === 'memory'
+              ? 'Persistent Memory (Project & System)'
+              : cwd || '~';
 
   return (
     <aside className={styles.panel} style={{ width: effectiveWidth }}>
@@ -697,6 +722,20 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               />
             )}
             <span>Workflow</span>
+          </button>
+          <span className={styles.tabSep} />
+          <button
+            type="button"
+            className={styles.dockTab}
+            data-active={String(activeTab === 'memory')}
+            onClick={() => onSelectTab('memory')}
+          >
+            {memoryAttention > 0 && (
+              <span
+                style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--amber)' }}
+              />
+            )}
+            <span>Memory{memoryAttention > 0 ? ` (${memoryAttention})` : ''}</span>
           </button>
           <span className={styles.tabSep} />
           <button
@@ -1896,6 +1935,15 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               </div>
             </div>
           </div>
+        )}
+
+        {activeTab === 'memory' && (
+          <MemoryTab
+            workspaceId={workspaceId}
+            onSendCommand={onSendCommand}
+            onToast={onToast}
+            onCountsChange={setMemoryAttention}
+          />
         )}
 
         {activeTab === 'terminal' && (

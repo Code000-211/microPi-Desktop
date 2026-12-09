@@ -11,6 +11,8 @@ import type {
   HubMessage,
   ImagePayload,
   JobSnapshot,
+  MemorySettings,
+  MemorySnapshot,
   ModelSummary,
   PackageUpdate,
   PiCatalogHit,
@@ -555,4 +557,71 @@ export const api = {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
     return request<{ updates: PackageUpdate[] }>('POST', `/api/packages/check-updates${q}`);
   },
+
+  // Persistent memory (opt-in, human-curated)
+  getMemorySettings: () => request<MemorySettings>('GET', '/api/memory/settings'),
+  patchMemorySettings: (patch: Partial<MemorySettings>) =>
+    request<MemorySettings>('PATCH', '/api/memory/settings', patch),
+  workspaceMemory: (wsId: string) =>
+    request<MemorySnapshot>('GET', `/api/workspaces/${encodeURIComponent(wsId)}/memory`),
+  approveMemory: (wsId: string, memId: string, supersedesId = '') =>
+    request<MemorySnapshot>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/${encodeURIComponent(memId)}/approve`,
+      { supersedesId },
+    ),
+  confirmMemory: (wsId: string, memId: string) =>
+    request<MemorySnapshot>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/${encodeURIComponent(memId)}/confirm`,
+    ),
+  editMemory: (wsId: string, memId: string, value: string, reason = '') =>
+    request<MemorySnapshot>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/${encodeURIComponent(memId)}/edit`,
+      { value, reason },
+    ),
+  rejectMemory: (wsId: string, memId: string, reason = '') =>
+    request<MemorySnapshot>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/${encodeURIComponent(memId)}/reject`,
+      { reason },
+    ),
+  retractMemory: (wsId: string, memId: string, reason = '') =>
+    request<MemorySnapshot>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/${encodeURIComponent(memId)}/retract`,
+      { reason },
+    ),
+  deleteMemory: (wsId: string, memId: string, reason = '') => {
+    const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+    return request<MemorySnapshot>(
+      'DELETE',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/${encodeURIComponent(memId)}${q}`,
+    );
+  },
+  unblockMemory: (wsId: string, tombId: string, reason = '') => {
+    const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
+    return request<MemorySnapshot>(
+      'DELETE',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/tombstones/${encodeURIComponent(tombId)}${q}`,
+    );
+  },
+  rebuildMemory: (wsId: string) =>
+    request<MemorySnapshot>('POST', `/api/workspaces/${encodeURIComponent(wsId)}/memory/rebuild`),
+  ingestMemory: (
+    wsId: string,
+    payload: {
+      mode: 'prompt' | 'document';
+      target: 'project' | 'system';
+      prompt?: string;
+      filePath?: string;
+      content?: string;
+    },
+  ) =>
+    request<{ prompt: string }>(
+      'POST',
+      `/api/workspaces/${encodeURIComponent(wsId)}/memory/ingest`,
+      payload,
+    ),
 };

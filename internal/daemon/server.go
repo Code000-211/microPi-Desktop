@@ -142,6 +142,20 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("POST /api/workspaces/{id}/git/push", s.handleWorkspaceGitPush)
 	s.mux.HandleFunc("GET /api/workspaces/{id}/search", s.handleWorkspaceSearch)
 
+	// Persistent memory (opt-in, human-curated review & ingestion)
+	s.mux.HandleFunc("GET /api/memory/settings", s.handleMemorySettingsGet)
+	s.mux.HandleFunc("PATCH /api/memory/settings", s.handleMemorySettingsPatch)
+	s.mux.HandleFunc("GET /api/workspaces/{id}/memory", s.handleWorkspaceMemoryGet)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/{memId}/approve", s.handleWorkspaceMemoryApprove)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/{memId}/confirm", s.handleWorkspaceMemoryConfirm)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/{memId}/edit", s.handleWorkspaceMemoryEdit)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/{memId}/reject", s.handleWorkspaceMemoryReject)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/{memId}/retract", s.handleWorkspaceMemoryRetract)
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}/memory/{memId}", s.handleWorkspaceMemoryDelete)
+	s.mux.HandleFunc("DELETE /api/workspaces/{id}/memory/tombstones/{tombId}", s.handleWorkspaceMemoryUnblock)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/rebuild", s.handleWorkspaceMemoryRebuild)
+	s.mux.HandleFunc("POST /api/workspaces/{id}/memory/ingest", s.handleWorkspaceMemoryIngest)
+
 	// Sessions & live WebSocket stream
 	s.mux.HandleFunc("GET /api/sessions", s.handleSessionsList)
 	s.mux.HandleFunc("POST /api/sessions", s.handleSessionsCreate)
