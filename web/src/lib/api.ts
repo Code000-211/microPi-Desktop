@@ -1,4 +1,6 @@
 import type {
+  AppUpdateApplyResult,
+  AppUpdateStatus,
   ChecksSnapshot,
   ConfiguredPackage,
   CustomModelConfig,
@@ -156,6 +158,9 @@ export function wsUrl(path: string, params: Record<string, string> = {}): string
 export const api = {
   health: () => request<{ ok: boolean }>('GET', '/api/health'),
   info: () => request<DaemonInfo>('GET', '/api/info'),
+  checkAppUpdate: (force = false) =>
+    request<AppUpdateStatus>('GET', `/api/app/update${force ? '?force=1' : ''}`),
+  applyAppUpdate: () => request<AppUpdateApplyResult>('POST', '/api/app/update'),
   notify: (title: string, body: string) =>
     request<{ ok: boolean }>('POST', '/api/notify', { title, body }, localConn),
   sshHosts: () => request<{ hosts: SSHHost[] }>('GET', '/api/ssh/hosts', undefined, localConn),

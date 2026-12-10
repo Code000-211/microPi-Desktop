@@ -105,4 +105,103 @@ describe('SettingsModal compaction limit controls', () => {
     getAuthSpy.mockRestore();
     patchSpy.mockRestore();
   });
+
+  it('renders App Updates card in General tab and triggers check and apply actions', async () => {
+    const getSettingsSpy = vi.spyOn(api, 'getSettings').mockResolvedValue({
+      scope: 'global',
+      path: '/tmp/settings.json',
+      settings: {},
+      prefs: {},
+    });
+    const getAuthSpy = vi.spyOn(api, 'getAuthProviders').mockResolvedValue({ providers: [] });
+    const onCheck = vi.fn();
+    const onApply = vi.fn();
+
+    const { rerender } = render(
+      <SettingsModal
+        initialTab="general"
+        workspace={null}
+        daemonInfo={{
+          hostname: 'devbox',
+          agentDir: '/home/u/.micropi/agent',
+          desktopVersion: 'v0.3.1',
+          microPiVersion: '0.4.3',
+          pigVersion: '0.8.0',
+        }}
+        appUpdate={{
+          currentVersion: 'v0.3.1',
+          latestVersion: 'v0.3.2',
+          updateAvailable: true,
+          canUpdate: true,
+          releaseUrl: 'https://github.com/Code000-211/microPi-Desktop/releases/tag/v0.3.2',
+          restartRequired: false,
+          checkedAt: '2026-12-10T12:00:00Z',
+        }}
+        prefs={{}}
+        models={[]}
+        sshHosts={[]}
+        bindings={DEFAULT_KEYBINDINGS}
+        onClose={vi.fn()}
+        onUpdatePrefs={vi.fn()}
+        onSaveKeybindings={vi.fn()}
+        onOpenHostModal={vi.fn()}
+        onOpenRepoFile={vi.fn()}
+        onModelsChanged={vi.fn()}
+        onCheckAppUpdate={onCheck}
+        onApplyAppUpdate={onApply}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/microPi-Desktop v0\.3\.1/)).toBeInTheDocument();
+    expect(screen.getByText(/New release v0\.3\.2 is available/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+    expect(onCheck).toHaveBeenCalledWith(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update to v0.3.2' }));
+    expect(onApply).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsModal
+        initialTab="general"
+        workspace={null}
+        daemonInfo={{
+          hostname: 'devbox',
+          agentDir: '/home/u/.micropi/agent',
+          desktopVersion: 'v0.3.1',
+          microPiVersion: '0.4.3',
+          pigVersion: '0.8.0',
+        }}
+        appUpdate={{
+          currentVersion: 'v0.3.1',
+          latestVersion: 'v0.3.2',
+          installedVersion: 'v0.3.2',
+          updateAvailable: false,
+          canUpdate: true,
+          restartRequired: true,
+          checkedAt: '2026-12-10T12:00:00Z',
+        }}
+        prefs={{}}
+        models={[]}
+        sshHosts={[]}
+        bindings={DEFAULT_KEYBINDINGS}
+        onClose={vi.fn()}
+        onUpdatePrefs={vi.fn()}
+        onSaveKeybindings={vi.fn()}
+        onOpenHostModal={vi.fn()}
+        onOpenRepoFile={vi.fn()}
+        onModelsChanged={vi.fn()}
+        onCheckAppUpdate={onCheck}
+        onApplyAppUpdate={onApply}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Updated to v0\.3\.2 — restart microPi-Desktop to apply/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Update to v0.3.2' })).not.toBeInTheDocument();
+
+    getSettingsSpy.mockRestore();
+    getAuthSpy.mockRestore();
+  });
 });

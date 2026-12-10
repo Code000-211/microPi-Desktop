@@ -7,7 +7,9 @@ import {
   type KeybindingMap,
 } from '../lib/keybindings';
 import type {
+  AppUpdateStatus,
   ConfiguredPackage,
+  DaemonInfo,
   ModelSummary,
   PackageUpdate,
   PiCatalogHit,
@@ -39,6 +41,10 @@ interface SettingsModalProps {
   initialTab: SettingsTab;
   initialScope?: 'global' | 'project';
   workspace: Workspace | null;
+  daemonInfo?: DaemonInfo | null;
+  appUpdate?: AppUpdateStatus | null;
+  appUpdateChecking?: boolean;
+  appUpdating?: boolean;
   prefs: UIPrefs;
   models: ModelSummary[];
   sshHosts: SSHHost[];
@@ -50,6 +56,8 @@ interface SettingsModalProps {
   onOpenRepoFile: (relPath: string) => void;
   onModelsChanged: () => void;
   onDefaultModelChanged?: (provider: string, id: string) => void;
+  onCheckAppUpdate?: (force?: boolean) => void;
+  onApplyAppUpdate?: () => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
@@ -100,6 +108,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab,
   initialScope = 'global',
   workspace,
+  daemonInfo = null,
+  appUpdate = null,
+  appUpdateChecking = false,
+  appUpdating = false,
   prefs,
   models,
   sshHosts,
@@ -111,6 +123,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenRepoFile,
   onModelsChanged,
   onDefaultModelChanged,
+  onCheckAppUpdate,
+  onApplyAppUpdate,
   onToast,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -509,6 +523,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <option value="always">Always</option>
                       <option value="never">Never</option>
                     </select>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className={styles.groupTitle}>App Updates</div>
+                <div className={styles.card}>
+                  <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>
+                        microPi-Desktop {appUpdate?.currentVersion || daemonInfo?.desktopVersion || 'dev'}
+                        {daemonInfo?.microPiVersion ? ` · µPi ${daemonInfo.microPiVersion}` : ''}
+                      </div>
+                      <div className={styles.desc}>
+                        {appUpdate?.restartRequired
+                          ? `Updated to ${appUpdate.installedVersion || appUpdate.latestVersion} — restart microPi-Desktop to apply.`
+                          : appUpdate?.updateAvailable
+                            ? `New release ${appUpdate.latestVersion} is available.${appUpdate.reason ? ` (${appUpdate.reason})` : ''}`
+                            : appUpdate?.latestVersion
+                              ? `Up to date (latest release: ${appUpdate.latestVersion}).`
+                              : 'Check GitHub Releases for a newer microPi-Desktop binary.'}
+                      </div>
+                      {appUpdate?.releaseUrl && (
+                        <div className={styles.desc} style={{ marginTop: 4 }}>
+                          <a
+                            href={appUpdate.releaseUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: 'var(--accent)', textDecoration: 'none' }}
+                          >
+                            View release notes ({appUpdate.latestVersion})
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                      {onCheckAppUpdate && (
+                        <button
+                          type="button"
+                          className="dsh-btn"
+                          disabled={appUpdateChecking || appUpdating}
+                          onClick={() => onCheckAppUpdate(true)}
+                        >
+                          {appUpdateChecking ? 'Checking…' : 'Check for updates'}
+                        </button>
+                      )}
+                      {onApplyAppUpdate &&
+                        appUpdate?.latestVersion &&
+                        !appUpdate.restartRequired &&
+                        (appUpdate.updateAvailable || appUpdate.currentVersion === 'dev') && (
+                          <button
+                            type="button"
+                            className="dsh-btn dsh-btn-primary"
+                            disabled={appUpdating || appUpdateChecking || !appUpdate.canUpdate}
+                            title={appUpdate.canUpdate ? `Install ${appUpdate.latestVersion}` : appUpdate.reason}
+                            onClick={onApplyAppUpdate}
+                          >
+                            {appUpdating ? 'Updating…' : `Update to ${appUpdate.latestVersion}`}
+                          </button>
+                        )}
+                    </div>
                   </div>
                 </div>
               </div>

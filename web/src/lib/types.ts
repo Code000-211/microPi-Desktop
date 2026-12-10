@@ -1,8 +1,31 @@
 export interface DaemonInfo {
   hostname: string;
   agentDir: string;
+  desktopVersion?: string;
   microPiVersion: string;
   pigVersion: string;
+}
+
+export interface AppUpdateStatus {
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  canUpdate: boolean;
+  reason?: string;
+  releaseUrl?: string;
+  notes?: string;
+  assetName?: string;
+  installedVersion?: string;
+  restartRequired: boolean;
+  checkedAt: string;
+}
+
+export interface AppUpdateApplyResult {
+  ok: boolean;
+  previousVersion: string;
+  installedVersion: string;
+  exePath: string;
+  restartRequired: boolean;
 }
 
 export interface Workspace {

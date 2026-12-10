@@ -8,6 +8,7 @@ import {
 } from './lib/keybindings';
 import type {
   AgentMessage,
+  AppUpdateStatus,
   ChecksSnapshot,
   DaemonInfo,
   DiffFile,
@@ -66,6 +67,9 @@ function defaultUISnapshot(): UISnapshot {
 
 export const App: React.FC = () => {
   const [daemonInfo, setDaemonInfo] = useState<DaemonInfo | null>(null);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateStatus | null>(null);
+  const [appUpdateChecking, setAppUpdateChecking] = useState(false);
+  const [appUpdating, setAppUpdating] = useState(false);
   const [authNeeded, setAuthNeeded] = useState(false);
   const [tokenInput, setTokenInput] = useState(getConnection().token);
   const [baseInput, setBaseInput] = useState(getConnection().baseUrl);
@@ -236,6 +240,62 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const handleCheckAppUpdate = useCallback(
+    async (force = false, silent = false) => {
+      setAppUpdateChecking(true);
+      try {
+        const res = await api.checkAppUpdate(force);
+        setAppUpdate(res);
+        if (!silent) {
+          if (res.restartRequired) {
+            showToast(`Updated to ${res.installedVersion || res.latestVersion} — restart to apply`);
+          } else if (res.updateAvailable) {
+            showToast(`Update available: ${res.latestVersion}`);
+          } else {
+            showToast(`Up to date (${res.currentVersion})`);
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          showToast(err instanceof Error ? err.message : 'Update check failed', 'error');
+        }
+      } finally {
+        setAppUpdateChecking(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleApplyAppUpdate = useCallback(async () => {
+    setAppUpdating(true);
+    try {
+      const res = await api.applyAppUpdate();
+      setAppUpdate((prev) => ({
+        currentVersion: prev?.currentVersion || res.previousVersion,
+        latestVersion: res.installedVersion,
+        updateAvailable: false,
+        canUpdate: prev?.canUpdate ?? true,
+        releaseUrl: prev?.releaseUrl,
+        notes: prev?.notes,
+        assetName: prev?.assetName,
+        installedVersion: res.installedVersion,
+        restartRequired: true,
+        checkedAt: new Date().toISOString(),
+      }));
+      showToast(`Updated to ${res.installedVersion} — restart microPi-Desktop to apply`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update failed', 'error');
+    } finally {
+      setAppUpdating(false);
+    }
+  }, [showToast]);
+
+  const handleOpenAppUpdate = useCallback(() => {
+    setSettingsTab('general');
+    setSettingsScope('global');
+    setModal('settings');
+  }, []);
+
   const bootstrap = useCallback(async () => {
     try {
       const [info, wsRes, sessRes, setRes, kbRes, sshRes] = await Promise.all([
@@ -248,6 +308,7 @@ export const App: React.FC = () => {
       ]);
       setAuthNeeded(false);
       setDaemonInfo(info);
+      void handleCheckAppUpdate(false, true);
       setWorkspaces(wsRes.workspaces ?? []);
       setWorktrees(wsRes.worktrees ?? []);
       setSessions(sessRes.sessions ?? []);
@@ -1587,11 +1648,13 @@ export const App: React.FC = () => {
         isRemote={hostLabel !== 'Local'}
         runningJobs={runningJobs}
         wsState={wsState}
+        appUpdate={appUpdate}
         bindings={bindings}
         onToggleSidebar={handleToggleSidebar}
         onOpenCommandPalette={handleOpenCommandPalette}
         onOpenHostModal={handleOpenHostModal}
         onOpenJobs={handleOpenJobs}
+        onOpenAppUpdate={handleOpenAppUpdate}
         onReconnectWS={handleReconnectWS}
         onToggleTerminal={handleToggleTerminal}
         onToggleRight={handleToggleRight}
@@ -1830,6 +1893,10 @@ export const App: React.FC = () => {
           initialTab={settingsTab}
           initialScope={settingsScope}
           workspace={activeWorkspace}
+          daemonInfo={daemonInfo}
+          appUpdate={appUpdate}
+          appUpdateChecking={appUpdateChecking}
+          appUpdating={appUpdating}
           prefs={prefs}
           models={models}
           sshHosts={sshHosts}
@@ -1852,6 +1919,8 @@ export const App: React.FC = () => {
           }}
           onModelsChanged={handleReloadModels}
           onDefaultModelChanged={handleSelectHeroModel}
+          onCheckAppUpdate={(force) => void handleCheckAppUpdate(force, false)}
+          onApplyAppUpdate={() => void handleApplyAppUpdate()}
           onToast={showToast}
         />
       )}

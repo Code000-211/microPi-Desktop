@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { formatShortcut, type KeybindingMap } from '../lib/keybindings';
-import type { WSConnectionState } from '../lib/types';
+import type { AppUpdateStatus, WSConnectionState } from '../lib/types';
 import { GearIcon, RefreshIcon, RightPanelIcon, SearchIcon, SidebarIcon, TerminalIcon } from './Icons';
 import styles from './AppShell.module.css';
 
@@ -14,11 +14,13 @@ interface TopBarProps {
   isRemote: boolean;
   runningJobs: number;
   wsState?: WSConnectionState;
+  appUpdate?: AppUpdateStatus | null;
   bindings: KeybindingMap;
   onToggleSidebar: () => void;
   onOpenCommandPalette?: () => void;
   onOpenHostModal: () => void;
   onOpenJobs: () => void;
+  onOpenAppUpdate?: () => void;
   onReconnectWS?: () => void;
   onToggleTerminal?: () => void;
   onToggleRight: () => void;
@@ -35,11 +37,13 @@ export const TopBar: React.FC<TopBarProps> = memo(({
   isRemote,
   runningJobs,
   wsState = 'idle',
+  appUpdate = null,
   bindings,
   onToggleSidebar,
   onOpenCommandPalette,
   onOpenHostModal,
   onOpenJobs,
+  onOpenAppUpdate,
   onReconnectWS,
   onToggleTerminal,
   onToggleRight,
@@ -101,6 +105,29 @@ export const TopBar: React.FC<TopBarProps> = memo(({
         >
           <RefreshIcon size={11.5} />
           <span>{wsState === 'offline' ? 'Offline' : 'Reconnecting…'}</span>
+        </button>
+      )}
+      {(appUpdate?.restartRequired || appUpdate?.updateAvailable) && onOpenAppUpdate && (
+        <button
+          type="button"
+          className={`dsh-icon-btn ${styles.jobsBtn}`}
+          style={{ color: appUpdate.restartRequired ? 'var(--green)' : 'var(--accent)' }}
+          onClick={onOpenAppUpdate}
+          title={
+            appUpdate.restartRequired
+              ? `Updated to ${appUpdate.installedVersion || appUpdate.latestVersion} — restart microPi-Desktop to apply`
+              : `Update microPi-Desktop to ${appUpdate.latestVersion}`
+          }
+        >
+          <span
+            className={styles.dot}
+            style={{ background: appUpdate.restartRequired ? 'var(--green)' : 'var(--accent)' }}
+          />
+          <span>
+            {appUpdate.restartRequired
+              ? `Restart (${appUpdate.installedVersion || appUpdate.latestVersion})`
+              : `Update ${appUpdate.latestVersion}`}
+          </span>
         </button>
       )}
       {runningJobs > 0 && (

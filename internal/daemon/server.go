@@ -27,25 +27,35 @@ type Options struct {
 	// AllowedHosts are extra hostnames (Tailscale names, IPs) the daemon answers to besides loopback, for a daemon other desktop apps connect
 	// to. Empty keeps the loopback-only behaviour.
 	AllowedHosts []string
+	// UpdateAPIBase overrides the GitHub Releases API base URL for app self-update (tests).
+	UpdateAPIBase string
+	// UpdateExePath overrides the executable path replaced by app self-update (tests).
+	UpdateExePath string
 }
 
 // Server serves the microPi-Desktop REST + WebSocket API and embedded web frontend.
 type Server struct {
-	agentDir     string
-	token        string
-	sshConfig    string
-	npmRegistry  string
-	state        *StateStore
-	locker       *SessionLocker
-	hub          *SessionHub
-	sshTunnels   *SSHTunnelManager
-	settingsMu   sync.Mutex
-	httpClient   *http.Client
-	upgrader     websocket.Upgrader
-	mux          *http.ServeMux
-	handler      http.Handler
-	providersMu  sync.Mutex
-	localPresets []localServerPreset
+	agentDir              string
+	token                 string
+	sshConfig             string
+	npmRegistry           string
+	updateAPIBase         string
+	updateExePath         string
+	state                 *StateStore
+	locker                *SessionLocker
+	hub                   *SessionHub
+	sshTunnels            *SSHTunnelManager
+	settingsMu            sync.Mutex
+	updateMu              sync.Mutex
+	updateCacheMu         sync.Mutex
+	updateCache           *appUpdateCache
+	pendingRestartVersion string
+	httpClient            *http.Client
+	upgrader              websocket.Upgrader
+	mux                   *http.ServeMux
+	handler               http.Handler
+	providersMu           sync.Mutex
+	localPresets          []localServerPreset
 	// allowedHosts is Options.AllowedHosts, lower case.
 	allowedHosts map[string]bool
 }
@@ -66,17 +76,19 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	locker := NewSessionLocker()
 	s := &Server{
-		agentDir:     agentDir,
-		token:        opts.Token,
-		sshConfig:    opts.SSHConfig,
-		npmRegistry:  opts.NPMRegistry,
-		state:        store,
-		locker:       locker,
-		hub:          NewSessionHub(agentDir, locker),
-		sshTunnels:   NewSSHTunnelManager(),
-		httpClient:   &http.Client{Timeout: 15 * time.Second},
-		mux:          http.NewServeMux(),
-		allowedHosts: map[string]bool{},
+		agentDir:      agentDir,
+		token:         opts.Token,
+		sshConfig:     opts.SSHConfig,
+		npmRegistry:   opts.NPMRegistry,
+		updateAPIBase: opts.UpdateAPIBase,
+		updateExePath: opts.UpdateExePath,
+		state:         store,
+		locker:        locker,
+		hub:           NewSessionHub(agentDir, locker),
+		sshTunnels:    NewSSHTunnelManager(),
+		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		mux:           http.NewServeMux(),
+		allowedHosts:  map[string]bool{},
 	}
 	for _, host := range opts.AllowedHosts {
 		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
@@ -108,9 +120,11 @@ func (s *Server) Close() {
 }
 
 func (s *Server) registerRoutes(webFS fs.FS) {
-	// Health, runtime info, notifications & SSH remote tunnel
+	// Health, runtime info, app self-update, notifications & SSH remote tunnel
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.mux.HandleFunc("GET /api/app/update", s.handleAppUpdateGet)
+	s.mux.HandleFunc("POST /api/app/update", s.handleAppUpdatePost)
 	s.mux.HandleFunc("POST /api/notify", s.handleNotify)
 	s.mux.HandleFunc("GET /api/ssh/hosts", s.handleSSHHosts)
 	s.mux.HandleFunc("POST /api/ssh/connect", s.handleSSHConnect)
@@ -241,6 +255,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hostname":       host,
 		"agentDir":       s.agentDir,
+		"desktopVersion": DesktopVersion,
 		"microPiVersion": coding.MicroPiVersion,
 		"pigVersion":     coding.Version,
 	})
