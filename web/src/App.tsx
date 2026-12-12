@@ -1155,6 +1155,64 @@ export const App: React.FC = () => {
     [heroModel, heroThinking, models, refreshSessions, showToast],
   );
 
+  const handleNewChatSession = useCallback(async () => {
+    if (startingSessionRef.current) return;
+    const prev = keyStateRef.current.activeSession;
+    const cwd = activeWorktreePath ?? activeWorkspace?.path ?? prev?.cwd;
+    if (!cwd) {
+      handleNewSession();
+      return;
+    }
+    startingSessionRef.current = true;
+    setStartingSession(true);
+    try {
+      if (prev?.id && prev.running) {
+        void api.abortSession(prev.id).catch(() => {});
+      }
+      const fallbackModel =
+        heroModel &&
+        models.some(
+          (m) => m.provider === heroModel.provider && m.id === heroModel.id && m.available,
+        )
+          ? heroModel
+          : null;
+      const provider = prev?.model?.provider || fallbackModel?.provider;
+      const modelId = prev?.model?.id || fallbackModel?.id;
+      const thinkingLevel = prev?.thinkingLevel || heroThinking;
+      const created = await api.createSession(cwd, {
+        provider,
+        modelId,
+        thinkingLevel,
+      });
+      skipSnapshotRef.current = true;
+      setStreamingText('');
+      setStreamingThinking('');
+      setThinkingActive(false);
+      setTurnThinkingSec({});
+      setActiveTools([]);
+      setComposerRefs([]);
+      setActiveSession(created);
+      setScreen('chat');
+      setComposerFocusSeq((n) => n + 1);
+      void refreshSessions();
+      showToast('New session started');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create session', 'error');
+    } finally {
+      startingSessionRef.current = false;
+      setStartingSession(false);
+    }
+  }, [
+    activeWorkspace?.path,
+    activeWorktreePath,
+    handleNewSession,
+    heroModel,
+    heroThinking,
+    models,
+    refreshSessions,
+    showToast,
+  ]);
+
   const handleUpdateWorkspace = useCallback(
     async (id: string, patch: { name?: string; pinned?: boolean; archived?: boolean }) => {
       try {
@@ -1746,6 +1804,7 @@ export const App: React.FC = () => {
                   onAbort={handleAbort}
                   onRetry={handleRetry}
                   onCompact={handleCompact}
+                  onNewSession={() => void handleNewChatSession()}
                   onToggleSearch={setChatSearchOpen}
                   onTakeover={handleTakeover}
                   onSelectModel={handleSelectModel}

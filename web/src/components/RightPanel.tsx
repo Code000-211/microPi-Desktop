@@ -1732,7 +1732,14 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     <div className={styles.wfList}>
                       {(workflow.plan.steps ?? []).map((st) => (
                         <div key={st.step} className={styles.wfRow}>
-                          <span className="mono" style={{ color: st.completed ? 'var(--green)' : 'var(--ink-tertiary)' }}>
+                          <span
+                            className="mono"
+                            style={{
+                              color: st.completed ? 'var(--green)' : 'var(--ink-tertiary)',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
                             {st.completed ? '[x]' : '[ ]'}
                           </span>
                           <span style={{ textDecoration: st.completed ? 'line-through' : undefined }}>
@@ -1839,7 +1846,14 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     <div className={styles.wfList}>
                       {(workflow.goal.criteria ?? []).map((cr) => (
                         <div key={cr.id} className={styles.wfRow}>
-                          <span className="mono" style={{ color: cr.done ? 'var(--green)' : 'var(--ink-tertiary)' }}>
+                          <span
+                            className="mono"
+                            style={{
+                              color: cr.done ? 'var(--green)' : 'var(--ink-tertiary)',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
                             {cr.done ? '[x]' : '[ ]'}
                           </span>
                           <span>{cr.text}</span>

@@ -208,3 +208,20 @@ describe('ChatView ergonomics: @-mentions, inline edit diff, reuse, and cost/con
   });
 });
 
+describe('ChatView /new slash command', () => {
+  it('invokes onNewSession and does not send /new to the model', () => {
+    const onSend = vi.fn();
+    const onSteer = vi.fn();
+    const onNewSession = vi.fn();
+    renderChat(makeSession(), { onSend, onSteer, onNewSession });
+
+    const input = screen.getByPlaceholderText(/Describe a task/);
+    fireEvent.change(input, { target: { value: '/new' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onSteer).not.toHaveBeenCalled();
+  });
+});
+

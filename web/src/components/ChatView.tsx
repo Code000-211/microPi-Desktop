@@ -84,6 +84,7 @@ interface ChatViewProps {
   onAbort: () => void;
   onRetry: () => void;
   onCompact: (instructions?: string) => void;
+  onNewSession?: () => void;
   onToggleSearch: (open: boolean) => void;
   onTakeover: () => void;
   onSelectModel: (provider: string, id: string) => void;
@@ -733,6 +734,7 @@ const DEFAULT_SLASH_COMMANDS: SlashCommandInfo[] = [
   { name: 'deep', description: 'Deep reasoning (max thinking + parallel analysis + critic)', source: 'extension' },
   { name: 'teamwork', description: '3-tier multi-agent team (Sentinel -> Orchestrator -> Worker)', source: 'extension' },
   { name: 'compact', description: 'Summarize context to save tokens', source: 'builtin' },
+  { name: 'new', description: 'Start a new session in this workspace', source: 'builtin' },
 ];
 
 interface ChatComposerProps {
@@ -759,6 +761,7 @@ interface ChatComposerProps {
   onFollowUp: (text: string, images?: ImagePayload[]) => void;
   onAbort: () => void;
   onCompact: (instructions?: string) => void;
+  onNewSession?: () => void;
   onSelectModel: (provider: string, id: string) => void;
   onSelectThinking: (level: string) => void;
   onReloadModels: () => void;
@@ -792,6 +795,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   onFollowUp,
   onAbort,
   onCompact,
+  onNewSession,
   onSelectModel,
   onSelectThinking,
   onReloadModels,
@@ -1001,6 +1005,11 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     setSlashForceOpen(false);
     setMentionFiles([]);
     onSyncDraft('');
+
+    if (!imagesPayload && /^\/new$/i.test(full) && onNewSession) {
+      onNewSession();
+      return;
+    }
 
     if (!running && !imagesPayload && /^\/compact(?:\s+.*)?$/i.test(full)) {
       const instructions = full.replace(/^\/compact\s*/i, '').trim();
@@ -1423,6 +1432,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onAbort,
   onRetry,
   onCompact,
+  onNewSession,
   onToggleSearch,
   onTakeover,
   onSelectModel,
@@ -1976,6 +1986,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             onFollowUp={onFollowUp}
             onAbort={onAbort}
             onCompact={onCompact}
+            onNewSession={onNewSession}
             onSelectModel={onSelectModel}
             onSelectThinking={onSelectThinking}
             onReloadModels={onReloadModels}
