@@ -225,3 +225,64 @@ describe('ChatView /new slash command', () => {
   });
 });
 
+describe('ChatView interleaved thinking and tool timeline', () => {
+  it('renders thinking blocks with visible headings interleaved chronologically with tool calls', () => {
+    const session = makeSession({
+      messages: [
+        { role: 'user', content: 'Fix goal gate' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: '**Inspecting goal.go**\nLet me read the file first.' },
+            { type: 'toolCall', id: 'tc-1', name: 'read', arguments: { path: 'coding/workflows/goal.go' } },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'tc-1',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'file contents' }],
+        },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: '**Applying the fix**\nNow editing goalCompleteTool.' },
+            { type: 'toolCall', id: 'tc-2', name: 'bash', arguments: { command: 'go test ./coding/workflows/' } },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'tc-2',
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'ok' }],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'All fixed and verified.' }],
+        },
+      ],
+    });
+
+    renderChat(session);
+
+    const think1Btn = screen.getByRole('button', { name: /Inspecting goal\.go/ });
+    const think2Btn = screen.getByRole('button', { name: /Applying the fix/ });
+    const stepBtns = screen.getAllByRole('button', { name: /1 step/ });
+    const finalText = screen.getByText('All fixed and verified.');
+
+    expect(stepBtns).toHaveLength(2);
+    // Verify chronological DOM order: think1 -> tools1 -> think2 -> tools2 -> finalText
+    expect(think1Btn.compareDocumentPosition(stepBtns[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stepBtns[0].compareDocumentPosition(think2Btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(think2Btn.compareDocumentPosition(stepBtns[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(stepBtns[1].compareDocumentPosition(finalText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Collapsed by default; clicking expands only that thinking block
+    expect(screen.queryByText(/Let me read the file first\./)).not.toBeInTheDocument();
+    fireEvent.click(think1Btn);
+    expect(screen.getByText(/Let me read the file first\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Now editing goalCompleteTool\./)).not.toBeInTheDocument();
+  });
+});
+
+

@@ -117,18 +117,73 @@ interface ProcessStep {
   fileHint?: string;
 }
 
+type TurnTimelineItem =
+  | { kind: 'thinking'; id: string; text: string; title: string; live?: boolean }
+  | { kind: 'tools'; id: string; steps: ProcessStep[] }
+  | { kind: 'text'; id: string; markdown: string };
+
 interface DisplayTurn {
   id: string;
   index: number;
   userText: string;
   userImages: ImagePayload[];
-  thinkingBlocks: string[];
+  items: TurnTimelineItem[];
   thinkingLive?: boolean;
-  steps: ProcessStep[];
   assistantMarkdown: string;
   stopReason?: string;
   errorMessage?: string;
   running?: boolean;
+}
+
+function extractThinkingTitle(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const lines = trimmed
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+
+  // Prefer an explicit bold heading (**Title**) or Markdown heading (# Title) on the first line.
+  const first = lines[0];
+  const boldMatch = first.match(/^\*\*(.+?)\*\*\s*:?$/);
+  let candidate = boldMatch
+    ? boldMatch[1].trim()
+    : first
+        .replace(/^#+\s+/, '')
+        .replace(/^[-*>]\s+/, '')
+        .replace(/^\*\*(.+?)\*\*/, '$1')
+        .trim();
+
+  // If the first line is a long prose sentence, stop at the first sentence boundary.
+  if (candidate.length > 88) {
+    const sentEnd = candidate.search(/[.!?]\s/);
+    if (sentEnd > 12 && sentEnd <= 88) {
+      candidate = candidate.slice(0, sentEnd + 1);
+    } else {
+      candidate = candidate.slice(0, 87).trimEnd() + '…';
+    }
+  }
+  return candidate.replace(/:$/, '');
+}
+
+function appendTimelineText(items: TurnTimelineItem[], id: string, markdown: string) {
+  if (!markdown) return;
+  const last = items[items.length - 1];
+  if (last && last.kind === 'text') {
+    last.markdown = [last.markdown, markdown].filter(Boolean).join('\n\n');
+    return;
+  }
+  items.push({ kind: 'text', id, markdown });
+}
+
+function appendTimelineStep(items: TurnTimelineItem[], id: string, step: ProcessStep) {
+  const last = items[items.length - 1];
+  if (last && last.kind === 'tools') {
+    last.steps.push(step);
+    return;
+  }
+  items.push({ kind: 'tools', id, steps: [step] });
 }
 
 function normalizeMessage(m: AgentMessage): {
@@ -244,8 +299,7 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
         index: idx,
         userText: extractPlainText(m.content),
         userImages: extractImages(m.content),
-        thinkingBlocks: [],
-        steps: [],
+        items: [],
         assistantMarkdown: '',
       };
       turns.push(cur);
@@ -259,8 +313,7 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
           index: idx,
           userText: '',
           userImages: [],
-          thinkingBlocks: [],
-          steps: [],
+          items: [],
           assistantMarkdown: '',
         };
         turns.push(cur);
@@ -268,13 +321,23 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
       cur.stopReason = m.stopReason;
       cur.errorMessage = m.errorMessage;
       if (typeof m.content === 'string') {
-        cur.assistantMarkdown = [cur.assistantMarkdown, m.content].filter(Boolean).join('\n\n');
+        if (m.content.trim()) {
+          appendTimelineText(cur.items, `text-${i}`, m.content);
+          cur.assistantMarkdown = [cur.assistantMarkdown, m.content].filter(Boolean).join('\n\n');
+        }
       } else if (Array.isArray(m.content)) {
         for (let bi = 0; bi < m.content.length; bi++) {
           const b = m.content[bi];
           if (b.type === 'thinking' && b.thinking) {
             const trimmed = b.thinking.trim();
-            if (trimmed) cur.thinkingBlocks.push(trimmed);
+            if (trimmed) {
+              cur.items.push({
+                kind: 'thinking',
+                id: `think-${i}-${bi}`,
+                text: trimmed,
+                title: extractThinkingTitle(trimmed),
+              });
+            }
           } else if (b.type === 'toolCall' && b.name) {
             const { label, fileHint } = summarizeToolArgs(b.name, b.arguments);
             const res = b.id ? resultMap.get(b.id) : undefined;
@@ -304,7 +367,7 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
                 };
               }
             }
-            cur.steps.push({
+            appendTimelineStep(cur.items, `tools-${i}-${bi}`, {
               id: b.id ?? `tool-${i}-${bi}`,
               toolName: b.name,
               label,
@@ -314,6 +377,7 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
               fileHint,
             });
           } else if (b.type === 'text' && b.text) {
+            appendTimelineText(cur.items, `text-${i}-${bi}`, b.text);
             cur.assistantMarkdown = [cur.assistantMarkdown, b.text].filter(Boolean).join('\n\n');
           }
         }
@@ -346,6 +410,30 @@ function attachLiveOverlay(
     });
   }
   const liveThinking = streamingThinking.trim();
+  const buildLiveItems = (base: TurnTimelineItem[]): TurnTimelineItem[] => {
+    const items: TurnTimelineItem[] = base.map((it) =>
+      it.kind === 'tools' ? { ...it, steps: [...it.steps] } : { ...it },
+    );
+    if (liveThinking || thinkingActive) {
+      items.push({
+        kind: 'thinking',
+        id: 'live-thinking',
+        text: liveThinking,
+        title: extractThinkingTitle(liveThinking),
+        live: thinkingActive,
+      });
+    }
+    if (extraSteps.length > 0) {
+      for (const s of extraSteps) {
+        appendTimelineStep(items, 'live-tools', s);
+      }
+    }
+    if (streamingText) {
+      appendTimelineText(items, 'live-text', streamingText);
+    }
+    return items;
+  };
+
   if (settled.length === 0) {
     return [
       {
@@ -353,9 +441,8 @@ function attachLiveOverlay(
         index: 0,
         userText: '',
         userImages: [],
-        thinkingBlocks: liveThinking ? [liveThinking] : [],
+        items: buildLiveItems([]),
         thinkingLive: thinkingActive,
-        steps: extraSteps,
         assistantMarkdown: streamingText,
         running: true,
       },
@@ -367,8 +454,7 @@ function attachLiveOverlay(
     ...last,
     running: true,
     thinkingLive: thinkingActive,
-    thinkingBlocks: liveThinking ? [...last.thinkingBlocks, liveThinking] : last.thinkingBlocks,
-    steps: extraSteps.length > 0 ? [...last.steps, ...extraSteps] : last.steps,
+    items: buildLiveItems(last.items),
     assistantMarkdown: streamingText
       ? [last.assistantMarkdown, streamingText].filter(Boolean).join('\n\n')
       : last.assistantMarkdown,
@@ -380,9 +466,15 @@ function turnMatchesQuery(turn: DisplayTurn, q: string): boolean {
   if (!q) return false;
   if (turn.userText.toLowerCase().includes(q)) return true;
   if (turn.assistantMarkdown.toLowerCase().includes(q)) return true;
-  if (turn.thinkingBlocks.some((b) => b.toLowerCase().includes(q))) return true;
-  if (turn.steps.some((s) => s.label.toLowerCase().includes(q) || (s.detail ?? '').toLowerCase().includes(q))) {
-    return true;
+  for (const item of turn.items) {
+    if (item.kind === 'thinking' && item.text.toLowerCase().includes(q)) return true;
+    if (item.kind === 'text' && item.markdown.toLowerCase().includes(q)) return true;
+    if (
+      item.kind === 'tools' &&
+      item.steps.some((s) => s.label.toLowerCase().includes(q) || (s.detail ?? '').toLowerCase().includes(q))
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -427,8 +519,8 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   onReusePrompt,
   onMarkdownClick,
 }) => {
-  const [thinkingOverride, setThinkingOverride] = useState<boolean | undefined>(undefined);
-  const [stepsOverride, setStepsOverride] = useState<boolean | undefined>(undefined);
+  const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, boolean>>({});
+  const [stepsOverrides, setStepsOverrides] = useState<Record<string, boolean>>({});
   const [openStepDetail, setOpenStepDetail] = useState<Record<string, boolean>>({});
   const [copiedRole, setCopiedRole] = useState<'user' | 'assistant' | null>(null);
   const thinkingBodyRef = useRef<HTMLDivElement | null>(null);
@@ -440,36 +532,36 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
     window.setTimeout(() => setCopiedRole((cur) => (cur === role ? null : cur)), 1400);
   };
 
-  const hasThinking = turn.thinkingBlocks.length > 0 || Boolean(turn.thinkingLive);
-  // Streams open while thinking is active (unless hideThinkingBlock is enabled); auto-collapses to 1 line when answer/tools start.
-  const thinkingOpen =
-    thinkingOverride !== undefined
-      ? thinkingOverride
-      : Boolean(turn.thinkingLive) && !collapseThinkingDefault;
+  const lastThinkingId = useMemo(() => {
+    for (let i = turn.items.length - 1; i >= 0; i--) {
+      if (turn.items[i].kind === 'thinking') return turn.items[i].id;
+    }
+    return '';
+  }, [turn.items]);
 
-  const stepsExpanded =
-    stepsOverride !== undefined ? stepsOverride : Boolean(turn.running);
+  const liveThinkingOpen = useMemo(() => {
+    if (!turn.thinkingLive) return false;
+    const override = thinkingOverrides['live-thinking'];
+    return override !== undefined ? override : !collapseThinkingDefault;
+  }, [turn.thinkingLive, thinkingOverrides, collapseThinkingDefault]);
 
   useEffect(() => {
-    if (!turn.thinkingLive || !thinkingOpen || !thinkingPinnedRef.current) return;
+    if (!turn.thinkingLive || !liveThinkingOpen || !thinkingPinnedRef.current) return;
     const el = thinkingBodyRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [turn.thinkingLive, turn.thinkingBlocks, thinkingOpen]);
+  }, [turn.thinkingLive, turn.items, liveThinkingOpen]);
 
-  const renderedHtml = useMemo(
-    () => (turn.assistantMarkdown ? renderMarkdown(turn.assistantMarkdown) : ''),
-    [turn.assistantMarkdown],
-  );
-
-  const thinkingLabel = turn.thinkingLive
-    ? 'Thinking…'
-    : thinkingDurationSec && thinkingDurationSec > 0
-      ? `Thought for ${thinkingDurationSec}s`
-      : turn.thinkingBlocks.length > 1
-        ? 'Thoughts'
-        : 'Thought';
+  const renderedTextMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of turn.items) {
+      if (item.kind === 'text' && item.markdown) {
+        map.set(item.id, renderMarkdown(item.markdown));
+      }
+    }
+    return map;
+  }, [turn.items]);
 
   return (
     <div
@@ -524,202 +616,241 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
         </div>
       )}
 
-      {(hasThinking || turn.steps.length > 0 || renderedHtml || turn.running) && (
+      {(turn.items.length > 0 || turn.running) && (
         <div className={styles.assistantBlock}>
-          {hasThinking && (
-            <div className={styles.thinkingWrap}>
-              <button
-                type="button"
-                className={styles.thinkingToggle}
-                onClick={() => setThinkingOverride(!thinkingOpen)}
-              >
-                <span className={styles.leadBox}>
-                  <ChevronRightIcon
-                    style={{
-                      transform: thinkingOpen ? 'rotate(90deg)' : undefined,
-                    }}
-                  />
-                </span>
-                <span className={turn.thinkingLive ? 'shimmer' : undefined}>
-                  {thinkingLabel}
-                </span>
-              </button>
+          {turn.items.map((item) => {
+            if (item.kind === 'thinking') {
+              const override = thinkingOverrides[item.id];
+              const isOpen =
+                override !== undefined
+                  ? override
+                  : Boolean(item.live) && !collapseThinkingDefault;
+              const prefix = item.live
+                ? 'Thinking…'
+                : item.id === lastThinkingId && thinkingDurationSec && thinkingDurationSec > 0
+                  ? `Thought for ${thinkingDurationSec}s`
+                  : 'Thought';
+              return (
+                <div key={item.id} className={styles.thinkingWrap}>
+                  <button
+                    type="button"
+                    className={styles.thinkingToggle}
+                    aria-expanded={isOpen}
+                    onClick={() =>
+                      setThinkingOverrides((prev) => ({
+                        ...prev,
+                        [item.id]: !isOpen,
+                      }))
+                    }
+                  >
+                    <span className={styles.leadBox}>
+                      <ChevronRightIcon
+                        style={{
+                          transform: isOpen ? 'rotate(90deg)' : undefined,
+                        }}
+                      />
+                    </span>
+                    <span className={`${styles.thinkingPrefix} ${item.live ? 'shimmer' : ''}`}>
+                      {prefix}
+                      {item.title ? ' ·' : ''}
+                    </span>
+                    {item.title && (
+                      <span className={styles.thinkingTitle} title={item.title}>
+                        {item.title}
+                      </span>
+                    )}
+                  </button>
 
-              {thinkingOpen && turn.thinkingBlocks.length > 0 && (
-                <div
-                  ref={thinkingBodyRef}
-                  onScroll={() => {
-                    const el = thinkingBodyRef.current;
-                    if (!el) return;
-                    thinkingPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-                  }}
-                  className={
-                    turn.thinkingLive
-                      ? `${styles.thinkingBody} ${styles.thinkingBodyLive} dsh-scroll`
-                      : styles.thinkingBody
-                  }
-                >
-                  {turn.thinkingBlocks.map((block, idx) => (
-                    <React.Fragment key={idx}>
-                      {idx > 0 && <hr className={styles.thinkingSep} />}
-                      {block}
-                    </React.Fragment>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {turn.steps.length > 0 && (
-            <div className={styles.procWrap}>
-              <button
-                type="button"
-                className={`${styles.procRow} ${styles.procSummary}`}
-                onClick={() => setStepsOverride(!stepsExpanded)}
-              >
-                <span className={styles.leadBox}>
-                  <ChevronRightIcon
-                    style={{
-                      transform: stepsExpanded ? 'rotate(90deg)' : undefined,
-                    }}
-                  />
-                </span>
-                <span className={turn.running && !turn.thinkingLive ? 'shimmer' : undefined}>
-                  {turn.steps.length === 1 ? '1 step' : `${turn.steps.length} steps`}
-                  {turn.running && workingMessage ? ` · ${workingMessage}` : ''}
-                </span>
-              </button>
-
-              {stepsExpanded && (
-                <div className={styles.procList}>
-                  {turn.steps.map((step) => {
-                    const showDetail = Boolean(openStepDetail[step.id]);
-                    const hasExpandable = Boolean(step.editDiff || step.detail);
-                    return (
-                      <div key={step.id}>
-                        <button
-                          type="button"
-                          className={styles.procRow}
-                          onClick={() => {
-                            if (hasExpandable) {
-                              setOpenStepDetail((prev) => ({
-                                ...prev,
-                                [step.id]: !prev[step.id],
-                              }));
-                            } else if (step.fileHint) {
-                              onOpenFile(step.fileHint);
+                  {isOpen && item.text && (
+                    <div
+                      ref={item.live ? thinkingBodyRef : undefined}
+                      onScroll={
+                        item.live
+                          ? () => {
+                              const el = thinkingBodyRef.current;
+                              if (!el) return;
+                              thinkingPinnedRef.current =
+                                el.scrollHeight - el.scrollTop - el.clientHeight < 48;
                             }
-                          }}
-                        >
-                          <span className={styles.leadBox}>
-                            <span
-                              className={styles.leadIco}
-                              style={{
-                                color: step.isError
-                                  ? 'var(--red)'
-                                  : !step.running
-                                    ? 'var(--ink-tertiary)'
-                                    : undefined,
+                          : undefined
+                      }
+                      className={
+                        item.live
+                          ? `${styles.thinkingBody} ${styles.thinkingBodyLive} dsh-scroll`
+                          : styles.thinkingBody
+                      }
+                    >
+                      {item.text}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            if (item.kind === 'tools') {
+              const groupRunning = item.steps.some((s) => s.running);
+              const override = stepsOverrides[item.id];
+              const stepsExpanded = override !== undefined ? override : groupRunning;
+              return (
+                <div key={item.id} className={styles.procWrap}>
+                  <button
+                    type="button"
+                    className={`${styles.procRow} ${styles.procSummary}`}
+                    aria-expanded={stepsExpanded}
+                    onClick={() =>
+                      setStepsOverrides((prev) => ({
+                        ...prev,
+                        [item.id]: !stepsExpanded,
+                      }))
+                    }
+                  >
+                    <span className={styles.leadBox}>
+                      <ChevronRightIcon
+                        style={{
+                          transform: stepsExpanded ? 'rotate(90deg)' : undefined,
+                        }}
+                      />
+                    </span>
+                    <span className={groupRunning ? 'shimmer' : undefined}>
+                      {item.steps.length === 1 ? '1 step' : `${item.steps.length} steps`}
+                      {groupRunning && workingMessage ? ` · ${workingMessage}` : ''}
+                    </span>
+                  </button>
+
+                  {stepsExpanded && (
+                    <div className={styles.procList}>
+                      {item.steps.map((step) => {
+                        const showDetail = Boolean(openStepDetail[step.id]);
+                        const hasExpandable = Boolean(step.editDiff || step.detail);
+                        return (
+                          <div key={step.id}>
+                            <button
+                              type="button"
+                              className={styles.procRow}
+                              onClick={() => {
+                                if (hasExpandable) {
+                                  setOpenStepDetail((prev) => ({
+                                    ...prev,
+                                    [step.id]: !prev[step.id],
+                                  }));
+                                } else if (step.fileHint) {
+                                  onOpenFile(step.fileHint);
+                                }
                               }}
                             >
-                              {iconForStep(step)}
-                            </span>
-                            <span className={styles.leadChev}>
-                              <ChevronRightIcon
-                                style={{
-                                  transform: showDetail ? 'rotate(90deg)' : undefined,
-                                }}
-                              />
-                            </span>
-                          </span>
-                          <span
-                            className={`${styles.procText} ${step.running ? 'shimmer' : ''}`}
-                          >
-                            {step.label}
-                          </span>
-                        </button>
-                        {showDetail && step.editDiff ? (
-                          <div className={styles.inlineDiff}>
-                            <div className={styles.inlineDiffHead}>
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {step.editDiff.filePath || step.toolName}
-                                {' · '}
-                                <span style={{ color: 'var(--red)' }}>-{step.editDiff.oldLines.length}</span>
-                                {' '}
-                                <span style={{ color: 'var(--green)' }}>+{step.editDiff.newLines.length}</span>
-                              </span>
-                              {step.fileHint && (
-                                <button
-                                  type="button"
-                                  className="dsh-chip"
-                                  style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
-                                  onClick={() => onOpenFile(step.fileHint!)}
+                              <span className={styles.leadBox}>
+                                <span
+                                  className={styles.leadIco}
+                                  style={{
+                                    color: step.isError
+                                      ? 'var(--red)'
+                                      : !step.running
+                                        ? 'var(--ink-tertiary)'
+                                        : undefined,
+                                  }}
                                 >
-                                  Open
-                                </button>
-                              )}
-                            </div>
-                            <div className={`${styles.inlineDiffBody} dsh-scroll`}>
-                              {step.editDiff.oldLines.map((line, li) => (
-                                <div
-                                  key={`d-${li}`}
-                                  className={`${styles.inlineDiffLine} ${styles.inlineDiffDel}`}
-                                  dangerouslySetInnerHTML={{
-                                    __html: `- ${highlightLineByPath(step.editDiff?.filePath, line)}`,
-                                  }}
-                                />
-                              ))}
-                              {step.editDiff.newLines.map((line, li) => (
-                                <div
-                                  key={`a-${li}`}
-                                  className={`${styles.inlineDiffLine} ${styles.inlineDiffAdd}`}
-                                  dangerouslySetInnerHTML={{
-                                    __html: `+ ${highlightLineByPath(step.editDiff?.filePath, line)}`,
-                                  }}
-                                />
-                              ))}
-                            </div>
+                                  {iconForStep(step)}
+                                </span>
+                                <span className={styles.leadChev}>
+                                  <ChevronRightIcon
+                                    style={{
+                                      transform: showDetail ? 'rotate(90deg)' : undefined,
+                                    }}
+                                  />
+                                </span>
+                              </span>
+                              <span
+                                className={`${styles.procText} ${step.running ? 'shimmer' : ''}`}
+                              >
+                                {step.label}
+                              </span>
+                            </button>
+                            {showDetail && step.editDiff ? (
+                              <div className={styles.inlineDiff}>
+                                <div className={styles.inlineDiffHead}>
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {step.editDiff.filePath || step.toolName}
+                                    {' · '}
+                                    <span style={{ color: 'var(--red)' }}>-{step.editDiff.oldLines.length}</span>
+                                    {' '}
+                                    <span style={{ color: 'var(--green)' }}>+{step.editDiff.newLines.length}</span>
+                                  </span>
+                                  {step.fileHint && (
+                                    <button
+                                      type="button"
+                                      className="dsh-chip"
+                                      style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+                                      onClick={() => onOpenFile(step.fileHint!)}
+                                    >
+                                      Open
+                                    </button>
+                                  )}
+                                </div>
+                                <div className={`${styles.inlineDiffBody} dsh-scroll`}>
+                                  {step.editDiff.oldLines.map((line, li) => (
+                                    <div
+                                      key={`d-${li}`}
+                                      className={`${styles.inlineDiffLine} ${styles.inlineDiffDel}`}
+                                      dangerouslySetInnerHTML={{
+                                        __html: `- ${highlightLineByPath(step.editDiff?.filePath, line)}`,
+                                      }}
+                                    />
+                                  ))}
+                                  {step.editDiff.newLines.map((line, li) => (
+                                    <div
+                                      key={`a-${li}`}
+                                      className={`${styles.inlineDiffLine} ${styles.inlineDiffAdd}`}
+                                      dangerouslySetInnerHTML={{
+                                        __html: `+ ${highlightLineByPath(step.editDiff?.filePath, line)}`,
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            ) : showDetail && step.detail ? (
+                              <pre className={`${styles.procDetail} dsh-scroll`}>
+                                {step.detail}
+                              </pre>
+                            ) : null}
                           </div>
-                        ) : showDetail && step.detail ? (
-                          <pre className={`${styles.procDetail} dsh-scroll`}>
-                            {step.detail}
-                          </pre>
-                        ) : null}
-                      </div>
-                    );
-                  })}
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
+              );
+            }
 
-          {turn.running && !hasThinking && turn.steps.length === 0 && !renderedHtml && (
+            const html = renderedTextMap.get(item.id);
+            if (!html) return null;
+            return (
+              <div
+                key={item.id}
+                className="dsh-markdown"
+                onClick={onMarkdownClick}
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+            );
+          })}
+
+          {turn.running && turn.items.length === 0 && (
             <div className={styles.procRow}>
               <span className="shimmer">{workingMessage || 'µPi is working…'}</span>
             </div>
           )}
 
-          {renderedHtml && (
-            <>
-              <div
-                className="dsh-markdown"
-                onClick={onMarkdownClick}
-                dangerouslySetInnerHTML={{ __html: renderedHtml }}
-              />
-              {!turn.running && turn.assistantMarkdown && (
-                <div className={styles.msgActions}>
-                  <button
-                    type="button"
-                    className={styles.msgActionBtn}
-                    title="Copy response"
-                    onClick={() => triggerCopy('assistant', turn.assistantMarkdown)}
-                  >
-                    {copiedRole === 'assistant' ? <CheckIcon size={11.5} /> : <CopyIcon size={11.5} />}
-                    <span>{copiedRole === 'assistant' ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              )}
-            </>
+          {!turn.running && turn.assistantMarkdown && (
+            <div className={styles.msgActions}>
+              <button
+                type="button"
+                className={styles.msgActionBtn}
+                title="Copy response"
+                onClick={() => triggerCopy('assistant', turn.assistantMarkdown)}
+              >
+                {copiedRole === 'assistant' ? <CheckIcon size={11.5} /> : <CopyIcon size={11.5} />}
+                <span>{copiedRole === 'assistant' ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -1478,12 +1609,22 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         old.errorMessage === next.errorMessage &&
         old.running === next.running &&
         old.thinkingLive === next.thinkingLive &&
-        old.thinkingBlocks.length === next.thinkingBlocks.length &&
-        old.steps.length === next.steps.length &&
-        (old.steps.length === 0 ||
-          (old.steps[old.steps.length - 1].id === next.steps[next.steps.length - 1].id &&
-            old.steps[old.steps.length - 1].detail === next.steps[next.steps.length - 1].detail &&
-            old.steps[old.steps.length - 1].isError === next.steps[next.steps.length - 1].isError))
+        old.items.length === next.items.length &&
+        (old.items.length === 0 ||
+          (() => {
+            const a = old.items[old.items.length - 1];
+            const b = next.items[next.items.length - 1];
+            if (a.kind !== b.kind || a.id !== b.id) return false;
+            if (a.kind === 'thinking' && b.kind === 'thinking') return a.text === b.text;
+            if (a.kind === 'text' && b.kind === 'text') return a.markdown === b.markdown;
+            if (a.kind === 'tools' && b.kind === 'tools') {
+              if (a.steps.length !== b.steps.length) return false;
+              const sa = a.steps[a.steps.length - 1];
+              const sb = b.steps[b.steps.length - 1];
+              return sa.id === sb.id && sa.detail === sb.detail && sa.isError === sb.isError;
+            }
+            return true;
+          })())
       ) {
         return old;
       }

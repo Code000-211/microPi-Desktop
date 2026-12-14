@@ -229,10 +229,11 @@
 
 .thinkingToggle {
   height: 24px;
-  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  display: flex;
   align-items: center;
   gap: 6px;
-  align-self: flex-start;
   border: 0;
   background: transparent;
   padding: 0;
@@ -241,9 +242,24 @@
   font-weight: 500;
   color: var(--ink-tertiary);
   cursor: pointer;
+  text-align: left;
 }
 .thinkingToggle:hover {
   color: var(--ink-secondary);
+}
+
+.thinkingPrefix {
+  flex: none;
+  color: var(--ink-tertiary);
+}
+
+.thinkingTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  font-weight: 500;
 }
 
 .thinkingBody {
