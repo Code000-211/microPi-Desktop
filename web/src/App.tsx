@@ -185,6 +185,17 @@ export const App: React.FC = () => {
     document.documentElement.style.setProperty('--font-size-chat', `${size}px`);
   }, [prefs.fontSize]);
 
+  useEffect(() => {
+    const widthMap: Record<string, string> = {
+      compact: '700px',
+      wide: '960px',
+      xwide: '1120px',
+      full: '100%',
+    };
+    const val = (prefs.chatWidth && widthMap[prefs.chatWidth]) || '960px';
+    document.documentElement.style.setProperty('--chat-max-width', val);
+  }, [prefs.chatWidth]);
+
   const activeWorkspace = useMemo(
     () =>
       workspaces.find((w) => w.id === activeWorkspaceId) ??

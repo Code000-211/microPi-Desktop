@@ -613,6 +613,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   );
   const [swarmFilter, setSwarmFilter] = useState<'all' | 'running' | 'done' | 'failed' | 'pending'>('all');
   const [expandedSwarmUnits, setExpandedSwarmUnits] = useState<Record<string, boolean>>({});
+  const [expandedBashJobs, setExpandedBashJobs] = useState<Record<string, boolean>>({});
   const [swarmSynthesisOpen, setSwarmSynthesisOpen] = useState(false);
 
   const diagnostics = checks?.diagnostics ?? [];
@@ -1645,61 +1646,95 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                   {bashJobs.length > 0 && (
                     <>
                       <div className={styles.hubSectionLabel}>Background Jobs ({bashJobs.length})</div>
-                      {bashJobs.map((job) => (
-                        <div key={job.id} className={styles.jobCard}>
-                          <div className={styles.jobTop}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                              <span
-                                className={job.status === 'running' ? 'dot-live' : undefined}
-                                style={{
-                                  width: 6,
-                                  height: 6,
-                                  borderRadius: '50%',
-                                  flex: 'none',
-                                  background:
-                                    job.status === 'running'
-                                      ? 'var(--accent)'
-                                      : job.exitCode === 0
-                                        ? 'var(--green)'
-                                        : 'var(--red)',
-                                }}
-                              />
-                              <span className="mono" style={{ fontSize: 11.5, fontWeight: 500 }}>
-                                {job.id}
-                              </span>
-                              <span
-                                className="mono"
-                                style={{
-                                  fontSize: 11.5,
-                                  color: 'var(--ink-secondary)',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                                title={job.command}
-                              >
-                                {job.command}
-                              </span>
+                      {bashJobs.map((job) => {
+                        const expanded = Boolean(expandedBashJobs[job.id]);
+                        const toggleJob = () =>
+                          setExpandedBashJobs((prev) => ({ ...prev, [job.id]: !prev[job.id] }));
+                        return (
+                          <div key={job.id} className={styles.jobCard}>
+                            <div
+                              className={styles.jobTop}
+                              role="button"
+                              tabIndex={0}
+                              aria-expanded={expanded}
+                              style={{ cursor: 'pointer' }}
+                              onClick={toggleJob}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  toggleJob();
+                                }
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    color: 'var(--ink-tertiary)',
+                                    width: 10,
+                                    flex: 'none',
+                                    textAlign: 'center',
+                                  }}
+                                >
+                                  {expanded ? '▾' : '▸'}
+                                </span>
+                                <span
+                                  className={job.status === 'running' ? 'dot-live' : undefined}
+                                  style={{
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: '50%',
+                                    flex: 'none',
+                                    background:
+                                      job.status === 'running'
+                                        ? 'var(--accent)'
+                                        : job.exitCode === 0
+                                          ? 'var(--green)'
+                                          : 'var(--red)',
+                                  }}
+                                />
+                                <span className="mono" style={{ fontSize: 11.5, fontWeight: 500 }}>
+                                  {job.id}
+                                </span>
+                                <span
+                                  className="mono"
+                                  style={{
+                                    fontSize: 11.5,
+                                    color: 'var(--ink-secondary)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                  title={job.command}
+                                >
+                                  {job.command}
+                                </span>
+                              </div>
+                              {job.status === 'running' ? (
+                                <button
+                                  type="button"
+                                  className="dsh-chip"
+                                  style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onKillJob(job.id);
+                                  }}
+                                >
+                                  Stop
+                                </button>
+                              ) : (
+                                <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                  {job.status}
+                                  {job.exitCode !== undefined ? ` (${job.exitCode})` : ''}
+                                </span>
+                              )}
                             </div>
-                            {job.status === 'running' ? (
-                              <button
-                                type="button"
-                                className="dsh-chip"
-                                style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                                onClick={() => onKillJob(job.id)}
-                              >
-                                Stop
-                              </button>
-                            ) : (
-                              <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                                {job.status}
-                                {job.exitCode !== undefined ? ` (${job.exitCode})` : ''}
-                              </span>
+                            {expanded && job.tail && (
+                              <pre className={`${styles.jobTail} dsh-scroll`}>{job.tail}</pre>
                             )}
                           </div>
-                          {job.tail && <pre className={`${styles.jobTail} dsh-scroll`}>{job.tail}</pre>}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </>
                   )}
                 </>

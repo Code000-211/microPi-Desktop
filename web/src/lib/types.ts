@@ -50,6 +50,7 @@ export interface WorktreeLink {
 export interface UIPrefs {
   theme?: 'system' | 'dark' | 'light';
   fontSize?: number;
+  chatWidth?: 'compact' | 'wide' | 'xwide' | 'full';
   notifications?: boolean;
   sidebarHidden?: boolean;
   rightPanelOpen?: boolean;

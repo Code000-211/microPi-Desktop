@@ -485,6 +485,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </select>
                   </div>
                   <div className={styles.row}>
+                    <div>
+                      <div className={styles.label}>Chat width</div>
+                      <div className={styles.desc}>Maximum width of the conversation and composer column</div>
+                    </div>
+                    <select
+                      className="dsh-select"
+                      value={prefs.chatWidth ?? 'wide'}
+                      onChange={(e) =>
+                        onUpdatePrefs({
+                          chatWidth: e.target.value as 'compact' | 'wide' | 'xwide' | 'full',
+                        })
+                      }
+                    >
+                      <option value="compact">Compact (700 px)</option>
+                      <option value="wide">Wide (960 px)</option>
+                      <option value="xwide">Extra wide (1120 px)</option>
+                      <option value="full">Full width</option>
+                    </select>
+                  </div>
+                  <div className={styles.row}>
                     <div className={styles.label}>Collapse thinking blocks by default</div>
                     <button
                       type="button"

@@ -44,6 +44,7 @@ type WorktreeLink struct {
 type UIPrefs struct {
 	Theme           string `json:"theme,omitempty"`           // "system" | "dark" | "light"
 	FontSize        int    `json:"fontSize,omitempty"`        // 12..18
+	ChatWidth       string `json:"chatWidth,omitempty"`       // "compact" | "wide" | "xwide" | "full"
 	Notifications   *bool  `json:"notifications,omitempty"`   // default true
 	SidebarHidden   *bool  `json:"sidebarHidden,omitempty"`   // default false
 	RightPanelOpen  *bool  `json:"rightPanelOpen,omitempty"`  // default true

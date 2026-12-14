@@ -70,6 +70,7 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif;
   --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace;
   --font-size-chat: 13.5px;
+  --chat-max-width: 960px;
 }
 
 :root[data-theme="dark"] {

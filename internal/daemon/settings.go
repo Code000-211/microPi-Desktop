@@ -217,6 +217,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			if req.Prefs.FontSize > 0 {
 				p.FontSize = req.Prefs.FontSize
 			}
+			switch req.Prefs.ChatWidth {
+			case "compact", "wide", "xwide", "full":
+				p.ChatWidth = req.Prefs.ChatWidth
+			}
 			if req.Prefs.Notifications != nil {
 				p.Notifications = req.Prefs.Notifications
 			}

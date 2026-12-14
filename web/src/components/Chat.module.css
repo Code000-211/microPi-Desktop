@@ -143,34 +143,36 @@
 }
 
 .thread {
-  max-width: 700px;
+  max-width: var(--chat-max-width, 960px);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
 }
 
 .userRow {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .userBubble {
-  max-width: 72%;
-  background: var(--bg-bubble);
+  width: 100%;
+  max-width: 100%;
+  background: var(--bg-layer-1);
   border: 0.5px solid var(--border-l2);
-  border-radius: 18px;
-  padding: 9px 14px;
+  border-radius: 10px;
+  padding: 11px 15px;
   font-size: var(--font-size-chat);
-  line-height: 21px;
+  line-height: 22px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .userRowWrap {
+  width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 4px;
 }
 
@@ -211,14 +213,18 @@
 .assistantBlock {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
-/* Native inline Thinking block (prose + subtle vertical hairline, no code box) */
+/* Native inline Thinking block (calm bordered container + subtle vertical hairline) */
 .thinkingWrap {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  background: var(--bg-layer-1);
+  border: 0.5px solid var(--border-l2);
+  border-radius: 10px;
+  padding: 5px 10px;
 }
 
 .thinkingToggle {
@@ -263,11 +269,15 @@
   margin: 8px 0;
 }
 
-/* Monochrome 24px Process-Steps */
+/* Grouped Process-Steps container */
 .procWrap {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  background: var(--bg-layer-1);
+  border: 0.5px solid var(--border-l2);
+  border-radius: 10px;
+  padding: 5px 10px;
 }
 
 .procRow {
@@ -295,7 +305,8 @@
 }
 
 .procList {
-  padding-left: 22px;
+  padding-left: 20px;
+  padding-bottom: 2px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -506,7 +517,7 @@
 }
 
 .composerInner {
-  max-width: 700px;
+  max-width: var(--chat-max-width, 960px);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -1098,7 +1109,7 @@
 
 .heroInner {
   width: 100%;
-  max-width: 680px;
+  max-width: var(--chat-max-width, 960px);
   display: flex;
   flex-direction: column;
   gap: 12px;
