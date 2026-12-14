@@ -70,6 +70,8 @@ export const App: React.FC = () => {
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus | null>(null);
   const [appUpdateChecking, setAppUpdateChecking] = useState(false);
   const [appUpdating, setAppUpdating] = useState(false);
+  const [appRestarting, setAppRestarting] = useState(false);
+  const [sshUpdatingAlias, setSshUpdatingAlias] = useState<string | null>(null);
   const [authNeeded, setAuthNeeded] = useState(false);
   const [tokenInput, setTokenInput] = useState(getConnection().token);
   const [baseInput, setBaseInput] = useState(getConnection().baseUrl);
@@ -275,6 +277,7 @@ export const App: React.FC = () => {
         latestVersion: res.installedVersion,
         updateAvailable: false,
         canUpdate: prev?.canUpdate ?? true,
+        canRestart: prev?.canRestart ?? false,
         releaseUrl: prev?.releaseUrl,
         notes: prev?.notes,
         assetName: prev?.assetName,
@@ -282,13 +285,52 @@ export const App: React.FC = () => {
         restartRequired: true,
         checkedAt: new Date().toISOString(),
       }));
-      showToast(`Updated to ${res.installedVersion} — restart microPi-Desktop to apply`);
+      showToast(`Updated to ${res.installedVersion} — restart upi-daemon to apply`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Update failed', 'error');
     } finally {
       setAppUpdating(false);
     }
   }, [showToast]);
+
+  const handleRestartDaemon = useCallback(async () => {
+    setAppRestarting(true);
+    try {
+      await api.restartApp();
+      showToast('Restarting upi-daemon…');
+      // Wait for the daemon to re-exec and come back online, then reload the updated web bundle.
+      for (let i = 0; i < 30; i += 1) {
+        await new Promise((r) => setTimeout(r, 500));
+        try {
+          await api.health();
+          window.location.reload();
+          return;
+        } catch {
+          // Daemon is still restarting; keep polling.
+        }
+      }
+      showToast('Daemon restart requested; reload the page once it is back online.', 'warning');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restart failed', 'error');
+    } finally {
+      setAppRestarting(false);
+    }
+  }, [showToast]);
+
+  const handleUpdateSSHDaemon = useCallback(
+    async (alias: string) => {
+      setSshUpdatingAlias(alias);
+      try {
+        await api.updateSSH(alias);
+        showToast(`Updated upi-daemon on ${alias}. Reconnect to use the new version.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `Failed to update ${alias}`, 'error');
+      } finally {
+        setSshUpdatingAlias(null);
+      }
+    },
+    [showToast],
+  );
 
   const handleOpenAppUpdate = useCallback(() => {
     setSettingsTab('general');
@@ -1956,6 +1998,8 @@ export const App: React.FC = () => {
           appUpdate={appUpdate}
           appUpdateChecking={appUpdateChecking}
           appUpdating={appUpdating}
+          appRestarting={appRestarting}
+          sshUpdatingAlias={sshUpdatingAlias}
           prefs={prefs}
           models={models}
           sshHosts={sshHosts}
@@ -1980,6 +2024,8 @@ export const App: React.FC = () => {
           onDefaultModelChanged={handleSelectHeroModel}
           onCheckAppUpdate={(force) => void handleCheckAppUpdate(force, false)}
           onApplyAppUpdate={() => void handleApplyAppUpdate()}
+          onRestartDaemon={() => void handleRestartDaemon()}
+          onUpdateSSHDaemon={(alias) => void handleUpdateSSHDaemon(alias)}
           onToast={showToast}
         />
       )}

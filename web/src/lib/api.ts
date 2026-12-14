@@ -161,6 +161,7 @@ export const api = {
   checkAppUpdate: (force = false) =>
     request<AppUpdateStatus>('GET', `/api/app/update${force ? '?force=1' : ''}`),
   applyAppUpdate: () => request<AppUpdateApplyResult>('POST', '/api/app/update'),
+  restartApp: () => request<{ ok: boolean; restarting: boolean }>('POST', '/api/app/restart'),
   notify: (title: string, body: string) =>
     request<{ ok: boolean }>('POST', '/api/notify', { title, body }, localConn),
   sshHosts: () => request<{ hosts: SSHHost[] }>('GET', '/api/ssh/hosts', undefined, localConn),
@@ -168,6 +169,8 @@ export const api = {
     request<DaemonConnection>('POST', '/api/ssh/connect', { alias }, localConn),
   disconnectSSH: () =>
     request<{ disconnected: boolean }>('POST', '/api/ssh/disconnect', undefined, localConn),
+  updateSSH: (alias: string) =>
+    request<{ ok: boolean; alias: string }>('POST', '/api/ssh/update', { alias }, localConn),
 
   listDirs: (dirPath?: string, showHidden = false) => {
     const q = new URLSearchParams();

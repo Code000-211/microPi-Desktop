@@ -45,6 +45,8 @@ interface SettingsModalProps {
   appUpdate?: AppUpdateStatus | null;
   appUpdateChecking?: boolean;
   appUpdating?: boolean;
+  appRestarting?: boolean;
+  sshUpdatingAlias?: string | null;
   prefs: UIPrefs;
   models: ModelSummary[];
   sshHosts: SSHHost[];
@@ -58,6 +60,8 @@ interface SettingsModalProps {
   onDefaultModelChanged?: (provider: string, id: string) => void;
   onCheckAppUpdate?: (force?: boolean) => void;
   onApplyAppUpdate?: () => void;
+  onRestartDaemon?: () => void;
+  onUpdateSSHDaemon?: (alias: string) => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
 }
 
@@ -112,6 +116,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   appUpdate = null,
   appUpdateChecking = false,
   appUpdating = false,
+  appRestarting = false,
+  sshUpdatingAlias = null,
   prefs,
   models,
   sshHosts,
@@ -125,6 +131,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDefaultModelChanged,
   onCheckAppUpdate,
   onApplyAppUpdate,
+  onRestartDaemon,
+  onUpdateSSHDaemon,
   onToast,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -563,7 +571,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button
                           type="button"
                           className="dsh-btn"
-                          disabled={appUpdateChecking || appUpdating}
+                          disabled={appUpdateChecking || appUpdating || appRestarting}
                           onClick={() => onCheckAppUpdate(true)}
                         >
                           {appUpdateChecking ? 'Checking…' : 'Check for updates'}
@@ -572,17 +580,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {onApplyAppUpdate &&
                         appUpdate?.latestVersion &&
                         !appUpdate.restartRequired &&
-                        (appUpdate.updateAvailable || appUpdate.currentVersion === 'dev') && (
+                        (appUpdate.updateAvailable || appUpdate.currentVersion === 'dev' || appUpdate.canUpdate) && (
                           <button
                             type="button"
-                            className="dsh-btn dsh-btn-primary"
-                            disabled={appUpdating || appUpdateChecking || !appUpdate.canUpdate}
+                            className={
+                              appUpdate.updateAvailable || appUpdate.currentVersion === 'dev'
+                                ? 'dsh-btn dsh-btn-primary'
+                                : 'dsh-btn'
+                            }
+                            disabled={appUpdating || appUpdateChecking || appRestarting || !appUpdate.canUpdate}
                             title={appUpdate.canUpdate ? `Install ${appUpdate.latestVersion}` : appUpdate.reason}
                             onClick={onApplyAppUpdate}
                           >
-                            {appUpdating ? 'Updating…' : `Update to ${appUpdate.latestVersion}`}
+                            {appUpdating
+                              ? 'Updating…'
+                              : appUpdate.updateAvailable || appUpdate.currentVersion === 'dev'
+                                ? `Update to ${appUpdate.latestVersion}`
+                                : `Reinstall ${appUpdate.latestVersion}`}
                           </button>
                         )}
+                      {onRestartDaemon && appUpdate?.restartRequired && appUpdate.canRestart && (
+                        <button
+                          type="button"
+                          className="dsh-btn dsh-btn-primary"
+                          disabled={appRestarting || appUpdating}
+                          onClick={onRestartDaemon}
+                        >
+                          {appRestarting ? 'Restarting…' : 'Restart daemon'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1550,17 +1576,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               .join('')}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="dsh-chip"
-                          style={{ color: 'var(--accent)' }}
-                          onClick={() => {
-                            onClose();
-                            onOpenHostModal();
-                          }}
-                        >
-                          Connect
-                        </button>
+                        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                          {onUpdateSSHDaemon && (
+                            <button
+                              type="button"
+                              className="dsh-chip"
+                              disabled={sshUpdatingAlias !== null}
+                              title={`Deploy latest upi-daemon binary to ${h.alias} and restart it`}
+                              onClick={() => onUpdateSSHDaemon(h.alias)}
+                            >
+                              {sshUpdatingAlias === h.alias ? 'Updating…' : 'Update daemon'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ color: 'var(--accent)' }}
+                            onClick={() => {
+                              onClose();
+                              onOpenHostModal();
+                            }}
+                          >
+                            Connect
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}

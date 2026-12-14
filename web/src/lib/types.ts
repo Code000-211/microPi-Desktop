@@ -11,6 +11,7 @@ export interface AppUpdateStatus {
   latestVersion?: string;
   updateAvailable: boolean;
   canUpdate: boolean;
+  canRestart?: boolean;
   reason?: string;
   releaseUrl?: string;
   notes?: string;

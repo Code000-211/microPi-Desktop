@@ -36,6 +36,7 @@ type AppUpdateStatus struct {
 	LatestVersion    string `json:"latestVersion,omitempty"`
 	UpdateAvailable  bool   `json:"updateAvailable"`
 	CanUpdate        bool   `json:"canUpdate"`
+	CanRestart       bool   `json:"canRestart"`
 	Reason           string `json:"reason,omitempty"`
 	ReleaseURL       string `json:"releaseUrl,omitempty"`
 	Notes            string `json:"notes,omitempty"`
@@ -52,6 +53,12 @@ type AppUpdateApplyResult struct {
 	InstalledVersion string `json:"installedVersion"`
 	ExePath          string `json:"exePath"`
 	RestartRequired  bool   `json:"restartRequired"`
+}
+
+// SelfUpdateOptions configures standalone CLI self-update checks and applies.
+type SelfUpdateOptions struct {
+	APIBase string
+	ExePath string
 }
 
 type githubDesktopRelease struct {
@@ -280,11 +287,28 @@ func parseSimpleSemver(raw string) (major, minor, patch int, prerelease string, 
 	return major, minor, patch, prerelease, true
 }
 
-func (s *Server) handleAppUpdateGet(w http.ResponseWriter, r *http.Request) {
-	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
+func newStandaloneUpdateServer(opts SelfUpdateOptions) *Server {
+	return &Server{
+		updateAPIBase: opts.APIBase,
+		updateExePath: opts.ExePath,
+		httpClient:    &http.Client{Timeout: 15 * time.Second},
+	}
+}
 
+// CheckSelfUpdate checks GitHub Releases for a newer upi-daemon binary without starting the HTTP server.
+func CheckSelfUpdate(ctx context.Context, opts SelfUpdateOptions) (AppUpdateStatus, error) {
+	s := newStandaloneUpdateServer(opts)
+	return s.checkAppUpdateStatus(ctx, true)
+}
+
+// ApplySelfUpdate downloads, verifies SHA256SUMS, and atomically replaces the upi-daemon binary.
+func ApplySelfUpdate(ctx context.Context, opts SelfUpdateOptions) (AppUpdateApplyResult, error) {
+	s := newStandaloneUpdateServer(opts)
+	res, _, err := s.applyAppUpdate(ctx)
+	return res, err
+}
+
+func (s *Server) checkAppUpdateStatus(ctx context.Context, force bool) (AppUpdateStatus, error) {
 	exePath, exeErr := s.resolveUpdateExecutable()
 	canUpdate, reason := false, ""
 	if exeErr != nil {
@@ -299,8 +323,7 @@ func (s *Server) handleAppUpdateGet(w http.ResponseWriter, r *http.Request) {
 
 	rel, err := s.fetchLatestDesktopRelease(ctx, force)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+		return AppUpdateStatus{}, err
 	}
 
 	asset, _, assetErr := selectDesktopAssets(rel.Assets, runtime.GOOS, runtime.GOARCH)
@@ -315,11 +338,12 @@ func (s *Server) handleAppUpdateGet(w http.ResponseWriter, r *http.Request) {
 	}
 	available := isNewerDesktopVersion(rel.TagName, effectiveCurrent)
 
-	writeJSON(w, http.StatusOK, AppUpdateStatus{
+	return AppUpdateStatus{
 		CurrentVersion:   DesktopVersion,
 		LatestVersion:    rel.TagName,
 		UpdateAvailable:  available,
 		CanUpdate:        canUpdate,
+		CanRestart:       s.onRestart != nil,
 		Reason:           reason,
 		ReleaseURL:       rel.HTMLURL,
 		Notes:            strings.TrimSpace(rel.Body),
@@ -327,59 +351,48 @@ func (s *Server) handleAppUpdateGet(w http.ResponseWriter, r *http.Request) {
 		InstalledVersion: pendingRestart,
 		RestartRequired:  pendingRestart != "",
 		CheckedAt:        time.Now().UTC().Format(time.RFC3339),
-	})
+	}, nil
 }
 
-func (s *Server) handleAppUpdatePost(w http.ResponseWriter, r *http.Request) {
+func (s *Server) applyAppUpdate(ctx context.Context) (AppUpdateApplyResult, int, error) {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 
 	exePath, err := s.resolveUpdateExecutable()
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return AppUpdateApplyResult{}, http.StatusBadRequest, err
 	}
 	if ok, reason := checkExeWritable(exePath); !ok {
-		writeError(w, http.StatusForbidden, reason)
-		return
+		return AppUpdateApplyResult{}, http.StatusForbidden, errors.New(reason)
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
-	defer cancel()
 
 	rel, err := s.fetchLatestDesktopRelease(ctx, true)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, err
 	}
 	binAsset, sumsAsset, err := selectDesktopAssets(rel.Assets, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, err
 	}
 
 	// Fetch and parse SHA256SUMS first.
 	sumsText, err := s.downloadText(ctx, sumsAsset.BrowserDownloadURL, 1<<20)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("download SHA256SUMS: %v", err))
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, fmt.Errorf("download SHA256SUMS: %w", err)
 	}
 	sums := parseDesktopSHA256SUMS(sumsText)
 	wantSHA := sums[binAsset.Name]
 	if len(wantSHA) != sha256.Size*2 {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("SHA256SUMS has no valid entry for %s", binAsset.Name))
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, fmt.Errorf("SHA256SUMS has no valid entry for %s", binAsset.Name)
 	}
 	if _, err := hex.DecodeString(wantSHA); err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("SHA256SUMS has invalid hex digest for %s", binAsset.Name))
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, fmt.Errorf("SHA256SUMS has invalid hex digest for %s", binAsset.Name)
 	}
 
 	// Stream binary to a temp file in the executable's directory so rename is atomic.
 	tmpPath, gotSHA, err := s.downloadVerifiedBinary(ctx, binAsset.BrowserDownloadURL, filepath.Dir(exePath))
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, err
 	}
 	removeTmp := true
 	defer func() {
@@ -389,13 +402,11 @@ func (s *Server) handleAppUpdatePost(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if !strings.EqualFold(gotSHA, wantSHA) {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("checksum mismatch for %s (expected %s, got %s)", binAsset.Name, wantSHA, gotSHA))
-		return
+		return AppUpdateApplyResult{}, http.StatusBadGateway, fmt.Errorf("checksum mismatch for %s (expected %s, got %s)", binAsset.Name, wantSHA, gotSHA)
 	}
 
 	if err := os.Rename(tmpPath, exePath); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("replace %s: %v", exePath, err))
-		return
+		return AppUpdateApplyResult{}, http.StatusInternalServerError, fmt.Errorf("replace %s: %w", exePath, err)
 	}
 	removeTmp = false
 
@@ -404,13 +415,54 @@ func (s *Server) handleAppUpdatePost(w http.ResponseWriter, r *http.Request) {
 	s.updateCache = nil
 	s.updateCacheMu.Unlock()
 
-	writeJSON(w, http.StatusOK, AppUpdateApplyResult{
+	return AppUpdateApplyResult{
 		OK:               true,
 		PreviousVersion:  DesktopVersion,
 		InstalledVersion: rel.TagName,
 		ExePath:          exePath,
 		RestartRequired:  true,
-	})
+	}, http.StatusOK, nil
+}
+
+func (s *Server) handleAppUpdateGet(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	status, err := s.checkAppUpdateStatus(ctx, force)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleAppUpdatePost(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+
+	res, code, err := s.applyAppUpdate(ctx)
+	if err != nil {
+		writeError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAppRestartPost(w http.ResponseWriter, _ *http.Request) {
+	if s.onRestart == nil {
+		writeError(w, http.StatusNotImplemented, "in-place daemon restart is not enabled in this mode; restart upi-daemon manually")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	onRestart := s.onRestart
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		onRestart()
+	}()
 }
 
 func (s *Server) downloadText(ctx context.Context, rawURL string, limit int64) (string, error) {

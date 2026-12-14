@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -39,6 +40,16 @@ type daemonDiscovery struct {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "update":
+			os.Exit(runUpdateCommand(os.Args[2:], os.Stdout, os.Stderr, daemon.SelfUpdateOptions{}))
+		case "version", "--version", "-version":
+			fmt.Println(formatVersionLine())
+			return
+		}
+	}
+
 	defaultAppMode := filepath.Base(os.Args[0]) == "upi-desktop"
 	var (
 		listenAddr = flag.String("listen", "127.0.0.1:0", "Loopback address to bind (host:port)")
@@ -150,11 +161,23 @@ func main() {
 		log.Fatalf("load embedded web assets: %v", err)
 	}
 
+	restartCh := make(chan struct{}, 1)
+	var onRestart func()
+	if !*appMode && runtime.GOOS == "linux" {
+		onRestart = func() {
+			select {
+			case restartCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
 	srv, err := daemon.NewServer(daemon.Options{
 		AgentDir:     resolvedAgentDir,
 		Token:        token,
 		WebFS:        webFS,
 		AllowedHosts: hosts,
+		OnRestart:    onRestart,
 	})
 	if err != nil {
 		log.Fatalf("init upi-daemon: %v", err)
@@ -225,6 +248,7 @@ func main() {
 		serveErrCh <- nil
 	}()
 
+	restarting := false
 	if *appMode {
 		if boundTCP == "" {
 			log.Fatalf("--app mode requires a TCP --listen address")
@@ -267,6 +291,8 @@ func main() {
 	} else {
 		select {
 		case <-sigCh:
+		case <-restartCh:
+			restarting = true
 		case err := <-serveErrCh:
 			if err != nil {
 				log.Fatalf("serve error: %v", err)
@@ -280,6 +306,17 @@ func main() {
 	_ = httpSrv.Shutdown(ctx)
 	if err := <-serveErrCh; err != nil {
 		log.Fatalf("serve error: %v", err)
+	}
+	if restarting {
+		srv.Close()
+		_ = os.Remove(discoveryPath)
+		if *unixSock != "" {
+			_ = os.Remove(*unixSock)
+		}
+		log.Printf("restarting upi-daemon in place...")
+		if err := execRestartSelf(); err != nil {
+			log.Fatalf("restart upi-daemon: %v", err)
+		}
 	}
 }
 

@@ -31,6 +31,8 @@ type Options struct {
 	UpdateAPIBase string
 	// UpdateExePath overrides the executable path replaced by app self-update (tests).
 	UpdateExePath string
+	// OnRestart is invoked asynchronously when POST /api/app/restart is called.
+	OnRestart func()
 }
 
 // Server serves the microPi-Desktop REST + WebSocket API and embedded web frontend.
@@ -41,6 +43,7 @@ type Server struct {
 	npmRegistry           string
 	updateAPIBase         string
 	updateExePath         string
+	onRestart             func()
 	state                 *StateStore
 	locker                *SessionLocker
 	hub                   *SessionHub
@@ -82,6 +85,7 @@ func NewServer(opts Options) (*Server, error) {
 		npmRegistry:   opts.NPMRegistry,
 		updateAPIBase: opts.UpdateAPIBase,
 		updateExePath: opts.UpdateExePath,
+		onRestart:     opts.OnRestart,
 		state:         store,
 		locker:        locker,
 		hub:           NewSessionHub(agentDir, locker),
@@ -125,10 +129,12 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/app/update", s.handleAppUpdateGet)
 	s.mux.HandleFunc("POST /api/app/update", s.handleAppUpdatePost)
+	s.mux.HandleFunc("POST /api/app/restart", s.handleAppRestartPost)
 	s.mux.HandleFunc("POST /api/notify", s.handleNotify)
 	s.mux.HandleFunc("GET /api/ssh/hosts", s.handleSSHHosts)
 	s.mux.HandleFunc("POST /api/ssh/connect", s.handleSSHConnect)
 	s.mux.HandleFunc("POST /api/ssh/disconnect", s.handleSSHDisconnect)
+	s.mux.HandleFunc("POST /api/ssh/update", s.handleSSHUpdate)
 
 	// Filesystem browser (folder picker, works over SSH tunnel)
 	s.mux.HandleFunc("GET /api/fs/list", s.handleFSList)

@@ -452,6 +452,44 @@ func stopProcess(cmd *exec.Cmd) {
 	_ = cmd.Process.Kill()
 }
 
+// RemoteStopDaemonScript returns a POSIX shell command that gracefully stops any running
+// upi-daemon recorded in ~/.micropi/app/daemon.json so the next connection boots the updated binary.
+func RemoteStopDaemonScript() string {
+	return `sh -c 'DISC="$HOME/.micropi/app/daemon.json"; ` +
+		`if [ -f "$DISC" ]; then ` +
+		`  PID=$(sed -n "s/.*\"pid\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$DISC" | head -n 1); ` +
+		`  if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then ` +
+		`    kill -TERM "$PID" 2>/dev/null || true; ` +
+		`    i=0; while [ $i -lt 30 ]; do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; i=$((i+1)); done; ` +
+		`  fi; ` +
+		`  rm -f "$DISC"; ` +
+		`fi'`
+}
+
+// UpdateRemote deploys the latest upi-daemon binary onto alias over SSH (streaming local binary
+// for matching platform or downloading from GitHub Releases for cross-arch) and stops any stale
+// remote daemon so the next connection starts the updated binary.
+func (m *SSHTunnelManager) UpdateRemote(ctx context.Context, alias string) error {
+	if err := ValidateSSHAlias(alias); err != nil {
+		return err
+	}
+	if err := m.deployRemoteDaemon(ctx, alias); err != nil {
+		return err
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, _ = m.execSSH(
+		stopCtx,
+		nil,
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=10",
+		alias,
+		RemoteStopDaemonScript(),
+	)
+	m.Close()
+	return nil
+}
+
 func (s *Server) handleSSHConnect(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Alias string `json:"alias"`
@@ -471,6 +509,22 @@ func (s *Server) handleSSHConnect(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSSHDisconnect(w http.ResponseWriter, _ *http.Request) {
 	s.sshTunnels.Close()
 	writeJSON(w, http.StatusOK, map[string]any{"disconnected": true})
+}
+
+func (s *Server) handleSSHUpdate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Alias string `json:"alias"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Alias) == "" {
+		writeError(w, http.StatusBadRequest, "alias is required")
+		return
+	}
+	alias := strings.TrimSpace(req.Alias)
+	if err := s.sshTunnels.UpdateRemote(r.Context(), alias); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "alias": alias})
 }
 
 func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
