@@ -964,7 +964,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               menuSession.readOnly
                 ? 'Active in upi CLI — take over or close CLI first'
                 : confirmDeleteId === menuSession.id
-                  ? `Click again to permanently delete · ${CONFIRM_BYPASS_HINT}`
+                  ? 'Click again to permanently delete'
                   : `Permanently delete session · ${CONFIRM_BYPASS_HINT}`
             }
             className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
