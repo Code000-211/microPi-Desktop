@@ -1,13 +1,19 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { highlightLineByPath } from '../lib/highlight';
-import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
+import {
+  extractClipboardImages,
+  extractDroppedFiles,
+  filesToMixedAttachments,
+  formatFileAttachmentsBlock,
+} from '../lib/images';
 import { renderMarkdown } from '../lib/markdown';
 import { handleRenderedMarkdownClick } from '../lib/markdownActions';
 import type {
   AgentMessage,
   ContentBlock,
   DiffFile,
+  FileAttachment,
   ImageAttachment,
   ImagePayload,
   ModelSummary,
@@ -900,6 +906,7 @@ interface ChatComposerProps {
   onOpenHostModal: () => void;
   onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
+  externalDroppedFiles?: { seq: number; files: File[] } | null;
 }
 
 const ChatComposer: React.FC<ChatComposerProps> = memo(({
@@ -934,9 +941,11 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   onOpenHostModal,
   onWorkflowAction,
   onToast,
+  externalDroppedFiles,
 }) => {
   const [draft, setDraft] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [queueMode, setQueueMode] = useState<'steer' | 'followUp'>('steer');
   const [slashForceOpen, setSlashForceOpen] = useState(false);
@@ -951,6 +960,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   useEffect(() => {
     setDraft('');
     setImages([]);
+    setFileAttachments([]);
     setSlashForceOpen(false);
     setSlashIdx(0);
     setMentionDismissedAt(null);
@@ -989,17 +999,33 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     el.style.height = `${nextHeight}px`;
   }, [draft]);
 
-  const addImageFiles = async (files: Iterable<File>) => {
-    if (readOnly) return;
-    const existingBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
-    const { attachments, errors } = await filesToImageAttachments(files, existingBytes);
-    if (attachments.length > 0) {
-      setImages((prev) => [...prev, ...attachments]);
-    }
-    if (errors.length > 0) {
-      onToast(errors[0], 'warning');
-    }
-  };
+  const addDroppedFiles = useCallback(
+    async (files: Iterable<File>) => {
+      if (readOnly) return;
+      const existingImgBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
+      const existingTextBytes = fileAttachments.reduce((acc, f) => acc + f.size, 0);
+      const { images: nextImgs, files: nextFiles, errors } = await filesToMixedAttachments(
+        files,
+        existingImgBytes,
+        existingTextBytes,
+      );
+      if (nextImgs.length > 0) {
+        setImages((prev) => [...prev, ...nextImgs]);
+      }
+      if (nextFiles.length > 0) {
+        setFileAttachments((prev) => [...prev, ...nextFiles]);
+      }
+      if (errors.length > 0) {
+        onToast(errors[0], 'warning');
+      }
+    },
+    [readOnly, images, fileAttachments, onToast],
+  );
+
+  useEffect(() => {
+    if (!externalDroppedFiles || externalDroppedFiles.files.length === 0) return;
+    void addDroppedFiles(externalDroppedFiles.files);
+  }, [externalDroppedFiles]);
 
   const handleDraftChange = (next: string) => {
     setDraft(next);
@@ -1125,7 +1151,8 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
 
   const handleSubmit = () => {
     const refPrefix = composerRefs.length > 0 ? composerRefs.map((r) => `@${r}`).join(' ') + '\n' : '';
-    const full = (refPrefix + draft).trim();
+    const fileBlock = formatFileAttachmentsBlock(fileAttachments);
+    const full = [refPrefix + draft, fileBlock].map((s) => s.trim()).filter(Boolean).join('\n\n');
     const imagesPayload: ImagePayload[] | undefined =
       images.length > 0 ? images.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
     if ((!full && !imagesPayload) || readOnly) return;
@@ -1133,16 +1160,17 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     window.clearTimeout(syncTimerRef.current);
     setDraft('');
     setImages([]);
+    setFileAttachments([]);
     setSlashForceOpen(false);
     setMentionFiles([]);
     onSyncDraft('');
 
-    if (!imagesPayload && /^\/new$/i.test(full) && onNewSession) {
+    if (!imagesPayload && fileAttachments.length === 0 && /^\/new$/i.test(full) && onNewSession) {
       onNewSession();
       return;
     }
 
-    if (!running && !imagesPayload && /^\/compact(?:\s+.*)?$/i.test(full)) {
+    if (!running && !imagesPayload && fileAttachments.length === 0 && /^\/compact(?:\s+.*)?$/i.test(full)) {
       const instructions = full.replace(/^\/compact\s*/i, '').trim();
       onCompact(instructions || undefined);
       return;
@@ -1159,7 +1187,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     }
   };
 
-  const hasContent = Boolean(draft.trim() || composerRefs.length > 0 || images.length > 0);
+  const hasContent = Boolean(draft.trim() || composerRefs.length > 0 || images.length > 0 || fileAttachments.length > 0);
 
   return (
     <div
@@ -1167,7 +1195,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
       data-drag-over={String(dragOver)}
       onDragOver={(e) => {
         if (readOnly) return;
-        if (e.dataTransfer?.types?.includes('Files')) {
+        if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
           e.preventDefault();
           setDragOver(true);
         }
@@ -1177,25 +1205,19 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           setDragOver(false);
         }
       }}
-      onDrop={(e) => {
+      onDrop={() => {
         setDragOver(false);
-        if (readOnly) return;
-        const files = extractClipboardImages(e.dataTransfer);
-        if (files.length > 0) {
-          e.preventDefault();
-          void addImageFiles(files);
-        }
       }}
     >
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
+        accept="image/png,image/jpeg,image/webp,image/gif,text/*,.md,.json,.yaml,.yml,.toml,.log,.diff,.patch,.go,.ts,.tsx,.js,.jsx,.py,.rs,.c,.h,.cpp,.java,.sh,.sql,.html,.css"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
           const files = e.target.files ? Array.from(e.target.files) : [];
-          if (files.length > 0) void addImageFiles(files);
+          if (files.length > 0) void addDroppedFiles(files);
           e.target.value = '';
         }}
       />
@@ -1297,11 +1319,13 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
         </div>
       )}
 
-      {images.length > 0 && (
+      {(images.length > 0 || fileAttachments.length > 0) && (
         <div style={{ padding: '0 14px' }}>
           <ImageAttachmentsBar
             attachments={images}
             onRemove={(id) => setImages((prev) => prev.filter((x) => x.id !== id))}
+            files={fileAttachments}
+            onRemoveFile={(id) => setFileAttachments((prev) => prev.filter((f) => f.id !== id))}
           />
         </div>
       )}
@@ -1328,7 +1352,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             if (!e.clipboardData?.getData('text/plain')) {
               e.preventDefault();
             }
-            void addImageFiles(files);
+            void addDroppedFiles(files);
           }
         }}
         onKeyDown={(e) => {
@@ -1582,6 +1606,9 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCursor, setSearchCursor] = useState(0);
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [windowDragOver, setWindowDragOver] = useState(false);
+  const [droppedBatch, setDroppedBatch] = useState<{ seq: number; files: File[] } | null>(null);
+  const droppedSeqRef = useRef(0);
   const [localDraft, setLocalDraft] = useState<ExternalDraftUpdate | null>(null);
   const localDraftSeqRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1818,7 +1845,39 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   const checksBusyNow = checksEnabledNow && Boolean(session.checksBusy || session.checks?.busy);
 
   return (
-    <div className={styles.chatWrap}>
+    <div
+      className={styles.chatWrap}
+      onDragOver={(e) => {
+        if (session.readOnly) return;
+        if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+          e.preventDefault();
+          setWindowDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setWindowDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        setWindowDragOver(false);
+        if (session.readOnly) return;
+        const files = extractDroppedFiles(e.dataTransfer);
+        if (files.length > 0) {
+          e.preventDefault();
+          droppedSeqRef.current += 1;
+          setDroppedBatch({ seq: droppedSeqRef.current, files });
+        }
+      }}
+    >
+      {windowDragOver && (
+        <div className={styles.dropOverlay} role="status" aria-live="polite">
+          <div className={styles.dropOverlayBox}>
+            <span className={styles.dropOverlayTitle}>Drop files to attach</span>
+            <span className={styles.dropOverlaySub}>Images (PNG, JPEG, WebP, GIF) or text/code files</span>
+          </div>
+        </div>
+      )}
       {/* 40px hairline-aligned header */}
       <div className={styles.chatHeader}>
         <div className={styles.breadcrumb}>
@@ -2135,6 +2194,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             onOpenHostModal={onOpenHostModal}
             onWorkflowAction={onWorkflowAction}
             onToast={onToast}
+            externalDroppedFiles={droppedBatch}
           />
 
           <ExtensionUIDock ui={session.ui} placement="belowEditor" onRespond={onUIResponse} />

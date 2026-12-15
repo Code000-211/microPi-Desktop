@@ -283,6 +283,29 @@ describe('ChatView interleaved thinking and tool timeline', () => {
     expect(screen.getByText(/Let me read the file first\./)).toBeInTheDocument();
     expect(screen.queryByText(/Now editing goalCompleteTool\./)).not.toBeInTheDocument();
   });
+
+  it('attaches text files dropped anywhere on the chat window and includes them on send', async () => {
+    const onSend = vi.fn();
+    renderChat(makeSession(), { onSend });
+    const textarea = screen.getByPlaceholderText(/Describe a task/);
+    const chatWrap = textarea.closest('[class*="chatWrap"]') as HTMLElement;
+    expect(chatWrap).toBeTruthy();
+
+    const logFile = new File(['panic: nil pointer'], 'error.log', { type: '' });
+    fireEvent.dragOver(chatWrap, { dataTransfer: { types: ['Files'] } });
+    expect(screen.getByText('Drop files to attach')).toBeInTheDocument();
+
+    fireEvent.drop(chatWrap, { dataTransfer: { types: ['Files'], files: [logFile], items: [] } });
+    expect(await screen.findByText('error.log')).toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: 'Please inspect this' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0]).toContain('Please inspect this');
+    expect(onSend.mock.calls[0][0]).toContain('<attached_file name="error.log">');
+    expect(onSend.mock.calls[0][0]).toContain('panic: nil pointer');
+  });
 });
 
 

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractClipboardImages,
+  extractDroppedFiles,
   filesToImageAttachments,
+  filesToMixedAttachments,
+  formatFileAttachmentsBlock,
   MAX_IMAGE_FILE_BYTES,
 } from './images';
 
@@ -60,5 +63,33 @@ describe('images helpers', () => {
     expect(fromFiles).toEqual([png]);
 
     expect(extractClipboardImages(null)).toEqual([]);
+  });
+
+  it('accepts mixed images (with empty MIME fallback) and text/code files, rejecting unknown binaries', async () => {
+    const pngEmptyMime = new File([new Uint8Array([137, 80, 78, 71])], 'screen.PNG', { type: '' });
+    const goFile = new File(['package main\nfunc main() {}\n'], 'main.go', { type: '' });
+    const binFile = new File([new Uint8Array([0, 1, 2, 3])], 'archive.bin', { type: 'application/octet-stream' });
+
+    const res = await filesToMixedAttachments([pngEmptyMime, goFile, binFile]);
+    expect(res.images).toHaveLength(1);
+    expect(res.images[0].mimeType).toBe('image/png');
+    expect(res.files).toHaveLength(1);
+    expect(res.files[0].name).toBe('main.go');
+    expect(res.files[0].content).toContain('package main');
+    expect(res.errors).toHaveLength(1);
+    expect(res.errors[0]).toContain('archive.bin');
+
+    const block = formatFileAttachmentsBlock(res.files);
+    expect(block).toBe('<attached_file name="main.go">\npackage main\nfunc main() {}\n\n</attached_file>');
+  });
+
+  it('extracts all dropped files regardless of MIME type', () => {
+    const log = new File(['err'], 'app.log', { type: '' });
+    const png = new File(['x'], 'shot.png', { type: 'image/png' });
+    const dropped = extractDroppedFiles({
+      files: [log, png],
+      items: [],
+    } as unknown as DataTransfer);
+    expect(dropped).toEqual([log, png]);
   });
 });

@@ -85,6 +85,13 @@ export interface ImageAttachment extends ImagePayload {
   previewUrl: string;
 }
 
+export interface FileAttachment {
+  id: string;
+  name: string;
+  size: number;
+  content: string;
+}
+
 export interface FSDirEntry {
   name: string;
   path: string;

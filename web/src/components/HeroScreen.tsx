@@ -1,6 +1,11 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { extractClipboardImages, filesToImageAttachments } from '../lib/images';
-import type { ImageAttachment, ImagePayload, ModelSummary, SessionSummary, Workspace } from '../lib/types';
+import {
+  extractClipboardImages,
+  extractDroppedFiles,
+  filesToMixedAttachments,
+  formatFileAttachmentsBlock,
+} from '../lib/images';
+import type { FileAttachment, ImageAttachment, ImagePayload, ModelSummary, SessionSummary, Workspace } from '../lib/types';
 import { ArrowUpIcon, ImageIcon, PlusIcon } from './Icons';
 import { ImageAttachmentsBar } from './ImageAttachmentsBar';
 import { ModelPicker, type SelectedModelRef } from './ModelPicker';
@@ -71,6 +76,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
 }) => {
   const [draft, setDraft] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -82,11 +88,19 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
     onSelectThinking(next);
   };
 
-  const addImageFiles = async (files: Iterable<File>) => {
-    const existingBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
-    const { attachments, errors } = await filesToImageAttachments(files, existingBytes);
-    if (attachments.length > 0) {
-      setImages((prev) => [...prev, ...attachments]);
+  const addDroppedFiles = async (files: Iterable<File>) => {
+    const existingImgBytes = images.reduce((acc, img) => acc + Math.ceil((img.data.length * 3) / 4), 0);
+    const existingTextBytes = fileAttachments.reduce((acc, f) => acc + f.size, 0);
+    const { images: nextImgs, files: nextFiles, errors } = await filesToMixedAttachments(
+      files,
+      existingImgBytes,
+      existingTextBytes,
+    );
+    if (nextImgs.length > 0) {
+      setImages((prev) => [...prev, ...nextImgs]);
+    }
+    if (nextFiles.length > 0) {
+      setFileAttachments((prev) => [...prev, ...nextFiles]);
     }
     if (errors.length > 0) {
       onToast(errors[0], 'warning');
@@ -165,19 +179,52 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
   };
 
   const submit = () => {
-    const text = draft.trim();
+    const fileBlock = formatFileAttachmentsBlock(fileAttachments);
+    const parts = [draft.trim(), fileBlock].filter(Boolean);
+    const text = parts.join('\n\n');
     if ((!text && images.length === 0) || busy) return;
     const payloadImages: ImagePayload[] | undefined =
       images.length > 0 ? images.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
     setDraft('');
     setImages([]);
+    setFileAttachments([]);
     onStartSession(text, payloadImages);
   };
 
   const topRecent = recentSessions.slice(0, 3);
 
   return (
-    <div className={styles.heroWrap} onClick={handleBackgroundClick}>
+    <div
+      className={styles.heroWrap}
+      onClick={handleBackgroundClick}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+          e.preventDefault();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        setDragOver(false);
+        const dropped = extractDroppedFiles(e.dataTransfer);
+        if (dropped.length > 0) {
+          e.preventDefault();
+          void addDroppedFiles(dropped);
+        }
+      }}
+    >
+      {dragOver && (
+        <div className={styles.dropOverlay} role="status" aria-live="polite">
+          <div className={styles.dropOverlayBox}>
+            <span className={styles.dropOverlayTitle}>Drop files to attach</span>
+            <span className={styles.dropOverlaySub}>Images (PNG, JPEG, WebP, GIF) or text/code files</span>
+          </div>
+        </div>
+      )}
       <canvas ref={canvasRef} className={styles.heroCanvas} />
       <div className={styles.heroInner}>
         <div className={styles.heroTitleRow}>
@@ -215,23 +262,12 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
           className={styles.composerCard}
           data-composer-card
           style={dragOver ? { boxShadow: '0 0 0 1.5px var(--accent), var(--elevation-composer)' } : undefined}
-          onDragOver={(e) => {
-            if (Array.from(e.dataTransfer.types).includes('Files')) {
-              e.preventDefault();
-              setDragOver(true);
-            }
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            const dropped = extractClipboardImages(e.dataTransfer);
-            if (dropped.length > 0) void addImageFiles(dropped);
-          }}
         >
           <ImageAttachmentsBar
             attachments={images}
             onRemove={(id) => setImages((prev) => prev.filter((img) => img.id !== id))}
+            files={fileAttachments}
+            onRemoveFile={(id) => setFileAttachments((prev) => prev.filter((f) => f.id !== id))}
           />
           <textarea
             className={styles.textarea}
@@ -240,7 +276,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
             value={draft}
             placeholder={
               workspace
-                ? `Describe a task for ${workspace.name} (or paste a screenshot)…`
+                ? `Describe a task for ${workspace.name} (or drop/paste files)…`
                 : 'Select a workspace above, then describe a task…'
             }
             onChange={(e) => setDraft(e.target.value)}
@@ -248,7 +284,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
               const pasted = extractClipboardImages(e.clipboardData);
               if (pasted.length > 0) {
                 e.preventDefault();
-                void addImageFiles(pasted);
+                void addDroppedFiles(pasted);
               }
             }}
             onKeyDown={(e) => {
@@ -261,12 +297,12 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp,image/gif,text/*,.md,.json,.yaml,.yml,.toml,.log,.diff,.patch,.go,.ts,.tsx,.js,.jsx,.py,.rs,.c,.h,.cpp,.java,.sh,.sql,.html,.css"
             multiple
             style={{ display: 'none' }}
             onChange={(e) => {
               if (e.target.files?.length) {
-                void addImageFiles(e.target.files);
+                void addDroppedFiles(e.target.files);
                 e.target.value = '';
               }
             }}
@@ -289,8 +325,8 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
               <button
                 type="button"
                 className="dsh-icon-btn"
-                title="Attach image (PNG, JPEG, WebP, GIF)"
-                aria-label="Attach image"
+                title="Attach image or file (PNG, JPEG, WebP, GIF, text/code)"
+                aria-label="Attach image or file"
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ImageIcon size={14} />
@@ -320,7 +356,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
               <button
                 type="button"
                 className={styles.sendBtn}
-                disabled={(!draft.trim() && images.length === 0) || busy}
+                disabled={(!draft.trim() && images.length === 0 && fileAttachments.length === 0) || busy}
                 title="Start session (Enter)"
                 onClick={submit}
               >

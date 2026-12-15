@@ -1,17 +1,27 @@
 import React from 'react';
-import type { ImageAttachment } from '../lib/types';
-import { CloseIcon } from './Icons';
+import type { FileAttachment, ImageAttachment } from '../lib/types';
+import { CloseIcon, FileIcon } from './Icons';
 
 interface ImageAttachmentsBarProps {
   attachments: ImageAttachment[];
   onRemove: (id: string) => void;
+  files?: FileAttachment[];
+  onRemoveFile?: (id: string) => void;
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  return kb < 100 ? `${kb.toFixed(1)} KB` : `${Math.round(kb)} KB`;
 }
 
 export const ImageAttachmentsBar: React.FC<ImageAttachmentsBarProps> = ({
   attachments,
   onRemove,
+  files = [],
+  onRemoveFile,
 }) => {
-  if (attachments.length === 0) return null;
+  if (attachments.length === 0 && files.length === 0) return null;
   return (
     <div
       style={{
@@ -70,6 +80,58 @@ export const ImageAttachmentsBar: React.FC<ImageAttachmentsBarProps> = ({
           >
             <CloseIcon size={10} />
           </button>
+        </div>
+      ))}
+
+      {files.map((f) => (
+        <div
+          key={f.id}
+          style={{
+            position: 'relative',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '4px 6px 4px 8px',
+            borderRadius: 9,
+            border: '0.5px solid var(--border-l3)',
+            background: 'var(--bg-layer-2)',
+            maxWidth: 230,
+          }}
+        >
+          <span style={{ color: 'var(--ink-tertiary)', display: 'inline-flex', flex: 'none' }}>
+            <FileIcon size={13} />
+          </span>
+          <span
+            className="mono"
+            style={{
+              fontSize: 11,
+              color: 'var(--ink-secondary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={`${f.name} (${formatByteSize(f.size)})`}
+          >
+            {f.name}
+          </span>
+          <span
+            className="mono"
+            style={{ fontSize: 10, color: 'var(--ink-caption)', flex: 'none' }}
+          >
+            {formatByteSize(f.size)}
+          </span>
+          {onRemoveFile && (
+            <button
+              type="button"
+              className="dsh-icon-btn"
+              style={{ width: 18, height: 18, borderRadius: 5 }}
+              title="Remove file"
+              aria-label={`Remove ${f.name}`}
+              onClick={() => onRemoveFile(f.id)}
+            >
+              <CloseIcon size={10} />
+            </button>
+          )}
         </div>
       ))}
     </div>
