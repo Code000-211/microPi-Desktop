@@ -121,4 +121,35 @@ describe('Sidebar filter and session deletion', () => {
     const disabledDelete = screen.getByRole('menuitem', { name: 'Delete' });
     expect(disabledDelete).toBeDisabled();
   });
+
+  it('lets Shift-click skip the delete confirmation', () => {
+    const onDeleteSession = vi.fn();
+    render(
+      <Sidebar
+        workspaces={WORKSPACES}
+        worktrees={[]}
+        sessions={SESSIONS}
+        activeSessionId={null}
+        activeWorkspaceId="ws-1"
+        agentDir="/home/user/.micropi/agent"
+        onNewSession={vi.fn()}
+        onNewSessionInWorkspace={vi.fn()}
+        onSelectSession={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onRemoveWorkspace={vi.fn()}
+        onOpenWorkspaceHost={vi.fn()}
+        onOpenWorkspaceSettings={vi.fn()}
+        onUpdateSessionMeta={vi.fn()}
+        onRenameSession={vi.fn()}
+        onDeleteSession={onDeleteSession}
+        onOpenHostModal={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getAllByLabelText('Session options')[0]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }), { shiftKey: true });
+
+    expect(onDeleteSession).toHaveBeenCalledWith('sess-alpha');
+  });
 });

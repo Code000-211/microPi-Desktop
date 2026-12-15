@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
 import type { SessionSummary, Workspace, WorktreeLink } from '../lib/types';
 import {
   ArchiveIcon,
@@ -963,14 +964,14 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               menuSession.readOnly
                 ? 'Active in upi CLI — take over or close CLI first'
                 : confirmDeleteId === menuSession.id
-                  ? 'Click again to permanently delete'
-                  : 'Permanently delete session'
+                  ? `Click again to permanently delete · ${CONFIRM_BYPASS_HINT}`
+                  : `Permanently delete session · ${CONFIRM_BYPASS_HINT}`
             }
             className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
             style={menuSession.readOnly ? { opacity: 0.45, cursor: 'default' } : undefined}
-            onClick={() => {
+            onClick={(e) => {
               if (menuSession.readOnly) return;
-              if (confirmDeleteId !== menuSession.id) {
+              if (confirmDeleteId !== menuSession.id && !shiftBypassesConfirm(e)) {
                 setConfirmDeleteId(menuSession.id);
                 return;
               }

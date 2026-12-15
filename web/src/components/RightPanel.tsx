@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
+import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
 import { escapeHtml, highlightLineByPath } from '../lib/highlight';
 import { renderMarkdown } from '../lib/markdown';
 import { handleRenderedMarkdownClick } from '../lib/markdownActions';
@@ -922,8 +923,11 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         className="dsh-chip"
                         style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
                         disabled={gitBusy}
-                        title="Discard changes to this file"
-                        onClick={() => setConfirmDiscardPath(currentDiff.path)}
+                        title={`Discard changes to this file · ${CONFIRM_BYPASS_HINT}`}
+                        onClick={(e) => {
+                          if (shiftBypassesConfirm(e)) void runDiscard(currentDiff.path);
+                          else setConfirmDiscardPath(currentDiff.path);
+                        }}
                       >
                         <UndoIcon size={11} />
                         <span>Discard</span>

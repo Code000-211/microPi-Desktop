@@ -242,5 +242,61 @@ describe('RightPanel polish: split diff, git log, branch switcher, and multi-fil
     fireEvent.click(screen.getByRole('button', { name: '/swarm' }));
     expect(onSendCommand).toHaveBeenCalledWith('/swarm ');
   });
+
+  it('requires confirmation before discarding changes, but Shift-click skips it', async () => {
+    const discardSpy = vi.spyOn(api, 'gitDiscard').mockResolvedValue({ discarded: ['main.go'] });
+    const onToast = vi.fn();
+
+    render(
+      <RightPanel
+        sessionId="s-1"
+        workspaceId="ws-1"
+        cwd="/tmp/repo"
+        isGitRepo={true}
+        activeTab="diff"
+        theme="dark"
+        diffFiles={[
+          {
+            path: 'main.go',
+            status: 'M',
+            added: 1,
+            removed: 1,
+            staged: false,
+            unstaged: true,
+            patch: '@@ -1 +1 @@\n-oldLine()\n+newLine()\n',
+          },
+        ]}
+        jobs={[]}
+        checksEnabled={false}
+        checksBusy={false}
+        selectedFile={null}
+        onSelectTab={vi.fn()}
+        onClose={vi.fn()}
+        onRefreshDiff={vi.fn()}
+        onInsertRef={vi.fn()}
+        onKillJob={vi.fn()}
+        onMessageJob={vi.fn()}
+        onWorkflowAction={vi.fn()}
+        onSendCommand={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+
+    // Plain click only arms the confirmation and does not discard yet
+    fireEvent.click(await screen.findByRole('button', { name: /Discard/ }));
+    expect(screen.getByRole('button', { name: 'Confirm discard?' })).toBeInTheDocument();
+    expect(discardSpy).not.toHaveBeenCalled();
+
+    // Shift-click runs the discard immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: /Discard/ }), { shiftKey: true });
+    await waitFor(() => {
+      expect(discardSpy).toHaveBeenCalledWith('ws-1', ['main.go'], undefined);
+    });
+    expect(screen.queryByRole('button', { name: 'Confirm discard?' })).not.toBeInTheDocument();
+    expect(onToast).toHaveBeenCalledWith('Discarded main.go');
+
+    discardSpy.mockRestore();
+  });
 });
 
