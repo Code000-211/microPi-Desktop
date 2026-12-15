@@ -48,6 +48,7 @@ type Server struct {
 	locker                *SessionLocker
 	hub                   *SessionHub
 	sshTunnels            *SSHTunnelManager
+	oauthFlows            *oauthFlowManager
 	settingsMu            sync.Mutex
 	updateMu              sync.Mutex
 	updateCacheMu         sync.Mutex
@@ -94,6 +95,7 @@ func NewServer(opts Options) (*Server, error) {
 		mux:           http.NewServeMux(),
 		allowedHosts:  map[string]bool{},
 	}
+	s.oauthFlows = newOAuthFlowManager(s.authFilePath)
 	for _, host := range opts.AllowedHosts {
 		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
 			s.allowedHosts[host] = true
@@ -112,6 +114,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Close cleanly shuts down all open sessions, SSH tunnels, and advisory session locks.
 func (s *Server) Close() {
+	if s.oauthFlows != nil {
+		s.oauthFlows.Close()
+	}
 	if s.sshTunnels != nil {
 		s.sshTunnels.Close()
 	}
@@ -212,6 +217,10 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("GET /api/auth/providers", s.handleAuthProvidersGet)
 	s.mux.HandleFunc("PUT /api/auth/providers/{provider}", s.handleAuthProviderPut)
 	s.mux.HandleFunc("DELETE /api/auth/providers/{provider}", s.handleAuthProviderDelete)
+	s.mux.HandleFunc("POST /api/auth/oauth/start", s.handleOAuthStart)
+	s.mux.HandleFunc("GET /api/auth/oauth/{id}", s.handleOAuthGet)
+	s.mux.HandleFunc("POST /api/auth/oauth/{id}/respond", s.handleOAuthRespond)
+	s.mux.HandleFunc("DELETE /api/auth/oauth/{id}", s.handleOAuthCancel)
 	s.mux.HandleFunc("GET /api/models", s.handleModelsGet)
 	s.mux.HandleFunc("GET /api/providers/custom", s.handleCustomProvidersList)
 	s.mux.HandleFunc("PUT /api/providers/custom/{id}", s.handleCustomProviderPut)

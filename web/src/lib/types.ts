@@ -499,10 +499,35 @@ export interface PackageUpdate {
 
 export interface ProviderAuthStatus {
   provider: string;
+  name?: string;
   configured: boolean;
   kind?: string;
   source?: string;
   envConfigured?: boolean;
+  oauthSupported?: boolean;
+}
+
+export interface OAuthSelectOption {
+  id: string;
+  label: string;
+}
+
+export interface OAuthFlowSnapshot {
+  id: string;
+  provider: string;
+  providerName: string;
+  status: 'running' | 'waiting_input' | 'succeeded' | 'failed' | 'cancelled';
+  progress?: string;
+  error?: string;
+  authUrl?: string;
+  instructions?: string;
+  deviceCode?: string;
+  verificationUri?: string;
+  pendingKind?: 'select' | 'prompt' | 'manual_code';
+  pendingMessage?: string;
+  pendingPlaceholder?: string;
+  allowEmpty?: boolean;
+  options?: OAuthSelectOption[];
 }
 
 export interface CustomModelConfig {

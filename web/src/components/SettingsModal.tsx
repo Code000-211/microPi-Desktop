@@ -658,11 +658,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                     >
                       <option value="">Automatic (microPi)</option>
-                      {[...models]
-                        .sort((a, b) => Number(b.available) - Number(a.available))
+                      {models
+                        .filter(
+                          (m) =>
+                            m.available ||
+                            (defaultProvider === m.provider && defaultModel === m.id),
+                        )
+                        .sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name))
                         .map((m) => (
                           <option key={`${m.provider}/${m.id}`} value={`${m.provider}/${m.id}`}>
-                            {m.available ? '● ' : ''}{m.name} ({m.provider})
+                            {m.name} ({m.provider})
                           </option>
                         ))}
                     </select>

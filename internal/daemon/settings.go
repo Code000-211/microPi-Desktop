@@ -333,11 +333,13 @@ func (s *Server) handlePromptsPut(w http.ResponseWriter, r *http.Request) {
 // ProviderAuthStatus reports whether a cloud provider has stored or env credentials
 // without ever exposing secret values.
 type ProviderAuthStatus struct {
-	Provider      string `json:"provider"`
-	Configured    bool   `json:"configured"`
-	Kind          string `json:"kind,omitempty"`
-	Source        string `json:"source,omitempty"`
-	EnvConfigured bool   `json:"envConfigured,omitempty"`
+	Provider       string `json:"provider"`
+	Name           string `json:"name,omitempty"`
+	Configured     bool   `json:"configured"`
+	Kind           string `json:"kind,omitempty"`
+	Source         string `json:"source,omitempty"`
+	EnvConfigured  bool   `json:"envConfigured,omitempty"`
+	OAuthSupported bool   `json:"oauthSupported,omitempty"`
 }
 
 var wellKnownCloudProviders = []string{
@@ -361,12 +363,26 @@ func (s *Server) listAuthProviders(ctx context.Context) ([]ProviderAuthStatus, e
 	if err != nil {
 		return nil, err
 	}
+	oauthProviders := ai.GetOAuthProviders()
+	oauthByID := make(map[string]ai.OAuthProviderInterface, len(oauthProviders))
+	for _, op := range oauthProviders {
+		if op != nil && strings.TrimSpace(op.ID()) != "" {
+			oauthByID[op.ID()] = op
+		}
+	}
+
 	storedByID := make(map[string]ai.CredentialType, len(stored))
-	seen := make(map[string]bool, len(wellKnownCloudProviders)+len(stored))
-	ids := make([]string, 0, len(wellKnownCloudProviders)+len(stored))
+	seen := make(map[string]bool, len(wellKnownCloudProviders)+len(oauthByID)+len(stored))
+	ids := make([]string, 0, len(wellKnownCloudProviders)+len(oauthByID)+len(stored))
 	for _, id := range wellKnownCloudProviders {
 		seen[id] = true
 		ids = append(ids, id)
+	}
+	for id := range oauthByID {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
 	}
 	for _, info := range stored {
 		storedByID[info.ProviderID] = info.Type
@@ -377,6 +393,12 @@ func (s *Server) listAuthProviders(ctx context.Context) ([]ProviderAuthStatus, e
 	}
 	out := make([]ProviderAuthStatus, 0, len(ids))
 	for _, id := range ids {
+		op := oauthByID[id]
+		oauthSupported := op != nil
+		name := ""
+		if op != nil {
+			name = strings.TrimSpace(op.Name())
+		}
 		envConfigured := ai.GetEnvAPIKey(id, nil) != ""
 		if credType, ok := storedByID[id]; ok {
 			kind := string(credType)
@@ -384,27 +406,33 @@ func (s *Server) listAuthProviders(ctx context.Context) ([]ProviderAuthStatus, e
 				kind = string(ai.CredentialAPIKey)
 			}
 			out = append(out, ProviderAuthStatus{
-				Provider:      id,
-				Configured:    true,
-				Kind:          kind,
-				Source:        string(ai.AuthSourceStored),
-				EnvConfigured: envConfigured,
+				Provider:       id,
+				Name:           name,
+				Configured:     true,
+				Kind:           kind,
+				Source:         string(ai.AuthSourceStored),
+				EnvConfigured:  envConfigured,
+				OAuthSupported: oauthSupported,
 			})
 			continue
 		}
 		if envConfigured {
 			out = append(out, ProviderAuthStatus{
-				Provider:      id,
-				Configured:    true,
-				Kind:          "env",
-				Source:        string(ai.AuthSourceEnvironment),
-				EnvConfigured: true,
+				Provider:       id,
+				Name:           name,
+				Configured:     true,
+				Kind:           "env",
+				Source:         string(ai.AuthSourceEnvironment),
+				EnvConfigured:  true,
+				OAuthSupported: oauthSupported,
 			})
 			continue
 		}
 		out = append(out, ProviderAuthStatus{
-			Provider:   id,
-			Configured: false,
+			Provider:       id,
+			Name:           name,
+			Configured:     false,
+			OAuthSupported: oauthSupported,
 		})
 	}
 	slices.SortFunc(out, func(a, b ProviderAuthStatus) int { return strings.Compare(a.Provider, b.Provider) })

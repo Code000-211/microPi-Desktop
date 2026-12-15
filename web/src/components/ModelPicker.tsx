@@ -73,6 +73,8 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
     return matched?.name || model.name || model.id || 'Select model';
   }, [model, models]);
 
+  const availableModels = useMemo(() => models.filter((m) => m.available), [models]);
+
   const filteredModels = useMemo(() => {
     if (!open) return [];
     const tokens = filter
@@ -82,21 +84,19 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
       .filter(Boolean);
     const list =
       tokens.length > 0
-        ? models.filter((m) => {
+        ? availableModels.filter((m) => {
             const hay = `${m.provider} ${m.id} ${m.name}`.toLowerCase();
             return tokens.every((tok) => hay.includes(tok));
           })
-        : models;
+        : availableModels;
     return [...list]
       .sort((a, b) => {
-        const availDiff = Number(b.available) - Number(a.available);
-        if (availDiff !== 0) return availDiff;
         const provDiff = a.provider.localeCompare(b.provider);
         if (provDiff !== 0) return provDiff;
         return a.name.localeCompare(b.name);
       })
       .slice(0, 80);
-  }, [models, filter, open]);
+  }, [availableModels, filter, open]);
 
   useEffect(() => {
     setFocusIdx(0);
@@ -154,9 +154,9 @@ export const ModelPicker: React.FC<ModelPickerProps> = memo(({
           <div className={`${styles.popoverList} dsh-scroll`}>
             {loading && models.length === 0 ? (
               <div className={styles.popoverEmpty}>Loading models…</div>
-            ) : models.length === 0 ? (
+            ) : availableModels.length === 0 ? (
               <div className={styles.popoverEmpty}>
-                <span>No models found.</span>
+                <span>No signed-in providers yet.</span>
                 {onReload && (
                   <button
                     type="button"

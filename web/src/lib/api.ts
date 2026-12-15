@@ -20,6 +20,7 @@ import type {
   PiCatalogHit,
   ProjectSearchHit,
   PromptsPayload,
+  OAuthFlowSnapshot,
   ProviderAuthStatus,
   ProviderProbeResult,
   ReloadSummary,
@@ -499,6 +500,16 @@ export const api = {
       'DELETE',
       `/api/auth/providers/${encodeURIComponent(provider)}`,
     ),
+  startOAuth: (provider: string) =>
+    request<OAuthFlowSnapshot>('POST', '/api/auth/oauth/start', { provider }),
+  getOAuthFlow: (id: string) =>
+    request<OAuthFlowSnapshot>('GET', `/api/auth/oauth/${encodeURIComponent(id)}`),
+  respondOAuthFlow: (id: string, value: string) =>
+    request<OAuthFlowSnapshot>('POST', `/api/auth/oauth/${encodeURIComponent(id)}/respond`, {
+      value,
+    }),
+  cancelOAuthFlow: (id: string) =>
+    request<{ cancelled: boolean }>('DELETE', `/api/auth/oauth/${encodeURIComponent(id)}`),
   getModels: (cwd?: string) => {
     const q = cwd ? `?cwd=${encodeURIComponent(cwd)}` : '';
     return request<{ models: ModelSummary[] }>('GET', `/api/models${q}`);
