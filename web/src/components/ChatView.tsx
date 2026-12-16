@@ -1831,8 +1831,6 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         ? Math.max(0, Math.min(100, (tokensUsed / contextWin) * 100))
         : undefined;
   const sessionCost = session.stats?.cost;
-  const wf = session.workflow;
-  const hasWorkflowActivity = Boolean(wf?.activeMode || wf?.deepReasoning);
 
   const lastSettled = settledTurns[settledTurns.length - 1];
   const retryableTurn =
@@ -2078,77 +2076,6 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         )}
         <div className={styles.composerInner}>
           <ExtensionUIDock ui={session.ui} placement="aboveEditor" onRespond={onUIResponse} />
-
-          {hasWorkflowActivity && wf && (
-            <div className={styles.workflowStrip}>
-              <div className={styles.workflowPills}>
-                {wf.activeMode === 'plan' && (
-                  <span className={styles.modePill}>
-                    {wf.plan?.executing
-                      ? 'Plan running'
-                      : wf.plan?.awaitApprove
-                        ? 'Plan ready'
-                        : 'Plan (read-only)'}
-                  </span>
-                )}
-                {wf.activeMode === 'goal' && (
-                  <span className={styles.modePill}>
-                    Goal {wf.goal ? `${wf.goal.round}/${wf.goal.maxRounds}` : ''}
-                  </span>
-                )}
-                {wf.activeMode === 'teamwork' && (
-                  <span className={styles.modePill}>
-                    Teamwork{wf.teamwork?.orchestratorId ? ` · ${wf.teamwork.orchestratorId}` : ''}
-                  </span>
-                )}
-                {wf.activeMode === 'grill' && <span className={styles.modePill}>Grill-Me</span>}
-                {wf.deepReasoning && (
-                  <span className={styles.modePill}>
-                    Deep{wf.deepPhase ? `: ${wf.deepPhase}` : ''}
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                {wf.activeMode === 'plan' && wf.plan?.awaitApprove && (
-                  <button
-                    type="button"
-                    className="dsh-primary-btn"
-                    style={{ height: 22, fontSize: 11, padding: '0 8px' }}
-                    onClick={() => onWorkflowAction('plan_approve')}
-                  >
-                    Approve plan
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="dsh-chip"
-                  style={{ height: 22, fontSize: 11 }}
-                  onClick={() => onOpenRight(wf.activeMode === 'teamwork' ? 'jobs' : 'workflow')}
-                >
-                  Details
-                </button>
-                {wf.activeMode && (
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                    onClick={() => {
-                      const stopMap: Record<string, string> = {
-                        plan: 'plan_exit',
-                        goal: 'goal_stop',
-                        teamwork: 'teamwork_stop',
-                        grill: 'grill_stop',
-                      };
-                      const act = stopMap[wf.activeMode ?? ''];
-                      if (act) onWorkflowAction(act);
-                    }}
-                  >
-                    Stop
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
 
           {(queuedSteering.length > 0 || queuedFollowUp.length > 0) && (
             <div className={styles.queueStrip}>
