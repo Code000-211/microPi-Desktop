@@ -212,12 +212,11 @@ describe('RightPanel polish: split diff, git log, branch switcher, and multi-fil
       />,
     );
 
-    // Plan -> As /swarm button
-    fireEvent.click(screen.getByRole('button', { name: 'As /swarm' }));
-    expect(onWorkflowAction).toHaveBeenCalledWith('plan_execute_swarm');
+    // Variant 2B selects Swarm sub-tab first (activeMode: 'swarm')
+    expect(screen.getByText('Audit backend packages')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'As /swarm' })).not.toBeInTheDocument();
 
     // Swarm header actions
-    expect(screen.getByText('Audit backend packages')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry Failed (1)' }));
     expect(onWorkflowAction).toHaveBeenCalledWith('swarm_retry_failed');
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -238,9 +237,111 @@ describe('RightPanel polish: split diff, git log, branch switcher, and multi-fil
     fireEvent.click(screen.getByRole('button', { name: 'Retry U2' }));
     expect(onWorkflowAction).toHaveBeenCalledWith('swarm_retry_failed', { unitId: 'U2' });
 
-    // Quick-start /swarm chip
-    fireEvent.click(screen.getByRole('button', { name: '/swarm' }));
+    // Interactive 3D mu-Bot card in Swarm stage -> clears filter and inspects U1
+    fireEvent.click(screen.getByRole('button', { name: /Inspect swarm worker U1/ }));
+    expect(screen.getByText('internal/jobs')).toBeInTheDocument();
+    expect(screen.getAllByText('Detailed findings for U1.').length).toBeGreaterThanOrEqual(2);
+
+    // Switch to Plan sub-tab -> As /swarm button
+    fireEvent.click(screen.getByRole('button', { name: /Plan/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'As /swarm' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('plan_execute_swarm');
+
+    // Open + Start workflow launcher -> /swarm tile
+    fireEvent.click(screen.getByRole('button', { name: 'Start workflow' }));
+    fireEvent.click(screen.getByRole('button', { name: /\/swarm/ }));
     expect(onSendCommand).toHaveBeenCalledWith('/swarm ');
+  });
+
+  it('tucks inactive Plan and Swarm into History (N), supports Plan Steps/Document/Fullscreen, and dismiss/restore', () => {
+    render(
+      <RightPanel
+        sessionId="s-hist"
+        workspaceId="ws-1"
+        cwd="/tmp/repo"
+        isGitRepo={true}
+        activeTab="workflow"
+        theme="dark"
+        diffFiles={[]}
+        jobs={[]}
+        workflow={{
+          activeMode: '',
+          deepReasoning: false,
+          plan: {
+            active: false,
+            executing: false,
+            awaitApprove: false,
+            title: 'Long saved plan',
+            markdown: '## Architecture\nDetailed specification document body.',
+            steps: Array.from({ length: 7 }, (_, i) => ({
+              step: i + 1,
+              text: `Step item ${i + 1}`,
+              completed: i < 2,
+            })),
+          },
+          swarm: {
+            active: false,
+            objective: 'Finished audit',
+            units: [
+              { id: 'U1', title: 'pkg/a', typeName: 'research', status: 'done' },
+            ],
+          },
+        }}
+        checksEnabled={true}
+        checksBusy={false}
+        selectedFile={null}
+        onSelectTab={vi.fn()}
+        onClose={vi.fn()}
+        onRefreshDiff={vi.fn()}
+        onInsertRef={vi.fn()}
+        onKillJob={vi.fn()}
+        onMessageJob={vi.fn()}
+        onWorkflowAction={vi.fn()}
+        onSendCommand={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Inactive workflows default into compact History (2) without dumping steps/markdown
+    expect(screen.getByRole('button', { name: /History \(2\)/ })).toBeInTheDocument();
+    expect(screen.getByText('Plan: Long saved plan')).toBeInTheDocument();
+    expect(screen.getByText('Finished audit')).toBeInTheDocument();
+    expect(screen.queryByText('1. Step item 1')).not.toBeInTheDocument();
+
+    // Quick Read opens Fullscreen Plan Reader modal directly from History
+    fireEvent.click(screen.getByRole('button', { name: 'Read' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('Detailed specification document body.');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Open Saved Plan inline -> shows first 5 steps, Show all 7 (+2), and Document toggle
+    const openButtons = screen.getAllByRole('button', { name: 'Open' });
+    fireEvent.click(openButtons[0]);
+    expect(screen.getByText('1. Step item 1')).toBeInTheDocument();
+    expect(screen.queryByText('7. Step item 7')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 7 (+2)' }));
+    expect(screen.getByText('7. Step item 7')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Document' }));
+    expect(screen.getByText('Detailed specification document body.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Return to History, dismiss items, Clear history, and Restore
+    fireEvent.click(screen.getByRole('button', { name: '← Back to History' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Plan: Long saved plan from history' }));
+    expect(screen.getByRole('button', { name: /History \(1\)/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history' }));
+    expect(screen.getByRole('button', { name: /History \(0\)/ })).toBeInTheDocument();
+    expect(screen.getByText('History cleared.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore (2)' }));
+    expect(screen.getByRole('button', { name: /History \(2\)/ })).toBeInTheDocument();
+    expect(screen.getByText('Plan: Long saved plan')).toBeInTheDocument();
   });
 
   it('requires confirmation before discarding changes, but Shift-click skips it', async () => {
