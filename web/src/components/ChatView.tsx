@@ -592,7 +592,12 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                   ))}
                 </div>
               )}
-              {turn.userText}
+              {turn.userText && (
+                <div className={styles.userPromptText}>
+                  <span className={styles.userPromptGlyph} aria-hidden="true">›</span>
+                  <span>{turn.userText}</span>
+                </div>
+              )}
             </div>
             {turn.userText && (
               <div className={styles.msgActions}>
