@@ -43,6 +43,7 @@ import {
 } from './Icons';
 import { ImageAttachmentsBar } from './ImageAttachmentsBar';
 import { ModelPicker } from './ModelPicker';
+import { WalkingPig } from './WalkingPig';
 import styles from './Chat.module.css';
 
 export interface ActiveToolState {
@@ -643,6 +644,11 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
                   : 'Thought';
               return (
                 <div key={item.id} className={styles.thinkingWrap}>
+                  {item.live && (
+                    <div className={styles.pigRow}>
+                      <WalkingPig />
+                    </div>
+                  )}
                   <button
                     type="button"
                     className={styles.thinkingToggle}
@@ -845,7 +851,8 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
           })}
 
           {turn.running && turn.items.length === 0 && (
-            <div className={styles.procRow}>
+            <div className={styles.pigRow}>
+              <WalkingPig />
               <span className="shimmer">{workingMessage || 'µPi is working…'}</span>
             </div>
           )}

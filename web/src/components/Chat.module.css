@@ -310,6 +310,43 @@
   color: var(--ink-tertiary);
 }
 
+.pigRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 2px 0;
+}
+
+.pigStage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 144px;
+  height: 36px;
+  overflow: hidden;
+  flex: none;
+  color: #f48fb1;
+  user-select: none;
+}
+
+:global([data-theme="light"]) .pigStage {
+  color: #d84b7a;
+}
+
+.pigMover {
+  display: inline-block;
+  will-change: transform;
+}
+
+.pigPre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.12;
+  white-space: pre;
+}
+
 .thinkingTitle {
   min-width: 0;
   overflow: hidden;
