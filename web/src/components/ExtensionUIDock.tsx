@@ -14,7 +14,11 @@ export const ExtensionUIDock: React.FC<ExtensionUIDockProps> = ({ ui, placement,
   if (!ui) return null;
 
   const widgets = Object.values(ui.widgets ?? {}).filter(
-    (w) => (w.placement || 'aboveEditor') === placement && !hiddenWidgets[w.key] && w.lines?.length > 0,
+    (w) =>
+      w.key !== 'micropi-pig' &&
+      (w.placement || 'aboveEditor') === placement &&
+      !hiddenWidgets[w.key] &&
+      w.lines?.length > 0,
   );
   const pending = placement === 'aboveEditor' ? (ui.pending ?? []) : [];
 
