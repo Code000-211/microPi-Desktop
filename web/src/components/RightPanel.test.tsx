@@ -298,5 +298,108 @@ describe('RightPanel polish: split diff, git log, branch switcher, and multi-fil
 
     discardSpy.mockRestore();
   });
+
+  it('renders Teamwork board with 3D mu-Bot stage, Nudge action, expandable tasks, and Shared Agent Board', () => {
+    const onWorkflowAction = vi.fn();
+
+    render(
+      <RightPanel
+        sessionId="s-2"
+        workspaceId="ws-1"
+        cwd="/tmp/repo"
+        isGitRepo={true}
+        activeTab="workflow"
+        theme="dark"
+        diffFiles={[]}
+        jobs={[
+          {
+            id: 'orch-1',
+            kind: 'subagent',
+            role: 'Team Orchestrator',
+            agentType: 'orchestrator',
+            command: '',
+            cwd: '/tmp/repo',
+            pid: 0,
+            startedAt: '2026-12-16T07:00:00Z',
+            backgroundedAt: '2026-12-16T07:00:00Z',
+            status: 'running',
+            stateDetail: 'Coordinating Wave 1',
+          },
+        ]}
+        workflow={{
+          activeMode: 'teamwork',
+          deepReasoning: false,
+          teamwork: {
+            active: true,
+            originalObjective: 'Build unified board end-to-end',
+            objective: 'Build unified board end-to-end',
+            orchestratorId: 'orch-1',
+            tasks: [
+              {
+                id: 'T1',
+                title: 'Backend board tools',
+                status: 'done',
+                role: 'implementer',
+                assignee: 'sub1',
+                notes: 'Merged cleanly',
+              },
+              {
+                id: 'T2',
+                title: 'Desktop 3D bot UI',
+                status: 'in_progress',
+                role: 'implementer',
+                assignee: 'sub2',
+              },
+            ],
+            boardNotes: [
+              {
+                id: 'N1',
+                kind: 'interface',
+                topic: 'BoardNote Schema',
+                body: 'Includes kind, topic, body, author, createdAt.',
+                author: 'sub1',
+                createdAt: '2026-12-16T07:01:00Z',
+              },
+            ],
+          },
+        }}
+        checksEnabled={false}
+        checksBusy={false}
+        selectedFile={null}
+        onSelectTab={vi.fn()}
+        onClose={vi.fn()}
+        onRefreshDiff={vi.fn()}
+        onInsertRef={vi.fn()}
+        onKillJob={vi.fn()}
+        onMessageJob={vi.fn()}
+        onWorkflowAction={onWorkflowAction}
+        onSendCommand={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // 3D mu-Bot stage + Nudge button
+    expect(screen.getByLabelText('Active teamwork agents')).toBeInTheDocument();
+    expect(screen.getByText('Team Orchestrator')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Nudge' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('teamwork_nudge');
+
+    // Expand T1 to reveal notes
+    fireEvent.click(screen.getByRole('button', { name: /Backend board tools/ }));
+    expect(screen.getByText('Merged cleanly')).toBeInTheDocument();
+
+    // Shared Agent Board is visible simultaneously and posts user notes
+    expect(screen.getByText('Shared Agent Board')).toBeInTheDocument();
+    expect(screen.getByText('BoardNote Schema')).toBeInTheDocument();
+    const input = screen.getByPlaceholderText('Post direction or note to agents…');
+    fireEvent.change(input, { target: { value: 'Prioritize tests first' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+    expect(onWorkflowAction).toHaveBeenCalledWith('board_post', {
+      kind: 'user',
+      topic: 'Direction',
+      body: 'Prioritize tests first',
+    });
+  });
 });
+
 

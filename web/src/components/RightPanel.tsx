@@ -5,6 +5,7 @@ import { escapeHtml, highlightLineByPath } from '../lib/highlight';
 import { renderMarkdown } from '../lib/markdown';
 import { handleRenderedMarkdownClick } from '../lib/markdownActions';
 import type {
+  BoardNote,
   ChecksSnapshot,
   DiffFile,
   FileNode,
@@ -17,6 +18,7 @@ import type {
   TranscriptEntry,
   WorkflowSnapshot,
 } from '../lib/types';
+import muBotImg from '../assets/mu-bot.png';
 import {
   CheckIcon,
   CloseIcon,
@@ -290,6 +292,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     setSwarmFilter('all');
     setExpandedSwarmUnits({});
     setSwarmSynthesisOpen(false);
+    setTeamFilter('all');
+    setExpandedTeamTasks({});
+    setBoardDraft('');
   }, [sessionId]);
 
   useEffect(() => {
@@ -616,6 +621,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const [expandedSwarmUnits, setExpandedSwarmUnits] = useState<Record<string, boolean>>({});
   const [expandedBashJobs, setExpandedBashJobs] = useState<Record<string, boolean>>({});
   const [swarmSynthesisOpen, setSwarmSynthesisOpen] = useState(false);
+  const [teamFilter, setTeamFilter] = useState<'all' | 'active' | 'review' | 'done'>('all');
+  const [expandedTeamTasks, setExpandedTeamTasks] = useState<Record<string, boolean>>({});
+  const [boardDraft, setBoardDraft] = useState('');
 
   const diagnostics = checks?.diagnostics ?? [];
   const checkErrors = diagnostics.filter((d) => d.severity === 'error').length;
@@ -1910,57 +1918,295 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               )}
 
               {/* Teamwork Shared Task Board Card */}
-              {workflow?.teamwork && (workflow.teamwork.active || (workflow.teamwork.tasks?.length ?? 0) > 0) && (
-                <div className={styles.wfCard}>
-                  <div className={styles.wfCardHead}>
-                    <span className={styles.wfTitle}>Teamwork Board</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {workflow.teamwork.orchestratorId && (
-                        <span className={styles.hubBadge}>{workflow.teamwork.orchestratorId}</span>
-                      )}
-                      {workflow.teamwork.active && (
-                        <button
-                          type="button"
-                          className="dsh-chip"
-                          style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                          onClick={() => onWorkflowAction('teamwork_stop')}
-                        >
-                          Stop team
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {workflow.teamwork.objective && (
-                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                      {workflow.teamwork.objective}
-                    </div>
-                  )}
-                  <div className={styles.wfList}>
-                    {(workflow.teamwork.tasks ?? []).length === 0 ? (
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                        Orchestrator is creating tasks on the board…
+              {workflow?.teamwork && (workflow.teamwork.active || (workflow.teamwork.tasks?.length ?? 0) > 0 || (workflow.teamwork.boardNotes?.length ?? 0) > 0) && (() => {
+                const tw = workflow.teamwork;
+                const tasks = tw.tasks ?? [];
+                const total = tasks.length;
+                const doneCount = tasks.filter((t) => t.status === 'done').length;
+                const activeCount = tasks.filter((t) => t.status === 'in_progress').length;
+                const reviewCount = tasks.filter((t) => t.status === 'review').length;
+                const blockedCount = tasks.filter((t) => t.status === 'blocked').length;
+                const pctDone = total > 0 ? (doneCount / total) * 100 : 0;
+                const pctActive = total > 0 ? ((activeCount + reviewCount) / total) * 100 : 0;
+                const pctBlocked = total > 0 ? (blockedCount / total) * 100 : 0;
+                const visibleTasks = tasks.filter((t) => {
+                  if (teamFilter === 'all') return true;
+                  if (teamFilter === 'active') return t.status === 'in_progress' || t.status === 'pending' || t.status === 'blocked';
+                  if (teamFilter === 'review') return t.status === 'review';
+                  return t.status === 'done';
+                });
+
+                const teamAgents = jobs.filter((j) => j.kind === 'subagent');
+                const botActors = teamAgents.length > 0
+                  ? teamAgents.map((j) => ({
+                      id: j.id,
+                      role: (j.agentType || j.role || 'worker').toLowerCase(),
+                      label: j.role || j.agentType || j.id,
+                      sub: j.stateDetail || j.status,
+                      state: j.status === 'running' ? 'working' : j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : 'idle',
+                    }))
+                  : tw.orchestratorId
+                    ? [{
+                        id: tw.orchestratorId,
+                        role: 'orchestrator',
+                        label: 'Orchestrator',
+                        sub: tw.active ? 'Coordinating team' : 'Stopped',
+                        state: tw.active ? 'working' : 'idle',
+                      }]
+                    : [];
+
+                const boardNotes: BoardNote[] = tw.boardNotes ?? [];
+                const submitTeamNote = (e: React.FormEvent) => {
+                  e.preventDefault();
+                  const body = boardDraft.trim();
+                  if (!body) return;
+                  onWorkflowAction('board_post', { kind: 'user', topic: 'Direction', body });
+                  setBoardDraft('');
+                };
+
+                return (
+                  <div className={styles.wfCard}>
+                    <div className={styles.wfCardHead}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span className={styles.wfTitle}>Teamwork Board</span>
+                        {tw.orchestratorId && (
+                          <span className={styles.hubBadge}>{tw.orchestratorId}</span>
+                        )}
                       </div>
-                    ) : (
-                      (workflow.teamwork.tasks ?? []).map((t) => (
-                        <div key={t.id} className={styles.wfRow}>
-                          <span className={styles.hubBadge}>{t.status}</span>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div>
-                              <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{t.id}</span>{' '}
-                              {t.title}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {tw.active && (
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ height: 22, fontSize: 11 }}
+                            title="Send wake-up nudge to Orchestrator"
+                            onClick={() => onWorkflowAction('teamwork_nudge')}
+                          >
+                            Nudge
+                          </button>
+                        )}
+                        {tw.active && (
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                            onClick={() => onWorkflowAction('teamwork_stop')}
+                          >
+                            Stop team
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(tw.originalObjective || tw.objective) && (
+                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                        {tw.originalObjective || tw.objective}
+                      </div>
+                    )}
+
+                    {/* 3D µ-Bot Live Agent Stage */}
+                    {botActors.length > 0 && (
+                      <div className={styles.botStage} aria-label="Active teamwork agents">
+                        {botActors.map((a) => (
+                          <div
+                            key={a.id}
+                            className={styles.botCard}
+                            data-role={a.role}
+                            data-status={a.state}
+                          >
+                            <div className={styles.botSpriteWrap}>
+                              <img
+                                src={muBotImg}
+                                alt=""
+                                className={`${styles.botSprite} ${a.state === 'working' ? styles.botSpriteWorking : ''}`}
+                              />
+                              <span className={styles.botStatusDot} data-state={a.state} />
                             </div>
-                            <div className={styles.hubMetaRow}>
-                              {t.role && <span>{t.role}</span>}
-                              {t.assignee && <span className="mono">@{t.assignee}</span>}
-                              {t.worktreeBranch && <span className="mono">{t.worktreeBranch}</span>}
+                            <div className={styles.botInfo}>
+                              <span className={styles.botName}>{a.label}</span>
+                              <span className={styles.botSub}>{a.sub}</span>
                             </div>
                           </div>
-                        </div>
-                      ))
+                        ))}
+                      </div>
                     )}
+
+                    {total > 0 && (
+                      <>
+                        <div
+                          className={styles.swarmProgressTrack}
+                          role="progressbar"
+                          aria-label={`Teamwork progress: ${doneCount} of ${total} tasks done`}
+                          aria-valuemin={0}
+                          aria-valuemax={total}
+                          aria-valuenow={doneCount}
+                        >
+                          <div className={styles.swarmSegDone} style={{ width: `${pctDone}%` }} />
+                          <div className={styles.swarmSegRunning} style={{ width: `${pctActive}%` }} />
+                          <div className={styles.swarmSegFailed} style={{ width: `${pctBlocked}%` }} />
+                        </div>
+                        <div className={styles.swarmCountsRow}>
+                          <span>
+                            {doneCount}/{total} done · {activeCount} active · {reviewCount} review
+                            {blockedCount > 0 ? ` · ${blockedCount} blocked` : ''}
+                          </span>
+                          {(tw.restarts ?? 0) > 0 && <span>restarts: {tw.restarts}</span>}
+                        </div>
+                        <div className={styles.swarmFilterRow}>
+                          {([
+                            ['all', `All (${total})`],
+                            ['active', `Active (${total - doneCount - reviewCount})`],
+                            ['review', `Review (${reviewCount})`],
+                            ['done', `Done (${doneCount})`],
+                          ] as const).map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              className="dsh-chip"
+                              data-on={String(teamFilter === key)}
+                              aria-pressed={teamFilter === key}
+                              style={{ height: 21, fontSize: 10.5 }}
+                              onClick={() => setTeamFilter(key)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    <div className={styles.swarmUnitList}>
+                      {total === 0 ? (
+                        <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                          Orchestrator is creating tasks on the board…
+                        </div>
+                      ) : visibleTasks.length === 0 ? (
+                        <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                          No {teamFilter} tasks.
+                        </div>
+                      ) : (
+                        visibleTasks.map((t) => {
+                          const expanded = Boolean(expandedTeamTasks[t.id]);
+                          const dotClass =
+                            t.status === 'done'
+                              ? styles.swarmDotDone
+                              : t.status === 'in_progress' || t.status === 'review'
+                                ? styles.swarmDotRunning
+                                : t.status === 'blocked'
+                                  ? styles.swarmDotFailed
+                                  : styles.swarmDotPending;
+                          return (
+                            <div key={t.id} className={styles.swarmUnitItem}>
+                              <button
+                                type="button"
+                                className={styles.swarmUnitHead}
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  setExpandedTeamTasks((prev) => ({
+                                    ...prev,
+                                    [t.id]: !prev[t.id],
+                                  }))
+                                }
+                              >
+                                <div className={styles.swarmUnitTop}>
+                                  <div className={styles.swarmUnitIdent}>
+                                    <span className={`${styles.swarmDot} ${dotClass}`} />
+                                    <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{t.id}</span>
+                                    <span className={styles.swarmUnitTitle}>{t.title}</span>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                                    <span className={styles.hubBadge}>{t.status}</span>
+                                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
+                                      {expanded ? '▾' : '▸'}
+                                    </span>
+                                  </div>
+                                </div>
+                                {(t.role || t.assignee || t.worktreeBranch) && (
+                                  <div className={styles.hubMetaRow}>
+                                    {t.role && <span>{t.role}</span>}
+                                    {t.assignee && <span className="mono">@{t.assignee}</span>}
+                                    {t.worktreeBranch && <span className="mono">{t.worktreeBranch}</span>}
+                                  </div>
+                                )}
+                              </button>
+                              {expanded && (
+                                <div className={styles.swarmUnitDetail}>
+                                  {t.description && (
+                                    <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap' }}>
+                                      {t.description}
+                                    </div>
+                                  )}
+                                  {t.notes && (
+                                    <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)', whiteSpace: 'pre-wrap' }}>
+                                      {t.notes}
+                                    </div>
+                                  )}
+                                  {t.dependsOn && t.dependsOn.length > 0 && (
+                                    <div className={styles.hubMetaRow}>
+                                      <span>depends on:</span>
+                                      <span className="mono">{t.dependsOn.join(', ')}</span>
+                                    </div>
+                                  )}
+                                  {!t.description && !t.notes && !(t.dependsOn && t.dependsOn.length > 0) && (
+                                    <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                      No additional notes yet.
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Always-visible Shared Agent Communication Board */}
+                    <div className={styles.sharedBoard}>
+                      <div className={styles.sharedBoardHead}>
+                        <span className={styles.sharedBoardTitle}>Shared Agent Board</span>
+                        <span className={styles.hubBadge}>{boardNotes.length}</span>
+                      </div>
+                      <div className={`${styles.sharedBoardFeed} dsh-scroll`}>
+                        {boardNotes.length === 0 ? (
+                          <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                            Agents share findings, API contracts, and warnings here.
+                          </div>
+                        ) : (
+                          boardNotes.map((n) => (
+                            <div key={n.id} className={styles.boardNote} data-kind={n.kind}>
+                              <div className={styles.boardNoteTop}>
+                                <span className={styles.boardNoteKind}>{n.kind}</span>
+                                <span className={styles.boardNoteTopic}>{n.topic}</span>
+                                <span className={`${styles.boardNoteAuthor} mono`}>@{n.author}</span>
+                              </div>
+                              <div className={styles.boardNoteBody}>{n.body}</div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      {tw.active && (
+                        <form className={styles.boardPostForm} onSubmit={submitTeamNote}>
+                          <input
+                            type="text"
+                            className={styles.boardPostInput}
+                            placeholder="Post direction or note to agents…"
+                            value={boardDraft}
+                            onChange={(e) => setBoardDraft(e.target.value)}
+                          />
+                          <button
+                            type="submit"
+                            className="dsh-chip"
+                            style={{ height: 26, fontSize: 11 }}
+                            disabled={!boardDraft.trim()}
+                          >
+                            Post
+                          </button>
+                        </form>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Swarm Fan-Out / Fan-In Board Card */}
               {workflow?.swarm && (workflow.swarm.active || (workflow.swarm.units?.length ?? 0) > 0 || workflow.swarm.objective) && (() => {
@@ -1983,6 +2229,20 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     : failedCount > 0
                       ? 'failed'
                       : 'completed';
+                const swarmBoardNotes: BoardNote[] = sw.boardNotes ?? [];
+                const stageUnits = [...units]
+                  .sort((a, b) => {
+                    const order: Record<string, number> = { running: 0, failed: 1, pending: 2, done: 3 };
+                    return (order[a.status] ?? 4) - (order[b.status] ?? 4);
+                  })
+                  .slice(0, 6);
+                const submitSwarmNote = (e: React.FormEvent) => {
+                  e.preventDefault();
+                  const body = boardDraft.trim();
+                  if (!body) return;
+                  onWorkflowAction('board_post', { kind: 'user', topic: 'Direction', body });
+                  setBoardDraft('');
+                };
 
                 return (
                   <div className={styles.wfCard}>
@@ -2015,9 +2275,46 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                       </div>
                     </div>
 
-                    {sw.objective && (
+                    {(sw.originalObjective || sw.objective) && (
                       <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                        {sw.objective}
+                        {sw.originalObjective || sw.objective}
+                      </div>
+                    )}
+
+                    {/* 3D µ-Bot Swarm Stage */}
+                    {stageUnits.length > 0 && (
+                      <div className={styles.botStage} aria-label="Swarm agents">
+                        {stageUnits.map((u) => {
+                          const state =
+                            u.status === 'running'
+                              ? 'working'
+                              : u.status === 'done'
+                                ? 'done'
+                                : u.status === 'failed'
+                                  ? 'failed'
+                                  : 'idle';
+                          return (
+                            <div
+                              key={u.id}
+                              className={styles.botCard}
+                              data-role={(u.typeName || 'research').toLowerCase()}
+                              data-status={state}
+                            >
+                              <div className={styles.botSpriteWrap}>
+                                <img
+                                  src={muBotImg}
+                                  alt=""
+                                  className={`${styles.botSprite} ${state === 'working' ? styles.botSpriteWorking : ''}`}
+                                />
+                                <span className={styles.botStatusDot} data-state={state} />
+                              </div>
+                              <div className={styles.botInfo}>
+                                <span className={styles.botName}>{u.id} · {u.title}</span>
+                                <span className={styles.botSub}>{u.typeName || 'worker'} · {u.status}</span>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
@@ -2220,6 +2517,51 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         </div>
                       </>
                     )}
+
+                    {/* Always-visible Shared Agent Communication Board */}
+                    <div className={styles.sharedBoard}>
+                      <div className={styles.sharedBoardHead}>
+                        <span className={styles.sharedBoardTitle}>Shared Agent Board</span>
+                        <span className={styles.hubBadge}>{swarmBoardNotes.length}</span>
+                      </div>
+                      <div className={`${styles.sharedBoardFeed} dsh-scroll`}>
+                        {swarmBoardNotes.length === 0 ? (
+                          <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                            Swarm workers share findings, API contracts, and warnings here.
+                          </div>
+                        ) : (
+                          swarmBoardNotes.map((n) => (
+                            <div key={n.id} className={styles.boardNote} data-kind={n.kind}>
+                              <div className={styles.boardNoteTop}>
+                                <span className={styles.boardNoteKind}>{n.kind}</span>
+                                <span className={styles.boardNoteTopic}>{n.topic}</span>
+                                <span className={`${styles.boardNoteAuthor} mono`}>@{n.author}</span>
+                              </div>
+                              <div className={styles.boardNoteBody}>{n.body}</div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      {sw.active && (
+                        <form className={styles.boardPostForm} onSubmit={submitSwarmNote}>
+                          <input
+                            type="text"
+                            className={styles.boardPostInput}
+                            placeholder="Post note to swarm agents…"
+                            value={boardDraft}
+                            onChange={(e) => setBoardDraft(e.target.value)}
+                          />
+                          <button
+                            type="submit"
+                            className="dsh-chip"
+                            style={{ height: 26, fontSize: 11 }}
+                            disabled={!boardDraft.trim()}
+                          >
+                            Post
+                          </button>
+                        </form>
+                      )}
+                    </div>
                   </div>
                 );
               })()}

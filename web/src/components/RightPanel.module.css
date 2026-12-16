@@ -917,3 +917,277 @@
   border-top: 0.5px solid var(--border-l2);
 }
 
+/* 3D µ-Bot Agent Stage (Teamwork & Swarm) */
+@keyframes botFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.botStage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 9px;
+  background: var(--bg-layer-1);
+  border: 0.5px solid var(--border-l1);
+}
+
+.botCard {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg-layer-2);
+  border: 0.5px solid var(--border-l2);
+  min-width: 0;
+  flex: 1 1 135px;
+}
+
+.botCard[data-role="orchestrator"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border-l2));
+}
+
+.botCard[data-role="implementer"] {
+  border-color: color-mix(in srgb, #a855f7 40%, var(--border-l2));
+}
+
+.botCard[data-role="auditor"],
+.botCard[data-role="challenger"],
+.botCard[data-role="verifier"] {
+  border-color: color-mix(in srgb, var(--amber, #f59e0b) 40%, var(--border-l2));
+}
+
+.botCard[data-status="done"] {
+  border-color: color-mix(in srgb, var(--green) 35%, var(--border-l2));
+  opacity: 0.85;
+}
+
+.botCard[data-status="failed"] {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border-l2));
+}
+
+.botSpriteWrap {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.botSprite {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 5px rgba(56, 189, 248, 0.25));
+}
+
+.botSpriteWorking {
+  animation: botFloat 2.1s ease-in-out infinite;
+}
+
+.botCard[data-role="implementer"] .botSprite {
+  filter: drop-shadow(0 2px 6px rgba(168, 85, 247, 0.35));
+}
+
+.botCard[data-role="auditor"] .botSprite,
+.botCard[data-role="challenger"] .botSprite,
+.botCard[data-role="verifier"] .botSprite {
+  filter: drop-shadow(0 2px 6px rgba(245, 158, 11, 0.35));
+}
+
+.botCard[data-status="done"] .botSprite {
+  filter: drop-shadow(0 2px 5px rgba(34, 197, 94, 0.3));
+}
+
+.botCard[data-status="failed"] .botSprite {
+  filter: drop-shadow(0 2px 5px rgba(239, 68, 68, 0.4));
+}
+
+.botStatusDot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-layer-2);
+  background: var(--ink-tertiary);
+}
+
+.botStatusDot[data-state="working"] {
+  background: var(--accent);
+}
+
+.botStatusDot[data-state="done"] {
+  background: var(--green);
+}
+
+.botStatusDot[data-state="failed"] {
+  background: var(--red);
+}
+
+.botStatusDot[data-state="idle"] {
+  background: var(--amber, #f59e0b);
+}
+
+.botInfo {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.botName {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.botSub {
+  font-size: 10px;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Shared Agent Communication Board (always visible below Tasks/Units) */
+.sharedBoard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 0.5px solid var(--border-l2);
+}
+
+.sharedBoardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sharedBoardTitle {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-secondary);
+}
+
+.sharedBoardFeed {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.boardNote {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-layer-1);
+  border: 0.5px solid var(--border-l1);
+  font-size: 11.5px;
+}
+
+.boardNote[data-kind="warning"] {
+  border-left: 2px solid var(--amber, #f59e0b);
+}
+
+.boardNote[data-kind="interface"] {
+  border-left: 2px solid #a855f7;
+}
+
+.boardNote[data-kind="decision"] {
+  border-left: 2px solid var(--green);
+}
+
+.boardNote[data-kind="user"] {
+  border-left: 2px solid var(--accent);
+}
+
+.boardNoteTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.boardNoteKind {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-layer-2);
+  color: var(--ink-secondary);
+}
+
+.boardNoteTopic {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.boardNoteAuthor {
+  font-size: 10px;
+  color: var(--ink-tertiary);
+  flex: none;
+}
+
+.boardNoteBody {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.boardPostForm {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.boardPostInput {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-layer-1);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.boardPostInput:focus {
+  border-color: var(--accent);
+}
+
+

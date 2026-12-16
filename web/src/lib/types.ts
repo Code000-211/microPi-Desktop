@@ -285,6 +285,15 @@ export interface GoalSnapshot {
   artifactPath?: string;
 }
 
+export interface BoardNote {
+  id: string;
+  kind: 'finding' | 'interface' | 'warning' | 'decision' | 'handoff' | 'user' | string;
+  topic: string;
+  body: string;
+  author: string;
+  createdAt: string;
+}
+
 export interface TeamTaskSnapshot {
   id: string;
   title: string;
@@ -299,6 +308,7 @@ export interface TeamTaskSnapshot {
 
 export interface TeamworkSnapshot {
   active: boolean;
+  originalObjective?: string;
   objective?: string;
   orchestratorId?: string;
   heartbeatSec?: number;
@@ -306,6 +316,7 @@ export interface TeamworkSnapshot {
   restarts?: number;
   lastHeartbeat?: string;
   tasks?: TeamTaskSnapshot[];
+  boardNotes?: BoardNote[];
   artifactPath?: string;
 }
 
@@ -328,6 +339,7 @@ export interface SwarmUnitSnapshot {
 
 export interface SwarmSnapshot {
   active: boolean;
+  originalObjective?: string;
   objective?: string;
   maxConcurrent?: number;
   maxRetries?: number;
@@ -335,6 +347,7 @@ export interface SwarmSnapshot {
   synthesisPath?: string;
   synthesisMarkdown?: string;
   units?: SwarmUnitSnapshot[];
+  boardNotes?: BoardNote[];
 }
 
 export interface WorkflowSnapshot {
