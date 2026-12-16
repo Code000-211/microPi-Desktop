@@ -17,7 +17,8 @@
   <a href="#capabilities">Capabilities</a> ·
   <a href="#remote-linux--gpu-hosts-over-ssh">Remote SSH</a> ·
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
-  <a href="#building-from-source">Build</a>
+  <a href="#building-from-source">Build</a> ·
+  <a href="#support">Support</a>
 </p>
 
 <p align="center">
@@ -205,3 +206,7 @@ pnpm --dir web dev
 ```
 
 </details>
+
+## Support
+
+If microPi-Desktop is useful to you, you can support its development on [Patreon](https://www.patreon.com/c/Code000211) or [Buy Me a Coffee](https://buymeacoffee.com/code000).
