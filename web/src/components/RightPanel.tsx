@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
 import { escapeHtml, highlightLineByPath } from '../lib/highlight';
@@ -11,10 +11,14 @@ import type {
   FileNode,
   GitBranchSummary,
   GitCommitSummary,
+  GoalSnapshot,
   HubMessage,
   JobSnapshot,
+  PlanSnapshot,
   ProjectSearchHit,
   RightTab,
+  SwarmSnapshot,
+  TeamworkSnapshot,
   TranscriptEntry,
   WorkflowSnapshot,
 } from '../lib/types';
@@ -95,6 +99,20 @@ interface HubTreeRow {
   job: JobSnapshot;
   depth: number;
 }
+
+type WorkflowKind = 'plan' | 'goal' | 'teamwork' | 'swarm';
+type WorkflowSubTab = WorkflowKind | 'history' | 'start';
+
+interface WorkflowHistoryEntry {
+  kind: WorkflowKind;
+  title: string;
+  subtitle?: string;
+  badge: string;
+  countLabel?: string;
+  signature: string;
+}
+
+const VISIBLE_PLAN_STEPS = 5;
 
 function isTerminalStatus(status: string): boolean {
   return status === 'done' || status === 'failed' || status === 'timed_out' || status === 'killed';
@@ -624,6 +642,44 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const [teamFilter, setTeamFilter] = useState<'all' | 'active' | 'review' | 'done'>('all');
   const [expandedTeamTasks, setExpandedTeamTasks] = useState<Record<string, boolean>>({});
   const [boardDraft, setBoardDraft] = useState('');
+  const [wfSubTab, setWfSubTab] = useState<WorkflowSubTab | null>(null);
+  const [wfHistoryDetail, setWfHistoryDetail] = useState<WorkflowKind | null>(null);
+  const [wfDismissedHistory, setWfDismissedHistory] = useState<Partial<Record<WorkflowKind, string>>>({});
+  const [planSubView, setPlanSubView] = useState<'steps' | 'doc'>('steps');
+  const [planShowAllSteps, setPlanShowAllSteps] = useState(false);
+  const [planModalOpen, setPlanModalOpen] = useState(false);
+  const prevWfActiveModeRef = useRef<string | undefined>(workflow?.activeMode);
+
+  useEffect(() => {
+    setWfSubTab(null);
+    setWfHistoryDetail(null);
+    setWfDismissedHistory({});
+    setPlanSubView('steps');
+    setPlanShowAllSteps(false);
+    setPlanModalOpen(false);
+  }, [sessionId]);
+
+  useEffect(() => {
+    const mode = workflow?.activeMode;
+    if (mode !== prevWfActiveModeRef.current) {
+      prevWfActiveModeRef.current = mode;
+      if (mode === 'plan' || mode === 'goal' || mode === 'teamwork' || mode === 'swarm') {
+        setWfSubTab(mode);
+        setWfHistoryDetail(null);
+      }
+    }
+  }, [workflow?.activeMode]);
+
+  useEffect(() => {
+    if (!planModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPlanModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [planModalOpen]);
 
   const diagnostics = checks?.diagnostics ?? [];
   const checkErrors = diagnostics.filter((d) => d.severity === 'error').length;
@@ -1755,401 +1811,1009 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
           </div>
         )}
 
-        {activeTab === 'workflow' && (
-          <div className={`${styles.scrollBody} dsh-scroll`}>
-            <div className={styles.wfWrap}>
-              {/* Plan Artifact Card */}
-              {workflow?.plan && (workflow.plan.title || (workflow.plan.steps?.length ?? 0) > 0 || workflow.plan.markdown) && (
-                <div className={styles.wfCard}>
-                  <div className={styles.wfCardHead}>
-                    <span className={styles.wfTitle}>
-                      Plan{workflow.plan.title ? `: ${workflow.plan.title}` : ''}
-                    </span>
-                    <span className={styles.hubBadge}>
-                      {workflow.plan.executing
-                        ? 'Executing'
-                        : workflow.plan.awaitApprove
-                          ? 'Awaiting approval'
-                          : workflow.plan.active
-                            ? 'Read-only'
-                            : 'Saved'}
-                    </span>
-                  </div>
-                  {(workflow.plan.steps?.length ?? 0) > 0 && (
-                    <div className={styles.wfList}>
-                      {(workflow.plan.steps ?? []).map((st) => (
-                        <div key={st.step} className={styles.wfRow}>
-                          <span
-                            className="mono"
-                            style={{
-                              color: st.completed ? 'var(--green)' : 'var(--ink-tertiary)',
-                              whiteSpace: 'nowrap',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {st.completed ? '[x]' : '[ ]'}
-                          </span>
-                          <span style={{ textDecoration: st.completed ? 'line-through' : undefined }}>
-                            {st.step}. {st.text}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {planHtml && (
-                    <div
-                      className={`${styles.wfMarkdown} dsh-markdown dsh-markdown-compact dsh-scroll`}
-                      onClick={(e) =>
-                        handleRenderedMarkdownClick(e, (file) => {
-                          onSelectTab('files');
-                          void loadFile(file);
-                        })
-                      }
-                      dangerouslySetInnerHTML={{ __html: planHtml }}
-                    />
-                  )}
-                  {(workflow.plan.active || workflow.plan.awaitApprove) && (
-                    <div className={styles.wfBtnRow}>
-                      <button
-                        type="button"
-                        className="dsh-primary-btn"
-                        style={{ height: 24, fontSize: 11.5 }}
-                        onClick={() => onWorkflowAction('plan_approve')}
-                      >
-                        Execute
-                      </button>
-                      <button
-                        type="button"
-                        className="dsh-chip"
-                        style={{ height: 24, fontSize: 11.5 }}
-                        onClick={() => onWorkflowAction('plan_execute_goal')}
-                      >
-                        As /goal
-                      </button>
-                      <button
-                        type="button"
-                        className="dsh-chip"
-                        style={{ height: 24, fontSize: 11.5 }}
-                        onClick={() => onWorkflowAction('plan_execute_teamwork')}
-                      >
-                        As /teamwork
-                      </button>
-                      <button
-                        type="button"
-                        className="dsh-chip"
-                        style={{ height: 24, fontSize: 11.5 }}
-                        onClick={() => onWorkflowAction('plan_execute_swarm')}
-                      >
-                        As /swarm
-                      </button>
-                      <button
-                        type="button"
-                        className="dsh-chip"
-                        style={{ height: 24, fontSize: 11.5, color: 'var(--red)' }}
-                        onClick={() => onWorkflowAction('plan_exit')}
-                      >
-                        Exit
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+        {activeTab === 'workflow' && (() => {
+          const planData = workflow?.plan;
+          const goalData = workflow?.goal;
+          const teamworkData = workflow?.teamwork;
+          const swarmData = workflow?.swarm;
 
-              {/* Goal Loop Card */}
-              {workflow?.goal && (workflow.goal.active || workflow.goal.objective) && (
-                <div className={styles.wfCard}>
-                  <div className={styles.wfCardHead}>
-                    <span className={styles.wfTitle}>Goal</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className={styles.hubBadge}>
-                        Round {workflow.goal.round}/{workflow.goal.maxRounds}
-                      </span>
-                      {workflow.goal.active && (
+          const hasPlanData = Boolean(
+            planData && (planData.title || (planData.steps?.length ?? 0) > 0 || planData.markdown),
+          );
+          const isPlanActive = Boolean(
+            hasPlanData && (planData?.active || planData?.executing || planData?.awaitApprove),
+          );
+          const hasGoalData = Boolean(
+            goalData && (goalData.active || goalData.objective || (goalData.criteria?.length ?? 0) > 0),
+          );
+          const isGoalActive = Boolean(hasGoalData && goalData?.active);
+          const hasTeamworkData = Boolean(
+            teamworkData &&
+              (teamworkData.active ||
+                teamworkData.originalObjective ||
+                teamworkData.objective ||
+                (teamworkData.tasks?.length ?? 0) > 0 ||
+                (teamworkData.boardNotes?.length ?? 0) > 0),
+          );
+          const isTeamworkActive = Boolean(hasTeamworkData && teamworkData?.active);
+          const hasSwarmData = Boolean(
+            swarmData &&
+              (swarmData.active ||
+                swarmData.originalObjective ||
+                swarmData.objective ||
+                (swarmData.units?.length ?? 0) > 0 ||
+                swarmData.synthesisMarkdown ||
+                swarmData.synthesisPath ||
+                (swarmData.boardNotes?.length ?? 0) > 0),
+          );
+          const isSwarmActive = Boolean(hasSwarmData && swarmData?.active);
+
+          const planSteps = planData?.steps ?? [];
+          const planDoneCount = planSteps.filter((st) => st.completed).length;
+          const planTotalCount = planSteps.length;
+
+          const twTasks = teamworkData?.tasks ?? [];
+          const twDoneCount = twTasks.filter((t) => t.status === 'done').length;
+
+          const swUnits = swarmData?.units ?? [];
+          const swDoneCount = swUnits.filter((u) => u.status === 'done').length;
+
+          const rawActiveTabs: { id: WorkflowKind; label: string; count?: string }[] = [];
+          if (isPlanActive) {
+            rawActiveTabs.push({
+              id: 'plan',
+              label: 'Plan',
+              count: planTotalCount > 0 ? `${planDoneCount}/${planTotalCount}` : undefined,
+            });
+          }
+          if (isGoalActive && goalData) {
+            rawActiveTabs.push({
+              id: 'goal',
+              label: 'Goal',
+              count: `${goalData.round}/${goalData.maxRounds}`,
+            });
+          }
+          if (isTeamworkActive) {
+            rawActiveTabs.push({
+              id: 'teamwork',
+              label: 'Teamwork',
+              count: twTasks.length > 0 ? `${twDoneCount}/${twTasks.length}` : undefined,
+            });
+          }
+          if (isSwarmActive) {
+            rawActiveTabs.push({
+              id: 'swarm',
+              label: 'Swarm',
+              count: swUnits.length > 0 ? `${swDoneCount}/${swUnits.length}` : undefined,
+            });
+          }
+
+          const activeTabs = [...rawActiveTabs].sort((a, b) => {
+            if (a.id === workflow?.activeMode) return -1;
+            if (b.id === workflow?.activeMode) return 1;
+            return 0;
+          });
+          const activeTabIds = activeTabs.map((t) => t.id);
+
+          const allHistoryItems: WorkflowHistoryEntry[] = [];
+          if (hasPlanData && !isPlanActive && planData) {
+            allHistoryItems.push({
+              kind: 'plan',
+              title: planData.title ? `Plan: ${planData.title}` : 'Plan',
+              badge: 'Saved',
+              countLabel: planTotalCount > 0 ? `${planDoneCount}/${planTotalCount} steps` : undefined,
+              signature: `${planData.title ?? ''}|${planTotalCount}|${planDoneCount}|${planData.markdown?.length ?? 0}|${planData.artifactPath ?? ''}`,
+            });
+          }
+          if (hasGoalData && !isGoalActive && goalData) {
+            allHistoryItems.push({
+              kind: 'goal',
+              title: 'Goal',
+              subtitle: goalData.objective,
+              badge: goalData.verifierStatus ? `Verifier: ${goalData.verifierStatus}` : 'Stopped',
+              countLabel: `Round ${goalData.round}/${goalData.maxRounds}`,
+              signature: `${goalData.objective ?? ''}|${goalData.round}|${goalData.maxRounds}|${goalData.verifierStatus ?? ''}`,
+            });
+          }
+          if (hasTeamworkData && !isTeamworkActive && teamworkData) {
+            const twAllDone = twTasks.length > 0 && twDoneCount === twTasks.length;
+            const twObj = teamworkData.originalObjective || teamworkData.objective;
+            allHistoryItems.push({
+              kind: 'teamwork',
+              title: 'Teamwork Board',
+              subtitle: twObj,
+              badge: twAllDone ? 'Completed' : 'Stopped',
+              countLabel: twTasks.length > 0 ? `${twDoneCount}/${twTasks.length} tasks` : undefined,
+              signature: `${twObj ?? ''}|${twTasks.length}|${twDoneCount}|${teamworkData.boardNotes?.length ?? 0}`,
+            });
+          }
+          if (hasSwarmData && !isSwarmActive && swarmData) {
+            const swFailed = swUnits.filter((u) => u.status === 'failed').length;
+            const swPending = swUnits.filter((u) => u.status === 'pending').length;
+            const swRunning = swUnits.filter((u) => u.status === 'running').length;
+            const swObj = swarmData.originalObjective || swarmData.objective;
+            allHistoryItems.push({
+              kind: 'swarm',
+              title: 'Swarm',
+              subtitle: swObj,
+              badge:
+                swPending > 0 || swRunning > 0
+                  ? 'stopped'
+                  : swFailed > 0
+                    ? 'failed'
+                    : 'completed',
+              countLabel: swUnits.length > 0 ? `${swDoneCount}/${swUnits.length} units` : undefined,
+              signature: `${swObj ?? ''}|${swUnits.length}|${swDoneCount}|${swFailed}|${swarmData.synthesisPath ?? ''}|${swarmData.boardNotes?.length ?? 0}`,
+            });
+          }
+
+          const visibleHistoryItems = allHistoryItems.filter(
+            (item) => wfDismissedHistory[item.kind] !== item.signature,
+          );
+          const dismissedHistoryCount = allHistoryItems.length - visibleHistoryItems.length;
+
+          const resolvedSubTab: WorkflowSubTab =
+            wfSubTab === 'start'
+              ? 'start'
+              : wfSubTab === 'history'
+                ? 'history'
+                : wfSubTab && activeTabIds.includes(wfSubTab)
+                  ? wfSubTab
+                  : activeTabIds.length > 0
+                    ? activeTabIds[0]
+                    : visibleHistoryItems.length > 0 || dismissedHistoryCount > 0
+                      ? 'history'
+                      : 'start';
+
+          const dismissHistoryEntry = (entry: WorkflowHistoryEntry) => {
+            setWfDismissedHistory((prev) => ({ ...prev, [entry.kind]: entry.signature }));
+            if (wfHistoryDetail === entry.kind) {
+              setWfHistoryDetail(null);
+            }
+          };
+
+          const clearAllHistory = () => {
+            setWfDismissedHistory((prev) => {
+              const next = { ...prev };
+              for (const item of allHistoryItems) {
+                next[item.kind] = item.signature;
+              }
+              return next;
+            });
+            setWfHistoryDetail(null);
+          };
+
+          const renderPlanCard = (plan: PlanSnapshot) => {
+            const steps = plan.steps ?? [];
+            const hasSteps = steps.length > 0;
+            const hasDoc = Boolean(planHtml);
+            const doneCount = steps.filter((st) => st.completed).length;
+            const totalSteps = steps.length;
+            const effectivePlanView: 'steps' | 'doc' =
+              hasSteps && hasDoc ? planSubView : hasDoc ? 'doc' : 'steps';
+            const hiddenCount = Math.max(0, totalSteps - VISIBLE_PLAN_STEPS);
+            const displayedSteps =
+              planShowAllSteps || hiddenCount === 0 ? steps : steps.slice(0, VISIBLE_PLAN_STEPS);
+            const pct = totalSteps > 0 ? Math.round((doneCount / totalSteps) * 100) : 0;
+
+            return (
+              <div className={styles.wfCard}>
+                <div className={styles.wfCardHead}>
+                  <span className={styles.wfTitle}>
+                    Plan{plan.title ? `: ${plan.title}` : ''}
+                  </span>
+                  <span className={styles.hubBadge}>
+                    {plan.executing
+                      ? 'Executing'
+                      : plan.awaitApprove
+                        ? 'Awaiting approval'
+                        : plan.active
+                          ? 'Read-only'
+                          : 'Saved'}
+                  </span>
+                </div>
+
+                {(hasSteps || hasDoc) && (
+                  <div className={styles.wfSegBar}>
+                    {hasSteps && hasDoc ? (
+                      <div className={styles.wfSegRow}>
                         <button
                           type="button"
-                          className="dsh-chip"
-                          style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                          onClick={() => onWorkflowAction('goal_stop')}
+                          className={styles.wfSegBtn}
+                          data-active={String(effectivePlanView === 'steps')}
+                          aria-pressed={effectivePlanView === 'steps'}
+                          onClick={() => setPlanSubView('steps')}
                         >
-                          Stop
+                          Steps ({doneCount}/{totalSteps})
                         </button>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          className={styles.wfSegBtn}
+                          data-active={String(effectivePlanView === 'doc')}
+                          aria-pressed={effectivePlanView === 'doc'}
+                          onClick={() => setPlanSubView('doc')}
+                        >
+                          Document
+                        </button>
+                      </div>
+                    ) : hasSteps ? (
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                        {doneCount}/{totalSteps} steps
+                      </span>
+                    ) : (
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                        Document
+                      </span>
+                    )}
+                    {hasDoc && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11 }}
+                        onClick={() => setPlanModalOpen(true)}
+                      >
+                        Fullscreen
+                      </button>
+                    )}
                   </div>
-                  {workflow.goal.objective && (
-                    <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                      {workflow.goal.objective}
-                    </div>
-                  )}
+                )}
+
+                {hasSteps && (
                   <div className={styles.wfProgressTrack}>
-                    <div
-                      className={styles.wfProgressFill}
-                      style={{
-                        width: `${Math.min(100, Math.round((workflow.goal.round / Math.max(1, workflow.goal.maxRounds)) * 100))}%`,
-                      }}
-                    />
+                    <div className={styles.wfProgressFill} style={{ width: `${pct}%` }} />
                   </div>
-                  {(workflow.goal.criteria?.length ?? 0) > 0 && (
-                    <div className={styles.wfList}>
-                      {(workflow.goal.criteria ?? []).map((cr) => (
-                        <div key={cr.id} className={styles.wfRow}>
-                          <span
-                            className="mono"
-                            style={{
-                              color: cr.done ? 'var(--green)' : 'var(--ink-tertiary)',
-                              whiteSpace: 'nowrap',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {cr.done ? '[x]' : '[ ]'}
-                          </span>
-                          <span>{cr.text}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {workflow.goal.verifierStatus && (
-                    <div className={styles.hubMetaRow}>
-                      <span className={styles.hubBadge}>Verifier: {workflow.goal.verifierStatus}</span>
-                      {workflow.goal.verifierSummary && <span>{workflow.goal.verifierSummary}</span>}
-                    </div>
+                )}
+
+                {hasSteps && effectivePlanView === 'steps' && (
+                  <div className={styles.wfList}>
+                    {displayedSteps.map((st) => (
+                      <div key={st.step} className={styles.wfRow}>
+                        <span
+                          className="mono"
+                          style={{
+                            color: st.completed ? 'var(--green)' : 'var(--ink-tertiary)',
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {st.completed ? '[x]' : '[ ]'}
+                        </span>
+                        <span style={{ textDecoration: st.completed ? 'line-through' : undefined }}>
+                          {st.step}. {st.text}
+                        </span>
+                      </div>
+                    ))}
+                    {hiddenCount > 0 && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, alignSelf: 'flex-start', marginTop: 2 }}
+                        onClick={() => setPlanShowAllSteps((prev) => !prev)}
+                      >
+                        {planShowAllSteps ? 'Show less' : `Show all ${totalSteps} (+${hiddenCount})`}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {hasDoc && effectivePlanView === 'doc' && (
+                  <div
+                    className={`${styles.wfMarkdown} dsh-markdown dsh-markdown-compact dsh-scroll`}
+                    onClick={(e) =>
+                      handleRenderedMarkdownClick(e, (file) => {
+                        onSelectTab('files');
+                        void loadFile(file);
+                      })
+                    }
+                    dangerouslySetInnerHTML={{ __html: planHtml }}
+                  />
+                )}
+
+                {(plan.active || plan.awaitApprove) && (
+                  <div className={styles.wfBtnRow}>
+                    <button
+                      type="button"
+                      className="dsh-primary-btn"
+                      style={{ height: 24, fontSize: 11.5 }}
+                      onClick={() => onWorkflowAction('plan_approve')}
+                    >
+                      Execute
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 24, fontSize: 11.5 }}
+                      onClick={() => onWorkflowAction('plan_execute_goal')}
+                    >
+                      As /goal
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 24, fontSize: 11.5 }}
+                      onClick={() => onWorkflowAction('plan_execute_teamwork')}
+                    >
+                      As /teamwork
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 24, fontSize: 11.5 }}
+                      onClick={() => onWorkflowAction('plan_execute_swarm')}
+                    >
+                      As /swarm
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 24, fontSize: 11.5, color: 'var(--red)' }}
+                      onClick={() => onWorkflowAction('plan_exit')}
+                    >
+                      Exit
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          const renderGoalCard = (goal: GoalSnapshot) => (
+            <div className={styles.wfCard}>
+              <div className={styles.wfCardHead}>
+                <span className={styles.wfTitle}>Goal</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className={styles.hubBadge}>
+                    Round {goal.round}/{goal.maxRounds}
+                  </span>
+                  {goal.active && (
+                    <button
+                      type="button"
+                      className="dsh-chip"
+                      style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                      onClick={() => onWorkflowAction('goal_stop')}
+                    >
+                      Stop
+                    </button>
                   )}
                 </div>
+              </div>
+              {goal.objective && (
+                <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                  {goal.objective}
+                </div>
               )}
+              <div className={styles.wfProgressTrack}>
+                <div
+                  className={styles.wfProgressFill}
+                  style={{
+                    width: `${Math.min(100, Math.round((goal.round / Math.max(1, goal.maxRounds)) * 100))}%`,
+                  }}
+                />
+              </div>
+              {(goal.criteria?.length ?? 0) > 0 && (
+                <div className={styles.wfList}>
+                  {(goal.criteria ?? []).map((cr) => (
+                    <div key={cr.id} className={styles.wfRow}>
+                      <span
+                        className="mono"
+                        style={{
+                          color: cr.done ? 'var(--green)' : 'var(--ink-tertiary)',
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {cr.done ? '[x]' : '[ ]'}
+                      </span>
+                      <span>{cr.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {goal.verifierStatus && (
+                <div className={styles.hubMetaRow}>
+                  <span className={styles.hubBadge}>Verifier: {goal.verifierStatus}</span>
+                  {goal.verifierSummary && <span>{goal.verifierSummary}</span>}
+                </div>
+              )}
+            </div>
+          );
 
-              {/* Teamwork Shared Task Board Card */}
-              {workflow?.teamwork && (workflow.teamwork.active || (workflow.teamwork.tasks?.length ?? 0) > 0 || (workflow.teamwork.boardNotes?.length ?? 0) > 0) && (() => {
-                const tw = workflow.teamwork;
-                const tasks = tw.tasks ?? [];
-                const total = tasks.length;
-                const doneCount = tasks.filter((t) => t.status === 'done').length;
-                const activeCount = tasks.filter((t) => t.status === 'in_progress').length;
-                const reviewCount = tasks.filter((t) => t.status === 'review').length;
-                const blockedCount = tasks.filter((t) => t.status === 'blocked').length;
-                const pctDone = total > 0 ? (doneCount / total) * 100 : 0;
-                const pctActive = total > 0 ? ((activeCount + reviewCount) / total) * 100 : 0;
-                const pctBlocked = total > 0 ? (blockedCount / total) * 100 : 0;
-                const visibleTasks = tasks.filter((t) => {
-                  if (teamFilter === 'all') return true;
-                  if (teamFilter === 'active') return t.status === 'in_progress' || t.status === 'pending' || t.status === 'blocked';
-                  if (teamFilter === 'review') return t.status === 'review';
-                  return t.status === 'done';
-                });
+          const renderTeamworkCard = (tw: TeamworkSnapshot) => {
+            const tasks = tw.tasks ?? [];
+            const total = tasks.length;
+            const doneCount = tasks.filter((t) => t.status === 'done').length;
+            const activeCount = tasks.filter((t) => t.status === 'in_progress').length;
+            const reviewCount = tasks.filter((t) => t.status === 'review').length;
+            const blockedCount = tasks.filter((t) => t.status === 'blocked').length;
+            const pctDone = total > 0 ? (doneCount / total) * 100 : 0;
+            const pctActive = total > 0 ? ((activeCount + reviewCount) / total) * 100 : 0;
+            const pctBlocked = total > 0 ? (blockedCount / total) * 100 : 0;
+            const visibleTasks = tasks.filter((t) => {
+              if (teamFilter === 'all') return true;
+              if (teamFilter === 'active') return t.status === 'in_progress' || t.status === 'pending' || t.status === 'blocked';
+              if (teamFilter === 'review') return t.status === 'review';
+              return t.status === 'done';
+            });
 
-                const teamAgents = jobs.filter((j) => j.kind === 'subagent');
-                const botActors = teamAgents.length > 0
-                  ? teamAgents.map((j) => ({
-                      id: j.id,
-                      role: (j.agentType || j.role || 'worker').toLowerCase(),
-                      label: j.role || j.agentType || j.id,
-                      sub: j.stateDetail || j.status,
-                      state: j.status === 'running' ? 'working' : j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : 'idle',
-                    }))
-                  : tw.orchestratorId
-                    ? [{
-                        id: tw.orchestratorId,
-                        role: 'orchestrator',
-                        label: 'Orchestrator',
-                        sub: tw.active ? 'Coordinating team' : 'Stopped',
-                        state: tw.active ? 'working' : 'idle',
-                      }]
-                    : [];
+            const teamAgents = jobs.filter((j) => j.kind === 'subagent');
+            const botActors = teamAgents.length > 0
+              ? teamAgents.map((j) => ({
+                  id: j.id,
+                  role: (j.agentType || j.role || 'worker').toLowerCase(),
+                  label: j.role || j.agentType || j.id,
+                  sub: j.stateDetail || j.status,
+                  state: j.status === 'running' ? 'working' : j.status === 'done' ? 'done' : j.status === 'failed' ? 'failed' : 'idle',
+                }))
+              : tw.orchestratorId
+                ? [{
+                    id: tw.orchestratorId,
+                    role: 'orchestrator',
+                    label: 'Orchestrator',
+                    sub: tw.active ? 'Coordinating team' : 'Stopped',
+                    state: tw.active ? 'working' : 'idle',
+                  }]
+                : [];
 
-                const boardNotes: BoardNote[] = tw.boardNotes ?? [];
-                const submitTeamNote = (e: React.FormEvent) => {
-                  e.preventDefault();
-                  const body = boardDraft.trim();
-                  if (!body) return;
-                  onWorkflowAction('board_post', { kind: 'user', topic: 'Direction', body });
-                  setBoardDraft('');
-                };
+            const boardNotes: BoardNote[] = tw.boardNotes ?? [];
+            const submitTeamNote = (e: React.FormEvent) => {
+              e.preventDefault();
+              const body = boardDraft.trim();
+              if (!body) return;
+              onWorkflowAction('board_post', { kind: 'user', topic: 'Direction', body });
+              setBoardDraft('');
+            };
 
-                return (
-                  <div className={styles.wfCard}>
-                    <div className={styles.wfCardHead}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span className={styles.wfTitle}>Teamwork Board</span>
-                        {tw.orchestratorId && (
-                          <span className={styles.hubBadge}>{tw.orchestratorId}</span>
-                        )}
+            return (
+              <div className={styles.wfCard}>
+                <div className={styles.wfCardHead}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className={styles.wfTitle}>Teamwork Board</span>
+                    {tw.orchestratorId && (
+                      <span className={styles.hubBadge}>{tw.orchestratorId}</span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {tw.active && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11 }}
+                        title="Send wake-up nudge to Orchestrator"
+                        onClick={() => onWorkflowAction('teamwork_nudge')}
+                      >
+                        Nudge
+                      </button>
+                    )}
+                    {tw.active && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                        onClick={() => onWorkflowAction('teamwork_stop')}
+                      >
+                        Stop team
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {(tw.originalObjective || tw.objective) && (
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    {tw.originalObjective || tw.objective}
+                  </div>
+                )}
+
+                {/* 3D µ-Bot Live Agent Stage */}
+                {botActors.length > 0 && (
+                  <div className={styles.botStage} aria-label="Active teamwork agents">
+                    {botActors.map((a) => (
+                      <div
+                        key={a.id}
+                        className={styles.botCard}
+                        data-role={a.role}
+                        data-status={a.state}
+                      >
+                        <div className={styles.botSpriteWrap}>
+                          <img
+                            src={muBotImg}
+                            alt=""
+                            className={`${styles.botSprite} ${a.state === 'working' ? styles.botSpriteWorking : ''}`}
+                          />
+                          <span className={styles.botStatusDot} data-state={a.state} />
+                        </div>
+                        <div className={styles.botInfo}>
+                          <span className={styles.botName}>{a.label}</span>
+                          <span className={styles.botSub}>{a.sub}</span>
+                        </div>
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {tw.active && (
+                    ))}
+                  </div>
+                )}
+
+                {total > 0 && (
+                  <>
+                    <div
+                      className={styles.swarmProgressTrack}
+                      role="progressbar"
+                      aria-label={`Teamwork progress: ${doneCount} of ${total} tasks done`}
+                      aria-valuemin={0}
+                      aria-valuemax={total}
+                      aria-valuenow={doneCount}
+                    >
+                      <div className={styles.swarmSegDone} style={{ width: `${pctDone}%` }} />
+                      <div className={styles.swarmSegRunning} style={{ width: `${pctActive}%` }} />
+                      <div className={styles.swarmSegFailed} style={{ width: `${pctBlocked}%` }} />
+                    </div>
+                    <div className={styles.swarmCountsRow}>
+                      <span>
+                        {doneCount}/{total} done · {activeCount} active · {reviewCount} review
+                        {blockedCount > 0 ? ` · ${blockedCount} blocked` : ''}
+                      </span>
+                      {(tw.restarts ?? 0) > 0 && <span>restarts: {tw.restarts}</span>}
+                    </div>
+                    <div className={styles.swarmFilterRow}>
+                      {([
+                        ['all', `All (${total})`],
+                        ['active', `Active (${total - doneCount - reviewCount})`],
+                        ['review', `Review (${reviewCount})`],
+                        ['done', `Done (${doneCount})`],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className="dsh-chip"
+                          data-on={String(teamFilter === key)}
+                          aria-pressed={teamFilter === key}
+                          style={{ height: 21, fontSize: 10.5 }}
+                          onClick={() => setTeamFilter(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                <div className={styles.swarmUnitList}>
+                  {total === 0 ? (
+                    <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                      Orchestrator is creating tasks on the board…
+                    </div>
+                  ) : visibleTasks.length === 0 ? (
+                    <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                      No {teamFilter} tasks.
+                    </div>
+                  ) : (
+                    visibleTasks.map((t) => {
+                      const expanded = Boolean(expandedTeamTasks[t.id]);
+                      const dotClass =
+                        t.status === 'done'
+                          ? styles.swarmDotDone
+                          : t.status === 'in_progress' || t.status === 'review'
+                            ? styles.swarmDotRunning
+                            : t.status === 'blocked'
+                              ? styles.swarmDotFailed
+                              : styles.swarmDotPending;
+                      return (
+                        <div key={t.id} className={styles.swarmUnitItem}>
                           <button
                             type="button"
-                            className="dsh-chip"
-                            style={{ height: 22, fontSize: 11 }}
-                            title="Send wake-up nudge to Orchestrator"
-                            onClick={() => onWorkflowAction('teamwork_nudge')}
+                            className={styles.swarmUnitHead}
+                            aria-expanded={expanded}
+                            onClick={() =>
+                              setExpandedTeamTasks((prev) => ({
+                                ...prev,
+                                [t.id]: !prev[t.id],
+                              }))
+                            }
                           >
-                            Nudge
+                            <div className={styles.swarmUnitTop}>
+                              <div className={styles.swarmUnitIdent}>
+                                <span className={`${styles.swarmDot} ${dotClass}`} />
+                                <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{t.id}</span>
+                                <span className={styles.swarmUnitTitle}>{t.title}</span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                                <span className={styles.hubBadge}>{t.status}</span>
+                                <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
+                                  {expanded ? '▾' : '▸'}
+                                </span>
+                              </div>
+                            </div>
+                            {(t.role || t.assignee || t.worktreeBranch) && (
+                              <div className={styles.hubMetaRow}>
+                                {t.role && <span>{t.role}</span>}
+                                {t.assignee && <span className="mono">@{t.assignee}</span>}
+                                {t.worktreeBranch && <span className="mono">{t.worktreeBranch}</span>}
+                              </div>
+                            )}
                           </button>
-                        )}
-                        {tw.active && (
-                          <button
-                            type="button"
-                            className="dsh-chip"
-                            style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                            onClick={() => onWorkflowAction('teamwork_stop')}
-                          >
-                            Stop team
-                          </button>
-                        )}
+                          {expanded && (
+                            <div className={styles.swarmUnitDetail}>
+                              {t.description && (
+                                <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap' }}>
+                                  {t.description}
+                                </div>
+                              )}
+                              {t.notes && (
+                                <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)', whiteSpace: 'pre-wrap' }}>
+                                  {t.notes}
+                                </div>
+                              )}
+                              {t.dependsOn && t.dependsOn.length > 0 && (
+                                <div className={styles.hubMetaRow}>
+                                  <span>depends on:</span>
+                                  <span className="mono">{t.dependsOn.join(', ')}</span>
+                                </div>
+                              )}
+                              {!t.description && !t.notes && !(t.dependsOn && t.dependsOn.length > 0) && (
+                                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                  No additional notes yet.
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Always-visible Shared Agent Communication Board */}
+                <div className={styles.sharedBoard}>
+                  <div className={styles.sharedBoardHead}>
+                    <span className={styles.sharedBoardTitle}>Shared Agent Board</span>
+                    <span className={styles.hubBadge}>{boardNotes.length}</span>
+                  </div>
+                  <div className={`${styles.sharedBoardFeed} dsh-scroll`}>
+                    {boardNotes.length === 0 ? (
+                      <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                        Agents share findings, API contracts, and warnings here.
                       </div>
+                    ) : (
+                      boardNotes.map((n) => (
+                        <div key={n.id} className={styles.boardNote} data-kind={n.kind}>
+                          <div className={styles.boardNoteTop}>
+                            <span className={styles.boardNoteKind}>{n.kind}</span>
+                            <span className={styles.boardNoteTopic}>{n.topic}</span>
+                            <span className={`${styles.boardNoteAuthor} mono`}>@{n.author}</span>
+                          </div>
+                          <div className={styles.boardNoteBody}>{n.body}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  {tw.active && (
+                    <form className={styles.boardPostForm} onSubmit={submitTeamNote}>
+                      <input
+                        type="text"
+                        className={styles.boardPostInput}
+                        placeholder="Post direction or note to agents…"
+                        value={boardDraft}
+                        onChange={(e) => setBoardDraft(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="dsh-chip"
+                        style={{ height: 26, fontSize: 11 }}
+                        disabled={!boardDraft.trim()}
+                      >
+                        Post
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            );
+          };
+
+          const renderSwarmCard = (sw: SwarmSnapshot) => {
+            const units = sw.units ?? [];
+            const total = units.length;
+            const doneCount = units.filter((u) => u.status === 'done').length;
+            const runningCount = units.filter((u) => u.status === 'running').length;
+            const failedCount = units.filter((u) => u.status === 'failed').length;
+            const pendingCount = units.filter((u) => u.status === 'pending').length;
+            const pctDone = total > 0 ? (doneCount / total) * 100 : 0;
+            const pctRunning = total > 0 ? (runningCount / total) * 100 : 0;
+            const pctFailed = total > 0 ? (failedCount / total) * 100 : 0;
+            const visibleUnits = units.filter((u) => swarmFilter === 'all' || u.status === swarmFilter);
+            const maxConc = sw.maxConcurrent || 6;
+            const statusBadge = sw.active
+              ? `${runningCount}/${maxConc} slots`
+              : pendingCount > 0 || runningCount > 0
+                ? 'stopped'
+                : failedCount > 0
+                  ? 'failed'
+                  : 'completed';
+            const swarmBoardNotes: BoardNote[] = sw.boardNotes ?? [];
+            const stageUnits = [...units]
+              .sort((a, b) => {
+                const order: Record<string, number> = { running: 0, failed: 1, pending: 2, done: 3 };
+                return (order[a.status] ?? 4) - (order[b.status] ?? 4);
+              })
+              .slice(0, 6);
+            const submitSwarmNote = (e: React.FormEvent) => {
+              e.preventDefault();
+              const body = boardDraft.trim();
+              if (!body) return;
+              onWorkflowAction('board_post', { kind: 'user', topic: 'Direction', body });
+              setBoardDraft('');
+            };
+
+            return (
+              <div className={styles.wfCard}>
+                <div className={styles.wfCardHead}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className={styles.wfTitle}>Swarm</span>
+                    <span className={styles.hubBadge}>{statusBadge}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {failedCount > 0 && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--amber, var(--accent))' }}
+                        onClick={() => onWorkflowAction('swarm_retry_failed')}
+                      >
+                        Retry Failed ({failedCount})
+                      </button>
+                    )}
+                    {sw.active && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
+                        onClick={() => onWorkflowAction('swarm_stop')}
+                      >
+                        Stop
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {(sw.originalObjective || sw.objective) && (
+                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    {sw.originalObjective || sw.objective}
+                  </div>
+                )}
+
+                {/* Interactive 3D µ-Bot Swarm Stage */}
+                {stageUnits.length > 0 && (
+                  <div className={styles.botStage} role="group" aria-label="Swarm agents">
+                    {stageUnits.map((u) => {
+                      const state =
+                        u.status === 'running'
+                          ? 'working'
+                          : u.status === 'done'
+                            ? 'done'
+                            : u.status === 'failed'
+                              ? 'failed'
+                              : 'idle';
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          className={`${styles.botCard} ${styles.botCardInteractive}`}
+                          data-role={(u.typeName || 'research').toLowerCase()}
+                          data-status={state}
+                          data-active={String(Boolean(expandedSwarmUnits[u.id]))}
+                          aria-label={`Inspect swarm worker ${u.id} (${u.status})`}
+                          title={`${u.id}: ${u.title} (${u.status})`}
+                          onClick={() => {
+                            setSwarmFilter('all');
+                            setExpandedSwarmUnits((prev) => ({
+                              ...prev,
+                              [u.id]: true,
+                            }));
+                          }}
+                        >
+                          <div className={styles.botSpriteWrap}>
+                            <img
+                              src={muBotImg}
+                              alt=""
+                              className={`${styles.botSprite} ${state === 'working' ? styles.botSpriteWorking : ''}`}
+                            />
+                            <span className={styles.botStatusDot} data-state={state} />
+                          </div>
+                          <div className={styles.botInfo}>
+                            <span className={styles.botName}>{u.id} · {u.title}</span>
+                            <span className={styles.botSub}>{u.typeName || 'worker'} · {u.status}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {total > 0 && (
+                  <>
+                    <div
+                      className={styles.swarmProgressTrack}
+                      role="progressbar"
+                      aria-label={`Swarm progress: ${doneCount} of ${total} units done`}
+                      aria-valuemin={0}
+                      aria-valuemax={total}
+                      aria-valuenow={doneCount}
+                    >
+                      <div className={styles.swarmSegDone} style={{ width: `${pctDone}%` }} />
+                      <div className={styles.swarmSegRunning} style={{ width: `${pctRunning}%` }} />
+                      <div className={styles.swarmSegFailed} style={{ width: `${pctFailed}%` }} />
+                    </div>
+                    <div className={styles.swarmCountsRow}>
+                      <span>
+                        {doneCount}/{total} done · {runningCount} running · {pendingCount} pending
+                        {failedCount > 0 ? ` · ${failedCount} failed` : ''}
+                      </span>
+                      {typeof sw.maxRetries === 'number' && <span>max retries: {sw.maxRetries}</span>}
+                    </div>
+                  </>
+                )}
+
+                {(sw.synthesisMarkdown || sw.synthesisPath) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <button
+                      type="button"
+                      className={styles.swarmSynthesisToggle}
+                      aria-expanded={swarmSynthesisOpen}
+                      onClick={() => setSwarmSynthesisOpen((prev) => !prev)}
+                    >
+                      <span style={{ fontWeight: 500, color: 'var(--green)' }}>
+                        SWARM_SYNTHESIS.md
+                      </span>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                        {swarmSynthesisOpen ? 'Hide' : 'Show'}
+                      </span>
+                    </button>
+                    {swarmSynthesisOpen && (
+                      swarmSynthesisHtml ? (
+                        <div
+                          className={`${styles.wfMarkdown} dsh-markdown dsh-markdown-compact dsh-scroll`}
+                          onClick={(e) =>
+                            handleRenderedMarkdownClick(e, (file) => {
+                              onSelectTab('files');
+                              void loadFile(file);
+                            })
+                          }
+                          dangerouslySetInnerHTML={{ __html: swarmSynthesisHtml }}
+                        />
+                      ) : (
+                        <div className={styles.wfMarkdown} style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                          Saved at <span className="mono">{sw.synthesisPath}</span>
+                        </div>
+                      )
+                    )}
+                  </div>
+                )}
+
+                {total === 0 ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                    Waiting for swarm_dispatch work units…
+                  </div>
+                ) : (
+                  <>
+                    <div className={styles.swarmFilterRow}>
+                      {([
+                        ['all', `All (${total})`],
+                        ['running', `Running (${runningCount})`],
+                        ['done', `Done (${doneCount})`],
+                        ['failed', `Failed (${failedCount})`],
+                        ['pending', `Pending (${pendingCount})`],
+                      ] as const).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className="dsh-chip"
+                          data-on={String(swarmFilter === key)}
+                          aria-pressed={swarmFilter === key}
+                          style={{ height: 21, fontSize: 10.5 }}
+                          onClick={() => setSwarmFilter(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
 
-                    {(tw.originalObjective || tw.objective) && (
-                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                        {tw.originalObjective || tw.objective}
-                      </div>
-                    )}
-
-                    {/* 3D µ-Bot Live Agent Stage */}
-                    {botActors.length > 0 && (
-                      <div className={styles.botStage} aria-label="Active teamwork agents">
-                        {botActors.map((a) => (
-                          <div
-                            key={a.id}
-                            className={styles.botCard}
-                            data-role={a.role}
-                            data-status={a.state}
-                          >
-                            <div className={styles.botSpriteWrap}>
-                              <img
-                                src={muBotImg}
-                                alt=""
-                                className={`${styles.botSprite} ${a.state === 'working' ? styles.botSpriteWorking : ''}`}
-                              />
-                              <span className={styles.botStatusDot} data-state={a.state} />
-                            </div>
-                            <div className={styles.botInfo}>
-                              <span className={styles.botName}>{a.label}</span>
-                              <span className={styles.botSub}>{a.sub}</span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {total > 0 && (
-                      <>
-                        <div
-                          className={styles.swarmProgressTrack}
-                          role="progressbar"
-                          aria-label={`Teamwork progress: ${doneCount} of ${total} tasks done`}
-                          aria-valuemin={0}
-                          aria-valuemax={total}
-                          aria-valuenow={doneCount}
-                        >
-                          <div className={styles.swarmSegDone} style={{ width: `${pctDone}%` }} />
-                          <div className={styles.swarmSegRunning} style={{ width: `${pctActive}%` }} />
-                          <div className={styles.swarmSegFailed} style={{ width: `${pctBlocked}%` }} />
-                        </div>
-                        <div className={styles.swarmCountsRow}>
-                          <span>
-                            {doneCount}/{total} done · {activeCount} active · {reviewCount} review
-                            {blockedCount > 0 ? ` · ${blockedCount} blocked` : ''}
-                          </span>
-                          {(tw.restarts ?? 0) > 0 && <span>restarts: {tw.restarts}</span>}
-                        </div>
-                        <div className={styles.swarmFilterRow}>
-                          {([
-                            ['all', `All (${total})`],
-                            ['active', `Active (${total - doneCount - reviewCount})`],
-                            ['review', `Review (${reviewCount})`],
-                            ['done', `Done (${doneCount})`],
-                          ] as const).map(([key, label]) => (
-                            <button
-                              key={key}
-                              type="button"
-                              className="dsh-chip"
-                              data-on={String(teamFilter === key)}
-                              aria-pressed={teamFilter === key}
-                              style={{ height: 21, fontSize: 10.5 }}
-                              onClick={() => setTeamFilter(key)}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
-
                     <div className={styles.swarmUnitList}>
-                      {total === 0 ? (
+                      {visibleUnits.length === 0 ? (
                         <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                          Orchestrator is creating tasks on the board…
-                        </div>
-                      ) : visibleTasks.length === 0 ? (
-                        <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                          No {teamFilter} tasks.
+                          No {swarmFilter} units.
                         </div>
                       ) : (
-                        visibleTasks.map((t) => {
-                          const expanded = Boolean(expandedTeamTasks[t.id]);
+                        visibleUnits.map((u) => {
+                          const expanded = Boolean(expandedSwarmUnits[u.id]);
                           const dotClass =
-                            t.status === 'done'
+                            u.status === 'done'
                               ? styles.swarmDotDone
-                              : t.status === 'in_progress' || t.status === 'review'
+                              : u.status === 'running'
                                 ? styles.swarmDotRunning
-                                : t.status === 'blocked'
+                                : u.status === 'failed'
                                   ? styles.swarmDotFailed
                                   : styles.swarmDotPending;
+                          const fallbackPreview =
+                            u.status === 'done'
+                              ? 'Completed'
+                              : u.status === 'failed'
+                                ? 'Failed'
+                                : u.status === 'running'
+                                  ? 'Running…'
+                                  : 'Queued';
+                          const preview = u.error || u.summary || fallbackPreview;
+                          const emptyDetailText =
+                            u.status === 'done'
+                              ? 'Unit completed without a text summary.'
+                              : u.status === 'failed'
+                                ? 'Unit failed without an error message.'
+                                : u.status === 'running'
+                                  ? 'Worker is still running…'
+                                  : 'Queued for next available worker slot.';
                           return (
-                            <div key={t.id} className={styles.swarmUnitItem}>
+                            <div key={u.id} className={styles.swarmUnitItem}>
                               <button
                                 type="button"
                                 className={styles.swarmUnitHead}
                                 aria-expanded={expanded}
                                 onClick={() =>
-                                  setExpandedTeamTasks((prev) => ({
+                                  setExpandedSwarmUnits((prev) => ({
                                     ...prev,
-                                    [t.id]: !prev[t.id],
+                                    [u.id]: !prev[u.id],
                                   }))
                                 }
                               >
                                 <div className={styles.swarmUnitTop}>
                                   <div className={styles.swarmUnitIdent}>
                                     <span className={`${styles.swarmDot} ${dotClass}`} />
-                                    <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{t.id}</span>
-                                    <span className={styles.swarmUnitTitle}>{t.title}</span>
+                                    <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{u.id}</span>
+                                    <span className={styles.swarmUnitTitle}>{u.title}</span>
                                   </div>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                                    <span className={styles.hubBadge}>{t.status}</span>
+                                    {u.typeName && <span className={styles.hubBadge}>{u.typeName}</span>}
                                     <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
                                       {expanded ? '▾' : '▸'}
                                     </span>
                                   </div>
                                 </div>
-                                {(t.role || t.assignee || t.worktreeBranch) && (
-                                  <div className={styles.hubMetaRow}>
-                                    {t.role && <span>{t.role}</span>}
-                                    {t.assignee && <span className="mono">@{t.assignee}</span>}
-                                    {t.worktreeBranch && <span className="mono">{t.worktreeBranch}</span>}
-                                  </div>
-                                )}
+                                <div
+                                  className={styles.swarmUnitPreview}
+                                  style={u.error ? { color: 'var(--red)' } : undefined}
+                                >
+                                  {preview}
+                                </div>
                               </button>
                               {expanded && (
                                 <div className={styles.swarmUnitDetail}>
-                                  {t.description && (
-                                    <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap' }}>
-                                      {t.description}
+                                  <div className={styles.hubMetaRow}>
+                                    <span className={styles.hubBadge}>{u.status}</span>
+                                    {u.workspace && <span className="mono">{u.workspace}</span>}
+                                    {u.workerId && <span className="mono">@{u.workerId}</span>}
+                                    {u.worktreeBranch && <span className="mono">{u.worktreeBranch}</span>}
+                                    {(u.retries ?? 0) > 0 && (
+                                      <span className="mono">retries: {u.retries}</span>
+                                    )}
+                                  </div>
+                                  {(u.error || u.status === 'failed') && (
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                      <span style={{ fontSize: 11.5, color: 'var(--red)', wordBreak: 'break-word' }}>
+                                        {u.error || 'Unit failed.'}
+                                      </span>
+                                      {u.status === 'failed' && (
+                                        <button
+                                          type="button"
+                                          className="dsh-chip"
+                                          style={{ height: 22, fontSize: 11, flex: 'none' }}
+                                          onClick={() => onWorkflowAction('swarm_retry_failed', { unitId: u.id })}
+                                        >
+                                          Retry {u.id}
+                                        </button>
+                                      )}
                                     </div>
                                   )}
-                                  {t.notes && (
-                                    <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)', whiteSpace: 'pre-wrap' }}>
-                                      {t.notes}
-                                    </div>
+                                  {u.summary && (
+                                    <pre className={`${styles.swarmUnitReport} dsh-scroll`}>{u.summary}</pre>
                                   )}
-                                  {t.dependsOn && t.dependsOn.length > 0 && (
-                                    <div className={styles.hubMetaRow}>
-                                      <span>depends on:</span>
-                                      <span className="mono">{t.dependsOn.join(', ')}</span>
-                                    </div>
-                                  )}
-                                  {!t.description && !t.notes && !(t.dependsOn && t.dependsOn.length > 0) && (
+                                  {!u.summary && !u.error && u.status !== 'failed' && (
                                     <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                                      No additional notes yet.
+                                      {emptyDetailText}
                                     </div>
                                   )}
                                 </div>
@@ -2159,465 +2823,363 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         })
                       )}
                     </div>
+                  </>
+                )}
 
-                    {/* Always-visible Shared Agent Communication Board */}
-                    <div className={styles.sharedBoard}>
-                      <div className={styles.sharedBoardHead}>
-                        <span className={styles.sharedBoardTitle}>Shared Agent Board</span>
-                        <span className={styles.hubBadge}>{boardNotes.length}</span>
-                      </div>
-                      <div className={`${styles.sharedBoardFeed} dsh-scroll`}>
-                        {boardNotes.length === 0 ? (
-                          <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                            Agents share findings, API contracts, and warnings here.
-                          </div>
-                        ) : (
-                          boardNotes.map((n) => (
-                            <div key={n.id} className={styles.boardNote} data-kind={n.kind}>
-                              <div className={styles.boardNoteTop}>
-                                <span className={styles.boardNoteKind}>{n.kind}</span>
-                                <span className={styles.boardNoteTopic}>{n.topic}</span>
-                                <span className={`${styles.boardNoteAuthor} mono`}>@{n.author}</span>
-                              </div>
-                              <div className={styles.boardNoteBody}>{n.body}</div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                      {tw.active && (
-                        <form className={styles.boardPostForm} onSubmit={submitTeamNote}>
-                          <input
-                            type="text"
-                            className={styles.boardPostInput}
-                            placeholder="Post direction or note to agents…"
-                            value={boardDraft}
-                            onChange={(e) => setBoardDraft(e.target.value)}
-                          />
-                          <button
-                            type="submit"
-                            className="dsh-chip"
-                            style={{ height: 26, fontSize: 11 }}
-                            disabled={!boardDraft.trim()}
-                          >
-                            Post
-                          </button>
-                        </form>
-                      )}
-                    </div>
+                {/* Always-visible Shared Agent Communication Board */}
+                <div className={styles.sharedBoard}>
+                  <div className={styles.sharedBoardHead}>
+                    <span className={styles.sharedBoardTitle}>Shared Agent Board</span>
+                    <span className={styles.hubBadge}>{swarmBoardNotes.length}</span>
                   </div>
-                );
-              })()}
-
-              {/* Swarm Fan-Out / Fan-In Board Card */}
-              {workflow?.swarm && (workflow.swarm.active || (workflow.swarm.units?.length ?? 0) > 0 || workflow.swarm.objective) && (() => {
-                const sw = workflow.swarm;
-                const units = sw.units ?? [];
-                const total = units.length;
-                const doneCount = units.filter((u) => u.status === 'done').length;
-                const runningCount = units.filter((u) => u.status === 'running').length;
-                const failedCount = units.filter((u) => u.status === 'failed').length;
-                const pendingCount = units.filter((u) => u.status === 'pending').length;
-                const pctDone = total > 0 ? (doneCount / total) * 100 : 0;
-                const pctRunning = total > 0 ? (runningCount / total) * 100 : 0;
-                const pctFailed = total > 0 ? (failedCount / total) * 100 : 0;
-                const visibleUnits = units.filter((u) => swarmFilter === 'all' || u.status === swarmFilter);
-                const maxConc = sw.maxConcurrent || 6;
-                const statusBadge = sw.active
-                  ? `${runningCount}/${maxConc} slots`
-                  : pendingCount > 0 || runningCount > 0
-                    ? 'stopped'
-                    : failedCount > 0
-                      ? 'failed'
-                      : 'completed';
-                const swarmBoardNotes: BoardNote[] = sw.boardNotes ?? [];
-                const stageUnits = [...units]
-                  .sort((a, b) => {
-                    const order: Record<string, number> = { running: 0, failed: 1, pending: 2, done: 3 };
-                    return (order[a.status] ?? 4) - (order[b.status] ?? 4);
-                  })
-                  .slice(0, 6);
-                const submitSwarmNote = (e: React.FormEvent) => {
-                  e.preventDefault();
-                  const body = boardDraft.trim();
-                  if (!body) return;
-                  onWorkflowAction('board_post', { kind: 'user', topic: 'Direction', body });
-                  setBoardDraft('');
-                };
-
-                return (
-                  <div className={styles.wfCard}>
-                    <div className={styles.wfCardHead}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span className={styles.wfTitle}>Swarm</span>
-                        <span className={styles.hubBadge}>{statusBadge}</span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {failedCount > 0 && (
-                          <button
-                            type="button"
-                            className="dsh-chip"
-                            style={{ height: 22, fontSize: 11, color: 'var(--amber, var(--accent))' }}
-                            onClick={() => onWorkflowAction('swarm_retry_failed')}
-                          >
-                            Retry Failed ({failedCount})
-                          </button>
-                        )}
-                        {sw.active && (
-                          <button
-                            type="button"
-                            className="dsh-chip"
-                            style={{ height: 22, fontSize: 11, color: 'var(--red)' }}
-                            onClick={() => onWorkflowAction('swarm_stop')}
-                          >
-                            Stop
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {(sw.originalObjective || sw.objective) && (
-                      <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                        {sw.originalObjective || sw.objective}
-                      </div>
-                    )}
-
-                    {/* 3D µ-Bot Swarm Stage */}
-                    {stageUnits.length > 0 && (
-                      <div className={styles.botStage} aria-label="Swarm agents">
-                        {stageUnits.map((u) => {
-                          const state =
-                            u.status === 'running'
-                              ? 'working'
-                              : u.status === 'done'
-                                ? 'done'
-                                : u.status === 'failed'
-                                  ? 'failed'
-                                  : 'idle';
-                          return (
-                            <div
-                              key={u.id}
-                              className={styles.botCard}
-                              data-role={(u.typeName || 'research').toLowerCase()}
-                              data-status={state}
-                            >
-                              <div className={styles.botSpriteWrap}>
-                                <img
-                                  src={muBotImg}
-                                  alt=""
-                                  className={`${styles.botSprite} ${state === 'working' ? styles.botSpriteWorking : ''}`}
-                                />
-                                <span className={styles.botStatusDot} data-state={state} />
-                              </div>
-                              <div className={styles.botInfo}>
-                                <span className={styles.botName}>{u.id} · {u.title}</span>
-                                <span className={styles.botSub}>{u.typeName || 'worker'} · {u.status}</span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {total > 0 && (
-                      <>
-                        <div
-                          className={styles.swarmProgressTrack}
-                          role="progressbar"
-                          aria-label={`Swarm progress: ${doneCount} of ${total} units done`}
-                          aria-valuemin={0}
-                          aria-valuemax={total}
-                          aria-valuenow={doneCount}
-                        >
-                          <div className={styles.swarmSegDone} style={{ width: `${pctDone}%` }} />
-                          <div className={styles.swarmSegRunning} style={{ width: `${pctRunning}%` }} />
-                          <div className={styles.swarmSegFailed} style={{ width: `${pctFailed}%` }} />
-                        </div>
-                        <div className={styles.swarmCountsRow}>
-                          <span>
-                            {doneCount}/{total} done · {runningCount} running · {pendingCount} pending
-                            {failedCount > 0 ? ` · ${failedCount} failed` : ''}
-                          </span>
-                          {typeof sw.maxRetries === 'number' && <span>max retries: {sw.maxRetries}</span>}
-                        </div>
-                      </>
-                    )}
-
-                    {(sw.synthesisMarkdown || sw.synthesisPath) && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <button
-                          type="button"
-                          className={styles.swarmSynthesisToggle}
-                          aria-expanded={swarmSynthesisOpen}
-                          onClick={() => setSwarmSynthesisOpen((prev) => !prev)}
-                        >
-                          <span style={{ fontWeight: 500, color: 'var(--green)' }}>
-                            SWARM_SYNTHESIS.md
-                          </span>
-                          <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                            {swarmSynthesisOpen ? 'Hide' : 'Show'}
-                          </span>
-                        </button>
-                        {swarmSynthesisOpen && (
-                          swarmSynthesisHtml ? (
-                            <div
-                              className={`${styles.wfMarkdown} dsh-markdown dsh-markdown-compact dsh-scroll`}
-                              onClick={(e) =>
-                                handleRenderedMarkdownClick(e, (file) => {
-                                  onSelectTab('files');
-                                  void loadFile(file);
-                                })
-                              }
-                              dangerouslySetInnerHTML={{ __html: swarmSynthesisHtml }}
-                            />
-                          ) : (
-                            <div className={styles.wfMarkdown} style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                              Saved at <span className="mono">{sw.synthesisPath}</span>
-                            </div>
-                          )
-                        )}
-                      </div>
-                    )}
-
-                    {total === 0 ? (
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                        Waiting for swarm_dispatch work units…
+                  <div className={`${styles.sharedBoardFeed} dsh-scroll`}>
+                    {swarmBoardNotes.length === 0 ? (
+                      <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                        Swarm workers share findings, API contracts, and warnings here.
                       </div>
                     ) : (
-                      <>
-                        <div className={styles.swarmFilterRow}>
-                          {([
-                            ['all', `All (${total})`],
-                            ['running', `Running (${runningCount})`],
-                            ['done', `Done (${doneCount})`],
-                            ['failed', `Failed (${failedCount})`],
-                            ['pending', `Pending (${pendingCount})`],
-                          ] as const).map(([key, label]) => (
-                            <button
-                              key={key}
-                              type="button"
-                              className="dsh-chip"
-                              data-on={String(swarmFilter === key)}
-                              aria-pressed={swarmFilter === key}
-                              style={{ height: 21, fontSize: 10.5 }}
-                              onClick={() => setSwarmFilter(key)}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className={styles.swarmUnitList}>
-                          {visibleUnits.length === 0 ? (
-                            <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                              No {swarmFilter} units.
-                            </div>
-                          ) : (
-                            visibleUnits.map((u) => {
-                              const expanded = Boolean(expandedSwarmUnits[u.id]);
-                              const dotClass =
-                                u.status === 'done'
-                                  ? styles.swarmDotDone
-                                  : u.status === 'running'
-                                    ? styles.swarmDotRunning
-                                    : u.status === 'failed'
-                                      ? styles.swarmDotFailed
-                                      : styles.swarmDotPending;
-                              const fallbackPreview =
-                                u.status === 'done'
-                                  ? 'Completed'
-                                  : u.status === 'failed'
-                                    ? 'Failed'
-                                    : u.status === 'running'
-                                      ? 'Running…'
-                                      : 'Queued';
-                              const preview = u.error || u.summary || fallbackPreview;
-                              const emptyDetailText =
-                                u.status === 'done'
-                                  ? 'Unit completed without a text summary.'
-                                  : u.status === 'failed'
-                                    ? 'Unit failed without an error message.'
-                                    : u.status === 'running'
-                                      ? 'Worker is still running…'
-                                      : 'Queued for next available worker slot.';
-                              return (
-                                <div key={u.id} className={styles.swarmUnitItem}>
-                                  <button
-                                    type="button"
-                                    className={styles.swarmUnitHead}
-                                    aria-expanded={expanded}
-                                    onClick={() =>
-                                      setExpandedSwarmUnits((prev) => ({
-                                        ...prev,
-                                        [u.id]: !prev[u.id],
-                                      }))
-                                    }
-                                  >
-                                    <div className={styles.swarmUnitTop}>
-                                      <div className={styles.swarmUnitIdent}>
-                                        <span className={`${styles.swarmDot} ${dotClass}`} />
-                                        <span className="mono" style={{ color: 'var(--ink-tertiary)' }}>{u.id}</span>
-                                        <span className={styles.swarmUnitTitle}>{u.title}</span>
-                                      </div>
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                                        {u.typeName && <span className={styles.hubBadge}>{u.typeName}</span>}
-                                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
-                                          {expanded ? '▾' : '▸'}
-                                        </span>
-                                      </div>
-                                    </div>
-                                    <div
-                                      className={styles.swarmUnitPreview}
-                                      style={u.error ? { color: 'var(--red)' } : undefined}
-                                    >
-                                      {preview}
-                                    </div>
-                                  </button>
-                                  {expanded && (
-                                    <div className={styles.swarmUnitDetail}>
-                                      <div className={styles.hubMetaRow}>
-                                        <span className={styles.hubBadge}>{u.status}</span>
-                                        {u.workspace && <span className="mono">{u.workspace}</span>}
-                                        {u.workerId && <span className="mono">@{u.workerId}</span>}
-                                        {u.worktreeBranch && <span className="mono">{u.worktreeBranch}</span>}
-                                        {(u.retries ?? 0) > 0 && (
-                                          <span className="mono">retries: {u.retries}</span>
-                                        )}
-                                      </div>
-                                      {(u.error || u.status === 'failed') && (
-                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                          <span style={{ fontSize: 11.5, color: 'var(--red)', wordBreak: 'break-word' }}>
-                                            {u.error || 'Unit failed.'}
-                                          </span>
-                                          {u.status === 'failed' && (
-                                            <button
-                                              type="button"
-                                              className="dsh-chip"
-                                              style={{ height: 22, fontSize: 11, flex: 'none' }}
-                                              onClick={() => onWorkflowAction('swarm_retry_failed', { unitId: u.id })}
-                                            >
-                                              Retry {u.id}
-                                            </button>
-                                          )}
-                                        </div>
-                                      )}
-                                      {u.summary && (
-                                        <pre className={`${styles.swarmUnitReport} dsh-scroll`}>{u.summary}</pre>
-                                      )}
-                                      {!u.summary && !u.error && u.status !== 'failed' && (
-                                        <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                                          {emptyDetailText}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                      </>
-                    )}
-
-                    {/* Always-visible Shared Agent Communication Board */}
-                    <div className={styles.sharedBoard}>
-                      <div className={styles.sharedBoardHead}>
-                        <span className={styles.sharedBoardTitle}>Shared Agent Board</span>
-                        <span className={styles.hubBadge}>{swarmBoardNotes.length}</span>
-                      </div>
-                      <div className={`${styles.sharedBoardFeed} dsh-scroll`}>
-                        {swarmBoardNotes.length === 0 ? (
-                          <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                            Swarm workers share findings, API contracts, and warnings here.
+                      swarmBoardNotes.map((n) => (
+                        <div key={n.id} className={styles.boardNote} data-kind={n.kind}>
+                          <div className={styles.boardNoteTop}>
+                            <span className={styles.boardNoteKind}>{n.kind}</span>
+                            <span className={styles.boardNoteTopic}>{n.topic}</span>
+                            <span className={`${styles.boardNoteAuthor} mono`}>@{n.author}</span>
                           </div>
-                        ) : (
-                          swarmBoardNotes.map((n) => (
-                            <div key={n.id} className={styles.boardNote} data-kind={n.kind}>
-                              <div className={styles.boardNoteTop}>
-                                <span className={styles.boardNoteKind}>{n.kind}</span>
-                                <span className={styles.boardNoteTopic}>{n.topic}</span>
-                                <span className={`${styles.boardNoteAuthor} mono`}>@{n.author}</span>
-                              </div>
-                              <div className={styles.boardNoteBody}>{n.body}</div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                      {sw.active && (
-                        <form className={styles.boardPostForm} onSubmit={submitSwarmNote}>
-                          <input
-                            type="text"
-                            className={styles.boardPostInput}
-                            placeholder="Post note to swarm agents…"
-                            value={boardDraft}
-                            onChange={(e) => setBoardDraft(e.target.value)}
-                          />
-                          <button
-                            type="submit"
-                            className="dsh-chip"
-                            style={{ height: 26, fontSize: 11 }}
-                            disabled={!boardDraft.trim()}
-                          >
-                            Post
-                          </button>
-                        </form>
-                      )}
-                    </div>
+                          <div className={styles.boardNoteBody}>{n.body}</div>
+                        </div>
+                      ))
+                    )}
                   </div>
-                );
-              })()}
-
-              {/* Quick-Start Workflows */}
-              <div className={styles.wfCard}>
-                <div className={styles.wfTitle}>Start workflows</div>
-                <div className={styles.wfBtnRow}>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    onClick={() => onSendCommand('/grill-me ')}
-                  >
-                    /grill-me
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    onClick={() => onSendCommand('/plan ')}
-                  >
-                    /plan
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    onClick={() => onSendCommand('/goal ')}
-                  >
-                    /goal
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    onClick={() => onSendCommand('/teamwork ')}
-                  >
-                    /teamwork
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    onClick={() => onSendCommand('/swarm ')}
-                  >
-                    /swarm
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-chip"
-                    data-on={String(Boolean(workflow?.deepReasoning))}
-                    onClick={() => onWorkflowAction('deep_toggle')}
-                  >
-                    Deep Reasoning
-                  </button>
+                  {sw.active && (
+                    <form className={styles.boardPostForm} onSubmit={submitSwarmNote}>
+                      <input
+                        type="text"
+                        className={styles.boardPostInput}
+                        placeholder="Post note to swarm agents…"
+                        value={boardDraft}
+                        onChange={(e) => setBoardDraft(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="dsh-chip"
+                        style={{ height: 26, fontSize: 11 }}
+                        disabled={!boardDraft.trim()}
+                      >
+                        Post
+                      </button>
+                    </form>
+                  )}
                 </div>
               </div>
+            );
+          };
+
+          const selectedHistoryEntry = wfHistoryDetail
+            ? visibleHistoryItems.find((item) => item.kind === wfHistoryDetail) ?? null
+            : null;
+
+          return (
+            <div className={`${styles.scrollBody} dsh-scroll`}>
+              <div className={styles.wfWrap}>
+                {/* Variant 2B Sub-Tab Navigation */}
+                <div className={styles.wfSubTabBar}>
+                  <div className={styles.wfSubTabScroll}>
+                    {activeTabs.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        className={styles.wfSubTab}
+                        data-active={String(resolvedSubTab === tab.id)}
+                        aria-pressed={resolvedSubTab === tab.id}
+                        onClick={() => {
+                          setWfSubTab(tab.id);
+                          setWfHistoryDetail(null);
+                        }}
+                      >
+                        <span className="dot-live" />
+                        <span>{tab.label}</span>
+                        {tab.count && <span className={styles.wfSubTabCount}>{tab.count}</span>}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={styles.wfSubTab}
+                      data-active={String(resolvedSubTab === 'history')}
+                      aria-pressed={resolvedSubTab === 'history'}
+                      onClick={() => {
+                        setWfSubTab('history');
+                        setWfHistoryDetail(null);
+                      }}
+                    >
+                      <span>History</span>
+                      <span className={styles.wfSubTabCount}>({visibleHistoryItems.length})</span>
+                    </button>
+                  </div>
+                  <div className={styles.wfSubTabActions}>
+                    {workflow?.deepReasoning && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        data-on="true"
+                        style={{ height: 24, fontSize: 10.5 }}
+                        title="Deep Reasoning active — click to toggle"
+                        onClick={() => onWorkflowAction('deep_toggle')}
+                      >
+                        Deep
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.wfSubTabPlus}
+                      data-active={String(resolvedSubTab === 'start')}
+                      aria-label="Start workflow"
+                      aria-pressed={resolvedSubTab === 'start'}
+                      title="Start workflow"
+                      onClick={() => {
+                        setWfSubTab((prev) => (prev === 'start' ? null : 'start'));
+                        setWfHistoryDetail(null);
+                      }}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                {/* Active Tab Content */}
+                {resolvedSubTab === 'plan' && planData && renderPlanCard(planData)}
+                {resolvedSubTab === 'goal' && goalData && renderGoalCard(goalData)}
+                {resolvedSubTab === 'teamwork' && teamworkData && renderTeamworkCard(teamworkData)}
+                {resolvedSubTab === 'swarm' && swarmData && renderSwarmCard(swarmData)}
+
+                {/* History Tab Content */}
+                {resolvedSubTab === 'history' && (
+                  selectedHistoryEntry ? (
+                    <>
+                      <div className={styles.wfSegBar}>
+                        <button
+                          type="button"
+                          className="dsh-chip"
+                          style={{ height: 22, fontSize: 11 }}
+                          onClick={() => setWfHistoryDetail(null)}
+                        >
+                          ← Back to History
+                        </button>
+                        <button
+                          type="button"
+                          className="dsh-chip"
+                          style={{ height: 22, fontSize: 11 }}
+                          onClick={() => dismissHistoryEntry(selectedHistoryEntry)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {selectedHistoryEntry.kind === 'plan' && planData && renderPlanCard(planData)}
+                      {selectedHistoryEntry.kind === 'goal' && goalData && renderGoalCard(goalData)}
+                      {selectedHistoryEntry.kind === 'teamwork' && teamworkData && renderTeamworkCard(teamworkData)}
+                      {selectedHistoryEntry.kind === 'swarm' && swarmData && renderSwarmCard(swarmData)}
+                    </>
+                  ) : (
+                    <div className={styles.wfCard}>
+                      <div className={styles.wfCardHead}>
+                        <span className={styles.wfTitle}>Workflow History</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {dismissedHistoryCount > 0 && (
+                            <button
+                              type="button"
+                              className="dsh-chip"
+                              style={{ height: 22, fontSize: 11 }}
+                              onClick={() => setWfDismissedHistory({})}
+                            >
+                              Restore ({dismissedHistoryCount})
+                            </button>
+                          )}
+                          {visibleHistoryItems.length > 0 && (
+                            <button
+                              type="button"
+                              className="dsh-chip"
+                              style={{ height: 22, fontSize: 11 }}
+                              onClick={clearAllHistory}
+                            >
+                              Clear history
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {visibleHistoryItems.length === 0 ? (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                            {dismissedHistoryCount > 0 ? 'History cleared.' : 'No workflow history.'}
+                          </span>
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ height: 22, fontSize: 11 }}
+                            onClick={() => setWfSubTab('start')}
+                          >
+                            Start workflow
+                          </button>
+                        </div>
+                      ) : (
+                        <div className={styles.wfHistList}>
+                          {visibleHistoryItems.map((item) => (
+                            <div key={item.kind} className={styles.wfHistRow}>
+                              <div className={styles.wfHistMain}>
+                                <div className={styles.wfHistTitle} title={item.title}>
+                                  {item.title}
+                                </div>
+                                <div className={styles.wfHistMeta}>
+                                  <span className={styles.hubBadge}>{item.badge}</span>
+                                  {item.countLabel && <span>{item.countLabel}</span>}
+                                  {item.subtitle && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{item.subtitle}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div className={styles.wfHistActions}>
+                                {item.kind === 'plan' && Boolean(planHtml) && (
+                                  <button
+                                    type="button"
+                                    className="dsh-chip"
+                                    style={{ height: 22, fontSize: 11 }}
+                                    onClick={() => setPlanModalOpen(true)}
+                                  >
+                                    Read
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="dsh-chip"
+                                  style={{ height: 22, fontSize: 11 }}
+                                  onClick={() => setWfHistoryDetail(item.kind)}
+                                >
+                                  Open
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.wfIconDismiss}
+                                  aria-label={`Remove ${item.title} from history`}
+                                  title="Remove from history"
+                                  onClick={() => dismissHistoryEntry(item)}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                )}
+
+                {/* + Start Workflows Launcher Grid */}
+                {resolvedSubTab === 'start' && (
+                  <div className={styles.wfCard}>
+                    <div className={styles.wfCardHead}>
+                      <span className={styles.wfTitle}>Start workflows</span>
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        data-on={String(Boolean(workflow?.deepReasoning))}
+                        style={{ height: 22, fontSize: 11 }}
+                        onClick={() => onWorkflowAction('deep_toggle')}
+                      >
+                        Deep Reasoning
+                      </button>
+                    </div>
+                    <div className={styles.wfLaunchGrid}>
+                      <button
+                        type="button"
+                        className={styles.wfLaunchTile}
+                        onClick={() => onSendCommand('/grill-me ')}
+                      >
+                        <span className={styles.wfLaunchCmd}>/grill-me</span>
+                        <span className={styles.wfLaunchHint}>Interactive interview &amp; edge cases</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.wfLaunchTile}
+                        onClick={() => onSendCommand('/plan ')}
+                      >
+                        <span className={styles.wfLaunchCmd}>/plan</span>
+                        <span className={styles.wfLaunchHint}>Read-only implementation plan</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.wfLaunchTile}
+                        onClick={() => onSendCommand('/goal ')}
+                      >
+                        <span className={styles.wfLaunchCmd}>/goal</span>
+                        <span className={styles.wfLaunchHint}>Iterative goal &amp; verify loop</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.wfLaunchTile}
+                        onClick={() => onSendCommand('/teamwork ')}
+                      >
+                        <span className={styles.wfLaunchCmd}>/teamwork</span>
+                        <span className={styles.wfLaunchHint}>Coordinated multi-agent board</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.wfLaunchTile}
+                        onClick={() => onSendCommand('/swarm ')}
+                      >
+                        <span className={styles.wfLaunchCmd}>/swarm</span>
+                        <span className={styles.wfLaunchHint}>Parallel fan-out / fan-in units</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Fullscreen Plan Reader Modal */}
+              {planModalOpen && planData && Boolean(planHtml) && (
+                <div
+                  className={styles.wfModalMask}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={planData.title ? `Plan: ${planData.title}` : 'Plan document'}
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
+                      setPlanModalOpen(false);
+                    }
+                  }}
+                >
+                  <div className={styles.wfModalCard}>
+                    <div className={styles.wfModalHead}>
+                      <span className={styles.wfModalTitle}>
+                        Plan{planData.title ? `: ${planData.title}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 24, fontSize: 11.5 }}
+                        onClick={() => setPlanModalOpen(false)}
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <div
+                      className={`${styles.wfModalBody} dsh-markdown dsh-scroll`}
+                      onClick={(e) =>
+                        handleRenderedMarkdownClick(e, (file) => {
+                          setPlanModalOpen(false);
+                          onSelectTab('files');
+                          void loadFile(file);
+                        })
+                      }
+                      dangerouslySetInnerHTML={{ __html: planHtml }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'memory' && (
           <MemoryTab

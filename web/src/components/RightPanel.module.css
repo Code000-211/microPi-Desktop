@@ -1190,4 +1190,317 @@
   border-color: var(--accent);
 }
 
+.botCardInteractive {
+  appearance: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.botCardInteractive:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-l3, var(--border-l2));
+}
+
+.botCardInteractive[data-active="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Variant 2B Workflow Sub-Tabs, History & Plan Reader Modal */
+.wfSubTabBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 0.5px solid var(--border-l1);
+}
+
+.wfSubTabScroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wfSubTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 0.5px solid var(--border-l1);
+  background: var(--bg-base);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.wfSubTab:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.wfSubTab[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.wfSubTabCount {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-tertiary);
+}
+
+.wfSubTabActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.wfSubTabPlus {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-base);
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+
+.wfSubTabPlus:hover,
+.wfSubTabPlus[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wfSegBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wfSegRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-layer-2);
+  border: 0.5px solid var(--border-l1);
+}
+
+.wfSegBtn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.wfSegBtn:hover {
+  color: var(--ink-primary);
+}
+
+.wfSegBtn[data-active="true"] {
+  background: var(--bg-base);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.wfLaunchGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.wfLaunchTile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border-l1);
+  background: var(--bg-base);
+  color: var(--ink-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.wfLaunchTile:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-l2);
+}
+
+.wfLaunchCmd {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.wfLaunchHint {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--ink-tertiary);
+}
+
+.wfHistList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wfHistRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border-l1);
+  background: var(--bg-base);
+  min-width: 0;
+}
+
+.wfHistRow:hover {
+  background: var(--bg-layer-2);
+}
+
+.wfHistMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wfHistTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfHistMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfHistActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.wfIconDismiss {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.wfIconDismiss:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+  border-color: var(--border-l1);
+}
+
+.wfModalMask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--bg-mask);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.wfModalCard {
+  width: min(860px, 100%);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-base);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.wfModalHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 0.5px solid var(--border-l1);
+  background: var(--bg-layer-2);
+  flex: none;
+}
+
+.wfModalTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wfModalBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+}
+
 
