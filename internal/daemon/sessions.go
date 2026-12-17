@@ -1477,19 +1477,20 @@ func (s *Server) requireWritableSession(w http.ResponseWriter, r *http.Request) 
 	return ms, sess, true
 }
 
-func decodeChatInput(w http.ResponseWriter, r *http.Request) (string, []ai.ImageContent, int, string) {
+func decodeChatInput(w http.ResponseWriter, r *http.Request) (string, []ai.ImageContent, bool, int, string) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatInputBodyBytes)
 	var req struct {
-		Prompt string            `json:"prompt"`
-		Text   string            `json:"text"`
-		Images []ai.ImageContent `json:"images"`
+		Prompt    string            `json:"prompt"`
+		Text      string            `json:"text"`
+		Images    []ai.ImageContent `json:"images"`
+		Interrupt bool              `json:"interrupt"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			return "", nil, http.StatusRequestEntityTooLarge, "request body too large"
+			return "", nil, false, http.StatusRequestEntityTooLarge, "request body too large"
 		}
-		return "", nil, http.StatusBadRequest, "invalid json body"
+		return "", nil, false, http.StatusBadRequest, "invalid json body"
 	}
 	text := req.Prompt
 	if text == "" {
@@ -1501,22 +1502,61 @@ func decodeChatInput(w http.ResponseWriter, r *http.Request) (string, []ai.Image
 		for _, img := range req.Images {
 			mime := strings.ToLower(strings.TrimSpace(img.MimeType))
 			if !allowedImageMIMEs[mime] {
-				return "", nil, http.StatusBadRequest, "unsupported image mimeType"
+				return "", nil, false, http.StatusBadRequest, "unsupported image mimeType"
 			}
 			data := strings.TrimSpace(img.Data)
 			if data == "" {
-				return "", nil, http.StatusBadRequest, "image data is required"
+				return "", nil, false, http.StatusBadRequest, "image data is required"
 			}
 			if _, err := base64.StdEncoding.DecodeString(data); err != nil {
-				return "", nil, http.StatusBadRequest, "invalid base64 image data"
+				return "", nil, false, http.StatusBadRequest, "invalid base64 image data"
 			}
 			images = append(images, ai.ImageContent{Data: data, MimeType: mime})
 		}
 	}
 	if text == "" && len(images) == 0 {
-		return "", nil, http.StatusBadRequest, "prompt or images is required"
+		return "", nil, false, http.StatusBadRequest, "prompt or images is required"
 	}
-	return text, images, 0, ""
+	return text, images, req.Interrupt, 0, ""
+}
+
+func (m *managedSession) isBusy(sess *coding.Session) bool {
+	m.mu.Lock()
+	running := m.running
+	m.mu.Unlock()
+	return running || (sess != nil && (sess.IsStreaming() || sess.IsCompacting()))
+}
+
+func (m *managedSession) runPromptAsync(sess *coding.Session, text string, images []ai.ImageContent, interrupt bool) {
+	var opts []*coding.PromptOptions
+	if len(images) > 0 {
+		opts = []*coding.PromptOptions{{Images: images}}
+	}
+	go func() {
+		if interrupt && m.isBusy(sess) {
+			sess.RequestAbort()
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if !sess.IsStreaming() && !sess.IsCompacting() {
+					break
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
+		m.mu.Lock()
+		m.running = true
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			if !sess.IsStreaming() && !sess.IsCompacting() {
+				m.running = false
+			}
+			m.mu.Unlock()
+		}()
+		if err := sess.Prompt(context.Background(), text, opts...); err != nil {
+			m.broadcast("prompt_error", map[string]string{"error": err.Error()})
+		}
+	}()
 }
 
 func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
@@ -1524,31 +1564,28 @@ func (s *Server) handleSessionPrompt(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	text, images, status, errMsg := decodeChatInput(w, r)
+	text, images, interrupt, status, errMsg := decodeChatInput(w, r)
 	if status != 0 {
 		writeError(w, status, errMsg)
 		return
 	}
-	var opts []*coding.PromptOptions
-	if len(images) > 0 {
-		opts = []*coding.PromptOptions{{Images: images}}
-	}
-	go func() {
-		if err := sess.Prompt(context.Background(), text, opts...); err != nil {
-			ms.broadcast("prompt_error", map[string]string{"error": err.Error()})
-		}
-	}()
+	ms.runPromptAsync(sess, text, images, interrupt)
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
 }
 
 func (s *Server) handleSessionSteer(w http.ResponseWriter, r *http.Request) {
-	_, sess, ok := s.requireWritableSession(w, r)
+	ms, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
-	text, images, status, errMsg := decodeChatInput(w, r)
+	text, images, _, status, errMsg := decodeChatInput(w, r)
 	if status != 0 {
 		writeError(w, status, errMsg)
+		return
+	}
+	if !ms.isBusy(sess) {
+		ms.runPromptAsync(sess, text, images, false)
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "sent": true})
 		return
 	}
 	sess.QueueSteer(text, images)
@@ -1556,13 +1593,18 @@ func (s *Server) handleSessionSteer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionFollowUp(w http.ResponseWriter, r *http.Request) {
-	_, sess, ok := s.requireWritableSession(w, r)
+	ms, sess, ok := s.requireWritableSession(w, r)
 	if !ok {
 		return
 	}
-	text, images, status, errMsg := decodeChatInput(w, r)
+	text, images, _, status, errMsg := decodeChatInput(w, r)
 	if status != 0 {
 		writeError(w, status, errMsg)
+		return
+	}
+	if !ms.isBusy(sess) {
+		ms.runPromptAsync(sess, text, images, false)
+		writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "sent": true})
 		return
 	}
 	sess.QueueFollowUp(text, images)
@@ -1583,10 +1625,7 @@ func (s *Server) handleSessionRetry(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ms.mu.Lock()
-	running := ms.running
-	ms.mu.Unlock()
-	if running || sess.IsStreaming() || sess.IsCompacting() {
+	if ms.isBusy(sess) {
 		writeError(w, http.StatusBadRequest, "session is currently busy")
 		return
 	}
@@ -1616,6 +1655,16 @@ func (s *Server) handleSessionRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
+		ms.mu.Lock()
+		ms.running = true
+		ms.mu.Unlock()
+		defer func() {
+			ms.mu.Lock()
+			if !sess.IsStreaming() && !sess.IsCompacting() {
+				ms.running = false
+			}
+			ms.mu.Unlock()
+		}()
 		if err := sess.RetryLast(context.Background()); err != nil {
 			ms.broadcast("prompt_error", map[string]string{"error": err.Error()})
 		}

@@ -85,7 +85,7 @@ interface ChatViewProps {
   collapseThinkingDefault: boolean;
   onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
-  onSend: (text: string, images?: ImagePayload[]) => void;
+  onSend: (text: string, images?: ImagePayload[], interrupt?: boolean) => void;
   onSteer: (text: string, images?: ImagePayload[]) => void;
   onFollowUp: (text: string, images?: ImagePayload[]) => void;
   onAbort: () => void;
@@ -1023,7 +1023,7 @@ interface ChatComposerProps {
   focusSeq?: number;
   onSyncDraft: (text: string) => void;
   onRemoveRef: (ref: string) => void;
-  onSend: (text: string, images?: ImagePayload[]) => void;
+  onSend: (text: string, images?: ImagePayload[], interrupt?: boolean) => void;
   onSteer: (text: string, images?: ImagePayload[]) => void;
   onFollowUp: (text: string, images?: ImagePayload[]) => void;
   onAbort: () => void;
@@ -1077,7 +1077,7 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
-  const [queueMode, setQueueMode] = useState<'steer' | 'followUp'>('steer');
+  const [queueMode, setQueueMode] = useState<'sendNow' | 'steer' | 'followUp'>('sendNow');
   const [slashForceOpen, setSlashForceOpen] = useState(false);
   const [slashIdx, setSlashIdx] = useState(0);
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
@@ -1307,7 +1307,9 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
     }
 
     if (running) {
-      if (queueMode === 'followUp') {
+      if (queueMode === 'sendNow') {
+        onSend(full, imagesPayload, true);
+      } else if (queueMode === 'followUp') {
         onFollowUp(full, imagesPayload);
       } else {
         onSteer(full, imagesPayload);
@@ -1470,9 +1472,11 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
           readOnly
             ? 'Session active in upi CLI — click "Take over" above…'
             : running
-              ? queueMode === 'followUp'
-                ? 'Queue follow-up (runs after this turn, Enter)…'
-                : 'Send steering message while running (Enter)…'
+              ? queueMode === 'sendNow'
+                ? 'Send now (interrupts current run, Enter)…'
+                : queueMode === 'followUp'
+                  ? 'Queue follow-up (runs after this turn, Enter)…'
+                  : 'Send steering message while running (Enter)…'
               : 'Describe a task, @ to mention files, or / for commands…'
         }
         onChange={(e) => handleDraftChange(e.target.value)}
@@ -1631,15 +1635,21 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             <button
               type="button"
               className="dsh-chip"
-              data-on={String(queueMode === 'followUp')}
+              data-on={String(queueMode !== 'sendNow')}
               title={
-                queueMode === 'followUp'
-                  ? 'Mode: Follow-up (runs after current turn) — click for Steer'
-                  : 'Mode: Steer (interrupts after current tool) — click for Follow-up'
+                queueMode === 'sendNow'
+                  ? 'Mode: Send now (interrupts current run and sends immediately) — click for Steer'
+                  : queueMode === 'steer'
+                    ? 'Mode: Steer (interrupts after current tool) — click for Follow-up'
+                    : 'Mode: Follow-up (runs after current turn) — click for Send now'
               }
-              onClick={() => setQueueMode((m) => (m === 'steer' ? 'followUp' : 'steer'))}
+              onClick={() =>
+                setQueueMode((m) =>
+                  m === 'sendNow' ? 'steer' : m === 'steer' ? 'followUp' : 'sendNow',
+                )
+              }
             >
-              {queueMode === 'followUp' ? 'Follow-up' : 'Steer'}
+              {queueMode === 'sendNow' ? 'Send now' : queueMode === 'steer' ? 'Steer' : 'Follow-up'}
             </button>
           )}
 
@@ -1670,9 +1680,11 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
               disabled={readOnly || !hasContent}
               title={
                 running
-                  ? queueMode === 'followUp'
-                    ? 'Queue as follow-up'
-                    : 'Send steer'
+                  ? queueMode === 'sendNow'
+                    ? 'Send now (interrupts current run)'
+                    : queueMode === 'followUp'
+                      ? 'Queue as follow-up'
+                      : 'Send steer'
                   : 'Send (Enter)'
               }
               onClick={handleSubmit}

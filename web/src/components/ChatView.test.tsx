@@ -314,6 +314,31 @@ describe('ChatView interleaved thinking and tool timeline', () => {
     expect(onSend.mock.calls[0][0]).toContain('<attached_file name="error.log">');
     expect(onSend.mock.calls[0][0]).toContain('panic: nil pointer');
   });
+
+  it('defaults to direct Send now (interrupt) while running and cycles to Steer and Follow-up on click', () => {
+    const onSend = vi.fn();
+    const onSteer = vi.fn();
+    const onFollowUp = vi.fn();
+    renderChat(makeSession({ running: true }), { onSend, onSteer, onFollowUp });
+
+    const input = screen.getByPlaceholderText(/Send now/);
+    fireEvent.change(input, { target: { value: 'Stop and do X' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('Stop and do X', undefined, true);
+    expect(onSteer).not.toHaveBeenCalled();
+
+    // Click mode chip -> Steer
+    fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+    fireEvent.change(input, { target: { value: 'Adjust direction' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSteer).toHaveBeenCalledWith('Adjust direction', undefined);
+
+    // Click mode chip -> Follow-up
+    fireEvent.click(screen.getByRole('button', { name: 'Steer' }));
+    fireEvent.change(input, { target: { value: 'Run tests next' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onFollowUp).toHaveBeenCalledWith('Run tests next', undefined);
+  });
 });
 
 

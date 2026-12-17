@@ -705,10 +705,11 @@ export const App: React.FC = () => {
             setActiveTools([]);
             setQueuedSteering([]);
             setQueuedFollowUp([]);
+            setActiveSession((prev) => (prev ? { ...prev, running: false } : prev));
             api
               .getSession(activeSessionId)
               .then((fresh) => setActiveSession(fresh))
-              .catch(() => setActiveSession((prev) => (prev ? { ...prev, running: false } : prev)));
+              .catch(() => {});
             void deps.refreshDiff();
             void deps.refreshSessions();
             deps.notifyDesktop('microPi', 'Agent turn finished');
@@ -1427,11 +1428,11 @@ export const App: React.FC = () => {
     showToast(`Inserted ${ref} into composer`);
   }, [showToast]);
 
-  const handleSend = useCallback((text: string, images?: ImagePayload[]) => {
+  const handleSend = useCallback((text: string, images?: ImagePayload[], interrupt?: boolean) => {
     const id = keyStateRef.current.activeSession?.id;
     if (!id) return;
     setComposerRefs([]);
-    void api.sendPrompt(id, text, images).catch((err) => {
+    void api.sendPrompt(id, text, images, interrupt ? { interrupt: true } : undefined).catch((err) => {
       showToast(err instanceof Error ? err.message : 'Send failed', 'error');
     });
   }, [showToast]);
@@ -1442,8 +1443,8 @@ export const App: React.FC = () => {
     setComposerRefs([]);
     void api
       .steerSession(id, text, images)
-      .then(() => {
-        showToast('Steer queued');
+      .then((res) => {
+        if (res?.queued) showToast('Steer queued');
       })
       .catch((err) => {
         showToast(err instanceof Error ? err.message : 'Steer failed', 'error');
@@ -1456,8 +1457,8 @@ export const App: React.FC = () => {
     setComposerRefs([]);
     void api
       .followUpSession(id, text, images)
-      .then(() => {
-        showToast('Follow-up queued');
+      .then((res) => {
+        if (res?.queued) showToast('Follow-up queued');
       })
       .catch((err) => {
         showToast(err instanceof Error ? err.message : 'Follow-up failed', 'error');

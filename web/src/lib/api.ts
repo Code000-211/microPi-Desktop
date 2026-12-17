@@ -363,18 +363,24 @@ export const api = {
     request<{ deleted: boolean; id: string }>('DELETE', `/api/sessions/${encodeURIComponent(id)}`),
   takeoverSession: (id: string) =>
     request<SessionDetail>('POST', `/api/sessions/${encodeURIComponent(id)}/takeover`),
-  sendPrompt: (id: string, prompt: string, images?: ImagePayload[]) =>
+  sendPrompt: (
+    id: string,
+    prompt: string,
+    images?: ImagePayload[],
+    opts?: { interrupt?: boolean },
+  ) =>
     request<{ accepted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, {
       prompt,
       ...(images && images.length > 0 ? { images } : {}),
+      ...(opts?.interrupt ? { interrupt: true } : {}),
     }),
   steerSession: (id: string, text: string, images?: ImagePayload[]) =>
-    request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/steer`, {
+    request<{ queued?: string; sent?: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/steer`, {
       text,
       ...(images && images.length > 0 ? { images } : {}),
     }),
   followUpSession: (id: string, text: string, images?: ImagePayload[]) =>
-    request<{ queued: string }>('POST', `/api/sessions/${encodeURIComponent(id)}/followup`, {
+    request<{ queued?: string; sent?: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/followup`, {
       text,
       ...(images && images.length > 0 ? { images } : {}),
     }),
