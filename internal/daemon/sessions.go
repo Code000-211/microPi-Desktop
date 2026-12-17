@@ -1528,6 +1528,12 @@ func (m *managedSession) isBusy(sess *coding.Session) bool {
 }
 
 func (m *managedSession) runPromptAsync(sess *coding.Session, text string, images []ai.ImageContent, interrupt bool) {
+	// If a foreground tool call is currently running, steer directly instead of aborting/killing it:
+	// QueueSteer moves the running tool call into the background and delivers the message immediately.
+	if interrupt && m.isBusy(sess) && sess != nil && sess.HasForegroundTools() {
+		sess.QueueSteer(text, images)
+		return
+	}
 	var opts []*coding.PromptOptions
 	if len(images) > 0 {
 		opts = []*coding.PromptOptions{{Images: images}}

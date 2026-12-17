@@ -74,11 +74,13 @@ func (s *Server) resolveWorkspaceRoot(r *http.Request) (Workspace, string, error
 	root := ws.Path
 	if wt := strings.TrimSpace(r.URL.Query().Get("worktree")); wt != "" {
 		cleanWT := filepath.Clean(wt)
-		allowed := false
-		for _, link := range s.state.Snapshot().Worktrees {
-			if link.WorkspaceID == ws.ID && filepath.Clean(link.Path) == cleanWT {
-				allowed = true
-				break
+		allowed := filepath.Clean(ws.Path) == cleanWT
+		if !allowed {
+			for _, link := range s.state.Snapshot().Worktrees {
+				if link.WorkspaceID == ws.ID && filepath.Clean(link.Path) == cleanWT {
+					allowed = true
+					break
+				}
 			}
 		}
 		if !allowed {
@@ -364,6 +366,7 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	go coding.WarmProjectSearch(root)
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
 	dir, err := safeSubpath(root, rel)
 	if err != nil {

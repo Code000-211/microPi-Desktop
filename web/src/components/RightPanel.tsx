@@ -261,6 +261,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const [entries, setEntries] = useState<FileNode[]>([]);
   const [searchQ, setSearchQ] = useState('');
   const [searchHits, setSearchHits] = useState<ProjectSearchHit[] | null>(null);
+  const [searchIndexing, setSearchIndexing] = useState(false);
   const [openTabs, setOpenTabs] = useState<OpenFileTab[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -416,15 +417,40 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     const q = searchQ.trim();
     if (!q) {
       setSearchHits(null);
+      setSearchIndexing(false);
       return;
     }
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const runSearch = (attempt: number) => {
       api
         .workspaceSearch(workspaceId, q, worktreePath)
-        .then((res) => setSearchHits(res.hits ?? []))
-        .catch(() => setSearchHits([]));
-    }, 180);
-    return () => window.clearTimeout(timer);
+        .then((res) => {
+          if (cancelled) return;
+          if (res.ready === false) {
+            setSearchIndexing(true);
+            setSearchHits([]);
+            if (attempt < 30) {
+              timer = window.setTimeout(() => runSearch(attempt + 1), 1000);
+            } else {
+              setSearchIndexing(false);
+            }
+            return;
+          }
+          setSearchIndexing(false);
+          setSearchHits(res.hits ?? []);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setSearchIndexing(false);
+          setSearchHits([]);
+        });
+    };
+    timer = window.setTimeout(() => runSearch(0), 180);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [workspaceId, searchQ, worktreePath, activeTab]);
 
   const activeFileTab = useMemo(
@@ -1386,7 +1412,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                   {!workspaceId ? (
                     <div className={styles.emptyPane}>No active workspace.</div>
                   ) : searchHits !== null ? (
-                    searchHits.length === 0 ? (
+                    searchIndexing ? (
+                      <div className={styles.emptyPane}>Indexing project for docsearch…</div>
+                    ) : searchHits.length === 0 ? (
                       <div className={styles.emptyPane}>No docsearch matches.</div>
                     ) : (
                       searchHits.map((hit, i) => (
