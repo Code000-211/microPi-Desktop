@@ -265,10 +265,18 @@ describe('ChatView interleaved thinking and tool timeline', () => {
 
     renderChat(session);
 
+    // Collapsed by default into a single compact Antigravity-style work row above finalText
+    const workToggle = screen.getByRole('button', { name: /Worked.*2 steps/ });
+    const finalText = screen.getByText('All fixed and verified.');
+    expect(workToggle.compareDocumentPosition(finalText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Inspecting goal\.go/ })).not.toBeInTheDocument();
+
+    // Expanding the work block reveals the interleaved chronological timeline
+    fireEvent.click(workToggle);
+
     const think1Btn = screen.getByRole('button', { name: /Inspecting goal\.go/ });
     const think2Btn = screen.getByRole('button', { name: /Applying the fix/ });
     const stepBtns = screen.getAllByRole('button', { name: /1 step/ });
-    const finalText = screen.getByText('All fixed and verified.');
 
     expect(stepBtns).toHaveLength(2);
     // Verify chronological DOM order: think1 -> tools1 -> think2 -> tools2 -> finalText
@@ -277,7 +285,7 @@ describe('ChatView interleaved thinking and tool timeline', () => {
     expect(think2Btn.compareDocumentPosition(stepBtns[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(stepBtns[1].compareDocumentPosition(finalText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Collapsed by default; clicking expands only that thinking block
+    // Individual thinking blocks stay collapsed until clicked
     expect(screen.queryByText(/Let me read the file first\./)).not.toBeInTheDocument();
     fireEvent.click(think1Btn);
     expect(screen.getByText(/Let me read the file first\./)).toBeInTheDocument();

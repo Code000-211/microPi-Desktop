@@ -273,6 +273,59 @@
   padding-left: 14px;
 }
 
+/* Compact Antigravity-style collapsed work block (groups interleaved thinking + tool runs into 1 row) */
+.workGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workGroupToggle {
+  height: 24px;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+  cursor: pointer;
+  text-align: left;
+  transition: color 100ms ease;
+}
+.workGroupToggle:hover {
+  color: var(--ink-secondary);
+}
+
+.workGroupSummary {
+  flex: none;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.workGroupMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-tertiary);
+  font-weight: 400;
+}
+
+.workGroupBody {
+  margin: 2px 0 4px 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 1.5px solid var(--border-l2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* Bubbleless inline Thinking block (Claude Code style) */
 .thinkingWrap {
   display: flex;

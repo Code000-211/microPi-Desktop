@@ -526,6 +526,7 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
   onReusePrompt,
   onMarkdownClick,
 }) => {
+  const [workOverrides, setWorkOverrides] = useState<Record<string, boolean>>({});
   const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, boolean>>({});
   const [stepsOverrides, setStepsOverrides] = useState<Record<string, boolean>>({});
   const [openStepDetail, setOpenStepDetail] = useState<Record<string, boolean>>({});
@@ -569,6 +570,237 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
     }
     return map;
   }, [turn.items]);
+
+  // Group consecutive non-text items (thinking + tools) into a single Antigravity-style
+  // collapsible work block so long multi-step runs stay one compact line instead of 20+ rows.
+  type WorkTimelineItem = Extract<TurnTimelineItem, { kind: 'thinking' | 'tools' }>;
+  type RenderBlock =
+    | { kind: 'text'; item: Extract<TurnTimelineItem, { kind: 'text' }> }
+    | { kind: 'work'; id: string; items: WorkTimelineItem[] };
+
+  const renderBlocks = useMemo<RenderBlock[]>(() => {
+    const blocks: RenderBlock[] = [];
+    for (const item of turn.items) {
+      if (item.kind === 'text') {
+        blocks.push({ kind: 'text', item });
+        continue;
+      }
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === 'work') {
+        prev.items.push(item);
+      } else {
+        blocks.push({ kind: 'work', id: `work-${item.id}`, items: [item] });
+      }
+    }
+    return blocks;
+  }, [turn.items]);
+
+  const renderWorkItem = (item: WorkTimelineItem, hidePig: boolean) => {
+    if (item.kind === 'thinking') {
+      const override = thinkingOverrides[item.id];
+      const isOpen =
+        override !== undefined
+          ? override
+          : Boolean(item.live) && !collapseThinkingDefault;
+      const prefix = item.live
+        ? 'Thinking…'
+        : item.id === lastThinkingId && thinkingDurationSec && thinkingDurationSec > 0
+          ? `Thought for ${thinkingDurationSec}s`
+          : 'Thought';
+      return (
+        <div key={item.id} className={styles.thinkingWrap}>
+          {item.live && !hidePig && (
+            <div className={styles.pigRow}>
+              <WalkingPig />
+            </div>
+          )}
+          <button
+            type="button"
+            className={styles.thinkingToggle}
+            aria-expanded={isOpen}
+            onClick={() =>
+              setThinkingOverrides((prev) => ({
+                ...prev,
+                [item.id]: !isOpen,
+              }))
+            }
+          >
+            <span className={styles.leadBox}>
+              <ChevronRightIcon
+                style={{
+                  transform: isOpen ? 'rotate(90deg)' : undefined,
+                }}
+              />
+            </span>
+            <span className={`${styles.thinkingPrefix} ${item.live ? 'shimmer' : ''}`}>
+              {prefix}
+              {item.title ? ' ·' : ''}
+            </span>
+            {item.title && (
+              <span className={styles.thinkingTitle} title={item.title}>
+                {item.title}
+              </span>
+            )}
+          </button>
+
+          {isOpen && item.text && (
+            <div
+              ref={item.live ? thinkingBodyRef : undefined}
+              onScroll={
+                item.live
+                  ? () => {
+                      const el = thinkingBodyRef.current;
+                      if (!el) return;
+                      thinkingPinnedRef.current =
+                        el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+                    }
+                  : undefined
+              }
+              className={
+                item.live
+                  ? `${styles.thinkingBody} ${styles.thinkingBodyLive} dsh-scroll`
+                  : styles.thinkingBody
+              }
+            >
+              {item.text}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const groupRunning = item.steps.some((s) => s.running);
+    const override = stepsOverrides[item.id];
+    const stepsExpanded = override !== undefined ? override : groupRunning;
+    return (
+      <div key={item.id} className={styles.procWrap}>
+        <button
+          type="button"
+          className={`${styles.procRow} ${styles.procSummary}`}
+          aria-expanded={stepsExpanded}
+          onClick={() =>
+            setStepsOverrides((prev) => ({
+              ...prev,
+              [item.id]: !stepsExpanded,
+            }))
+          }
+        >
+          <span className={styles.leadBox}>
+            <ChevronRightIcon
+              style={{
+                transform: stepsExpanded ? 'rotate(90deg)' : undefined,
+              }}
+            />
+          </span>
+          <span className={groupRunning ? 'shimmer' : undefined}>
+            {item.steps.length === 1 ? '1 step' : `${item.steps.length} steps`}
+            {groupRunning && workingMessage ? ` · ${workingMessage}` : ''}
+          </span>
+        </button>
+
+        {stepsExpanded && (
+          <div className={styles.procList}>
+            {item.steps.map((step) => {
+              const showDetail = Boolean(openStepDetail[step.id]);
+              const hasExpandable = Boolean(step.editDiff || step.detail);
+              return (
+                <div key={step.id}>
+                  <button
+                    type="button"
+                    className={styles.procRow}
+                    onClick={() => {
+                      if (hasExpandable) {
+                        setOpenStepDetail((prev) => ({
+                          ...prev,
+                          [step.id]: !prev[step.id],
+                        }));
+                      } else if (step.fileHint) {
+                        onOpenFile(step.fileHint);
+                      }
+                    }}
+                  >
+                    <span className={styles.leadBox}>
+                      <span
+                        className={styles.leadIco}
+                        style={{
+                          color: step.isError
+                            ? 'var(--red)'
+                            : !step.running
+                              ? 'var(--ink-tertiary)'
+                              : undefined,
+                        }}
+                      >
+                        {iconForStep(step)}
+                      </span>
+                      <span className={styles.leadChev}>
+                        <ChevronRightIcon
+                          style={{
+                            transform: showDetail ? 'rotate(90deg)' : undefined,
+                          }}
+                        />
+                      </span>
+                    </span>
+                    <span
+                      className={`${styles.procText} ${step.running ? 'shimmer' : ''}`}
+                    >
+                      {step.label}
+                    </span>
+                  </button>
+                  {showDetail && step.editDiff ? (
+                    <div className={styles.inlineDiff}>
+                      <div className={styles.inlineDiffHead}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {step.editDiff.filePath || step.toolName}
+                          {' · '}
+                          <span style={{ color: 'var(--red)' }}>-{step.editDiff.oldLines.length}</span>
+                          {' '}
+                          <span style={{ color: 'var(--green)' }}>+{step.editDiff.newLines.length}</span>
+                        </span>
+                        {step.fileHint && (
+                          <button
+                            type="button"
+                            className="dsh-chip"
+                            style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
+                            onClick={() => onOpenFile(step.fileHint!)}
+                          >
+                            Open
+                          </button>
+                        )}
+                      </div>
+                      <div className={`${styles.inlineDiffBody} dsh-scroll`}>
+                        {step.editDiff.oldLines.map((line, li) => (
+                          <div
+                            key={`d-${li}`}
+                            className={`${styles.inlineDiffLine} ${styles.inlineDiffDel}`}
+                            dangerouslySetInnerHTML={{
+                              __html: `- ${highlightLineByPath(step.editDiff?.filePath, line)}`,
+                            }}
+                          />
+                        ))}
+                        {step.editDiff.newLines.map((line, li) => (
+                          <div
+                            key={`a-${li}`}
+                            className={`${styles.inlineDiffLine} ${styles.inlineDiffAdd}`}
+                            dangerouslySetInnerHTML={{
+                              __html: `+ ${highlightLineByPath(step.editDiff?.filePath, line)}`,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ) : showDetail && step.detail ? (
+                    <pre className={`${styles.procDetail} dsh-scroll`}>
+                      {step.detail}
+                    </pre>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -630,223 +862,109 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
 
       {(turn.items.length > 0 || turn.running) && (
         <div className={styles.assistantBlock}>
-          {turn.items.map((item) => {
-            if (item.kind === 'thinking') {
-              const override = thinkingOverrides[item.id];
-              const isOpen =
-                override !== undefined
-                  ? override
-                  : Boolean(item.live) && !collapseThinkingDefault;
-              const prefix = item.live
-                ? 'Thinking…'
-                : item.id === lastThinkingId && thinkingDurationSec && thinkingDurationSec > 0
-                  ? `Thought for ${thinkingDurationSec}s`
-                  : 'Thought';
+          {renderBlocks.map((block) => {
+            if (block.kind === 'text') {
+              const html = renderedTextMap.get(block.item.id);
+              if (!html) return null;
               return (
-                <div key={item.id} className={styles.thinkingWrap}>
-                  {item.live && (
-                    <div className={styles.pigRow}>
-                      <WalkingPig />
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className={styles.thinkingToggle}
-                    aria-expanded={isOpen}
-                    onClick={() =>
-                      setThinkingOverrides((prev) => ({
-                        ...prev,
-                        [item.id]: !isOpen,
-                      }))
-                    }
-                  >
-                    <span className={styles.leadBox}>
-                      <ChevronRightIcon
-                        style={{
-                          transform: isOpen ? 'rotate(90deg)' : undefined,
-                        }}
-                      />
-                    </span>
-                    <span className={`${styles.thinkingPrefix} ${item.live ? 'shimmer' : ''}`}>
-                      {prefix}
-                      {item.title ? ' ·' : ''}
-                    </span>
-                    {item.title && (
-                      <span className={styles.thinkingTitle} title={item.title}>
-                        {item.title}
-                      </span>
-                    )}
-                  </button>
-
-                  {isOpen && item.text && (
-                    <div
-                      ref={item.live ? thinkingBodyRef : undefined}
-                      onScroll={
-                        item.live
-                          ? () => {
-                              const el = thinkingBodyRef.current;
-                              if (!el) return;
-                              thinkingPinnedRef.current =
-                                el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-                            }
-                          : undefined
-                      }
-                      className={
-                        item.live
-                          ? `${styles.thinkingBody} ${styles.thinkingBodyLive} dsh-scroll`
-                          : styles.thinkingBody
-                      }
-                    >
-                      {item.text}
-                    </div>
-                  )}
-                </div>
+                <div
+                  key={block.item.id}
+                  className="dsh-markdown"
+                  onClick={onMarkdownClick}
+                  dangerouslySetInnerHTML={{ __html: html }}
+                />
               );
             }
 
-            if (item.kind === 'tools') {
-              const groupRunning = item.steps.some((s) => s.running);
-              const override = stepsOverrides[item.id];
-              const stepsExpanded = override !== undefined ? override : groupRunning;
-              return (
-                <div key={item.id} className={styles.procWrap}>
-                  <button
-                    type="button"
-                    className={`${styles.procRow} ${styles.procSummary}`}
-                    aria-expanded={stepsExpanded}
-                    onClick={() =>
-                      setStepsOverrides((prev) => ({
-                        ...prev,
-                        [item.id]: !stepsExpanded,
-                      }))
-                    }
-                  >
-                    <span className={styles.leadBox}>
-                      <ChevronRightIcon
-                        style={{
-                          transform: stepsExpanded ? 'rotate(90deg)' : undefined,
-                        }}
-                      />
-                    </span>
-                    <span className={groupRunning ? 'shimmer' : undefined}>
-                      {item.steps.length === 1 ? '1 step' : `${item.steps.length} steps`}
-                      {groupRunning && workingMessage ? ` · ${workingMessage}` : ''}
-                    </span>
-                  </button>
-
-                  {stepsExpanded && (
-                    <div className={styles.procList}>
-                      {item.steps.map((step) => {
-                        const showDetail = Boolean(openStepDetail[step.id]);
-                        const hasExpandable = Boolean(step.editDiff || step.detail);
-                        return (
-                          <div key={step.id}>
-                            <button
-                              type="button"
-                              className={styles.procRow}
-                              onClick={() => {
-                                if (hasExpandable) {
-                                  setOpenStepDetail((prev) => ({
-                                    ...prev,
-                                    [step.id]: !prev[step.id],
-                                  }));
-                                } else if (step.fileHint) {
-                                  onOpenFile(step.fileHint);
-                                }
-                              }}
-                            >
-                              <span className={styles.leadBox}>
-                                <span
-                                  className={styles.leadIco}
-                                  style={{
-                                    color: step.isError
-                                      ? 'var(--red)'
-                                      : !step.running
-                                        ? 'var(--ink-tertiary)'
-                                        : undefined,
-                                  }}
-                                >
-                                  {iconForStep(step)}
-                                </span>
-                                <span className={styles.leadChev}>
-                                  <ChevronRightIcon
-                                    style={{
-                                      transform: showDetail ? 'rotate(90deg)' : undefined,
-                                    }}
-                                  />
-                                </span>
-                              </span>
-                              <span
-                                className={`${styles.procText} ${step.running ? 'shimmer' : ''}`}
-                              >
-                                {step.label}
-                              </span>
-                            </button>
-                            {showDetail && step.editDiff ? (
-                              <div className={styles.inlineDiff}>
-                                <div className={styles.inlineDiffHead}>
-                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {step.editDiff.filePath || step.toolName}
-                                    {' · '}
-                                    <span style={{ color: 'var(--red)' }}>-{step.editDiff.oldLines.length}</span>
-                                    {' '}
-                                    <span style={{ color: 'var(--green)' }}>+{step.editDiff.newLines.length}</span>
-                                  </span>
-                                  {step.fileHint && (
-                                    <button
-                                      type="button"
-                                      className="dsh-chip"
-                                      style={{ height: 20, fontSize: 10.5, padding: '0 6px' }}
-                                      onClick={() => onOpenFile(step.fileHint!)}
-                                    >
-                                      Open
-                                    </button>
-                                  )}
-                                </div>
-                                <div className={`${styles.inlineDiffBody} dsh-scroll`}>
-                                  {step.editDiff.oldLines.map((line, li) => (
-                                    <div
-                                      key={`d-${li}`}
-                                      className={`${styles.inlineDiffLine} ${styles.inlineDiffDel}`}
-                                      dangerouslySetInnerHTML={{
-                                        __html: `- ${highlightLineByPath(step.editDiff?.filePath, line)}`,
-                                      }}
-                                    />
-                                  ))}
-                                  {step.editDiff.newLines.map((line, li) => (
-                                    <div
-                                      key={`a-${li}`}
-                                      className={`${styles.inlineDiffLine} ${styles.inlineDiffAdd}`}
-                                      dangerouslySetInnerHTML={{
-                                        __html: `+ ${highlightLineByPath(step.editDiff?.filePath, line)}`,
-                                      }}
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                            ) : showDetail && step.detail ? (
-                              <pre className={`${styles.procDetail} dsh-scroll`}>
-                                {step.detail}
-                              </pre>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
+            // Single thinking or single tool group: render directly without an extra wrapper.
+            if (block.items.length === 1) {
+              return renderWorkItem(block.items[0], false);
             }
 
-            const html = renderedTextMap.get(item.id);
-            if (!html) return null;
+            let totalSteps = 0;
+            let thoughtCount = 0;
+            let hasLive = false;
+            let hasLastThinking = false;
+            let latestHint = '';
+            for (const it of block.items) {
+              if (it.kind === 'thinking') {
+                thoughtCount += 1;
+                if (it.live) hasLive = true;
+                if (it.id === lastThinkingId) hasLastThinking = true;
+                if (it.title) latestHint = it.title;
+              } else {
+                totalSteps += it.steps.length;
+                for (const s of it.steps) {
+                  if (s.running) {
+                    hasLive = true;
+                    if (s.label) latestHint = s.label;
+                  }
+                }
+              }
+            }
+            if (hasLive && !latestHint && workingMessage) {
+              latestHint = workingMessage;
+            }
+
+            const isOpen = workOverrides[block.id] ?? false;
+            const prefix = hasLive
+              ? 'Working…'
+              : hasLastThinking && thinkingDurationSec && thinkingDurationSec > 0
+                ? `Worked for ${thinkingDurationSec}s`
+                : 'Worked';
+            const countText =
+              totalSteps > 0
+                ? totalSteps === 1
+                  ? '1 step'
+                  : `${totalSteps} steps`
+                : thoughtCount > 1
+                  ? `${thoughtCount} thoughts`
+                  : '';
+
             return (
-              <div
-                key={item.id}
-                className="dsh-markdown"
-                onClick={onMarkdownClick}
-                dangerouslySetInnerHTML={{ __html: html }}
-              />
+              <div key={block.id} className={styles.workGroup}>
+                {hasLive && (
+                  <div className={styles.pigRow}>
+                    <WalkingPig />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className={styles.workGroupToggle}
+                  aria-expanded={isOpen}
+                  onClick={() =>
+                    setWorkOverrides((prev) => ({
+                      ...prev,
+                      [block.id]: !isOpen,
+                    }))
+                  }
+                >
+                  <span className={styles.leadBox}>
+                    <ChevronRightIcon
+                      style={{
+                        transform: isOpen ? 'rotate(90deg)' : undefined,
+                      }}
+                    />
+                  </span>
+                  <span className={`${styles.workGroupSummary} ${hasLive ? 'shimmer' : ''}`}>
+                    {prefix}
+                  </span>
+                  {countText && (
+                    <span className={styles.workGroupMeta}>· {countText}</span>
+                  )}
+                  {hasLive && latestHint && (
+                    <span className={styles.workGroupMeta} title={latestHint}>
+                      · {latestHint}
+                    </span>
+                  )}
+                </button>
+
+                {isOpen && (
+                  <div className={styles.workGroupBody}>
+                    {block.items.map((it) => renderWorkItem(it, true))}
+                  </div>
+                )}
+              </div>
             );
           })}
 
