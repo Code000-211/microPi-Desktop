@@ -235,6 +235,7 @@ export interface AskQuestionOption {
 export interface AskQuestionItem {
   id?: string;
   question: string;
+  context?: string;
   options: AskQuestionOption[];
   multiSelect?: boolean;
   allowWriteIn?: boolean;

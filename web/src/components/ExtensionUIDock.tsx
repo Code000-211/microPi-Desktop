@@ -148,6 +148,25 @@ const AskQuestionsCard: React.FC<{
         </button>
       </div>
 
+      {(req.message || cur.context) && (
+        <div
+          style={{
+            fontSize: 12,
+            color: 'var(--ink-secondary)',
+            lineHeight: '17px',
+            padding: '6px 9px',
+            borderLeft: '2px solid var(--border-l2)',
+            background: 'var(--bg-layer-1)',
+            borderRadius: 4,
+            whiteSpace: 'pre-wrap',
+          }}
+        >
+          {[req.message, cur.context && cur.context !== req.message ? cur.context : '']
+            .filter(Boolean)
+            .join('\n')}
+        </div>
+      )}
+
       {req.title && req.title !== cur.question && (
         <div style={{ fontSize: 12.5, color: 'var(--ink-primary)', lineHeight: '18px' }}>
           {cur.question}

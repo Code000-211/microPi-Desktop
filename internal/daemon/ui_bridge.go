@@ -431,6 +431,7 @@ func (u *WebUIContext) AskQuestions(ctx context.Context, req extension.AskQuesti
 	resp, err := u.ask(ctx, UIRequest{
 		Kind:      "ask_questions",
 		Title:     title,
+		Message:   req.Context,
 		Questions: req.Questions,
 		TimeoutMs: req.TimeoutMs,
 	})
