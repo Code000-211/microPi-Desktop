@@ -88,6 +88,7 @@ function formatReloadSuffix(reload?: { reloaded: number; skipped: number }): str
 }
 
 const DEFAULT_COMPACTION_MAX_CONTEXT = 128000;
+const DEFAULT_COMPACTION_MAX_PERCENT = 80;
 const DEFAULT_COMPACTION_RESERVE = 16384;
 const DEFAULT_COMPACTION_KEEP_RECENT = 20000;
 const COMPACTION_LIMIT_PRESETS: Array<{ value: number; label: string }> = [
@@ -100,6 +101,15 @@ const COMPACTION_LIMIT_PRESETS: Array<{ value: number; label: string }> = [
   { value: 400000, label: '400k' },
   { value: 512000, label: '512k' },
   { value: 1000000, label: '1M' },
+];
+const COMPACTION_PERCENT_PRESETS: Array<{ value: number; label: string }> = [
+  { value: 50, label: '50%' },
+  { value: 60, label: '60%' },
+  { value: 70, label: '70%' },
+  { value: 75, label: '75%' },
+  { value: 80, label: '80% (default)' },
+  { value: 85, label: '85%' },
+  { value: 90, label: '90%' },
 ];
 
 function kindIcon(kind?: string): React.ReactNode {
@@ -319,10 +329,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const subagentCacheReuse = getNested(settings, ['subagents', 'cacheReuse']) !== false;
   const autoCompaction = getNested(settings, ['compaction', 'enabled']) !== false;
   const rawMaxContext = getNested(settings, ['compaction', 'maxContextTokens']);
+  const rawMaxPercent = getNested(settings, ['compaction', 'maxContextPercent']);
   const rawReserve = getNested(settings, ['compaction', 'reserveTokens']);
   const rawKeepRecent = getNested(settings, ['compaction', 'keepRecentTokens']);
   const hasExplicitMaxContext =
     typeof rawMaxContext === 'number' && Number.isFinite(rawMaxContext) && rawMaxContext >= 1;
+  const hasExplicitMaxPercent =
+    typeof rawMaxPercent === 'number' &&
+    Number.isFinite(rawMaxPercent) &&
+    rawMaxPercent >= 1 &&
+    rawMaxPercent <= 100;
+  const compactionLimitMode: 'tokens' | 'percent' = hasExplicitMaxPercent ? 'percent' : 'tokens';
+  const effectiveCompactionPercent = hasExplicitMaxPercent
+    ? Math.trunc(rawMaxPercent)
+    : DEFAULT_COMPACTION_MAX_PERCENT;
   const hasExplicitReserve =
     typeof rawReserve === 'number' && Number.isFinite(rawReserve) && rawReserve >= 0;
   const reserveTokens = hasExplicitReserve ? Math.trunc(rawReserve) : DEFAULT_COMPACTION_RESERVE;
@@ -332,12 +352,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       : DEFAULT_COMPACTION_KEEP_RECENT;
   const effectiveCompactionLimit: number | null = hasExplicitMaxContext
     ? Math.trunc(rawMaxContext)
-    : hasExplicitReserve
+    : hasExplicitMaxPercent || hasExplicitReserve
       ? null
       : DEFAULT_COMPACTION_MAX_CONTEXT;
 
   const [compactionLimitDraft, setCompactionLimitDraft] = useState(
     String(effectiveCompactionLimit ?? DEFAULT_COMPACTION_MAX_CONTEXT),
+  );
+  const [compactionPercentDraft, setCompactionPercentDraft] = useState(
+    String(effectiveCompactionPercent),
   );
   const [reserveDraft, setReserveDraft] = useState(String(reserveTokens));
   const [keepRecentDraft, setKeepRecentDraft] = useState(String(keepRecentTokens));
@@ -347,6 +370,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setCompactionLimitDraft(String(effectiveCompactionLimit));
     }
   }, [effectiveCompactionLimit]);
+
+  useEffect(() => {
+    setCompactionPercentDraft(String(effectiveCompactionPercent));
+  }, [effectiveCompactionPercent]);
 
   useEffect(() => {
     setReserveDraft(String(reserveTokens));
@@ -367,6 +394,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void patchGlobal({ compaction: { maxContextTokens: parsed } });
   };
 
+  const commitCompactionPercent = (rawValue: string) => {
+    const parsed = Math.trunc(Number(rawValue));
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 100) {
+      setCompactionPercentDraft(String(effectiveCompactionPercent));
+      return;
+    }
+    if (parsed === effectiveCompactionPercent && hasExplicitMaxPercent) return;
+    void patchGlobal({ compaction: { maxContextPercent: parsed, maxContextTokens: null } });
+  };
+
   const commitReserveTokens = (rawValue: string) => {
     const parsed = Math.trunc(Number(rawValue));
     if (!Number.isFinite(parsed) || parsed < 0) {
@@ -375,7 +412,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     if (parsed === reserveTokens && hasExplicitReserve) return;
     const compactionPatch: Record<string, unknown> = { reserveTokens: parsed };
-    if (effectiveCompactionLimit !== null) {
+    if (hasExplicitMaxPercent) {
+      compactionPatch.maxContextPercent = effectiveCompactionPercent;
+    } else if (effectiveCompactionLimit !== null) {
       compactionPatch.maxContextTokens = effectiveCompactionLimit;
     }
     void patchGlobal({ compaction: compactionPatch });
@@ -397,6 +436,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       : COMPACTION_LIMIT_PRESETS.some((p) => p.value === effectiveCompactionLimit)
         ? String(effectiveCompactionLimit)
         : 'custom';
+
+  const compactionPercentSelectValue = COMPACTION_PERCENT_PRESETS.some(
+    (p) => p.value === effectiveCompactionPercent,
+  )
+    ? String(effectiveCompactionPercent)
+    : 'custom';
 
   const autoResize = getNested(settings, ['images', 'autoResize']) !== false;
   const defaultProvider = String(settings.defaultProvider ?? '');
@@ -1144,57 +1189,187 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className={styles.label}>Compaction limit</div>
                       <div className={styles.desc}>
-                        {effectiveCompactionLimit === null
-                          ? 'Compacts at full model window minus reserve tokens'
-                          : `Compacts at min(model window - reserve, ${effectiveCompactionLimit.toLocaleString('en-US')}) tokens`}
+                        {compactionLimitMode === 'percent'
+                          ? `Compacts at ${effectiveCompactionPercent}% of the active model window (capped by window - reserve)`
+                          : effectiveCompactionLimit === null
+                            ? 'Compacts at full model window minus reserve tokens'
+                            : `Compacts at min(model window - reserve, ${effectiveCompactionLimit.toLocaleString('en-US')}) tokens`}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      <select
-                        aria-label="Compaction limit preset"
-                        className="dsh-select"
-                        style={{ width: 132 }}
-                        value={compactionLimitSelectValue}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (v === 'model') {
-                            void patchGlobal({
-                              compaction: { maxContextTokens: null, reserveTokens },
-                            });
-                          } else if (v !== 'custom') {
-                            const next = Number(v);
-                            setCompactionLimitDraft(String(next));
-                            void patchGlobal({ compaction: { maxContextTokens: next } });
-                          }
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <div
+                        role="group"
+                        aria-label="Compaction limit unit"
+                        style={{
+                          display: 'inline-flex',
+                          borderRadius: 6,
+                          border: '1px solid var(--border-l3)',
+                          overflow: 'hidden',
                         }}
                       >
-                        {COMPACTION_LIMIT_PRESETS.map((p) => (
-                          <option key={p.value} value={String(p.value)}>
-                            {p.label}
-                          </option>
-                        ))}
-                        {compactionLimitSelectValue === 'custom' && (
-                          <option value="custom">Custom</option>
-                        )}
-                        <option value="model">Model window</option>
-                      </select>
-                      {effectiveCompactionLimit !== null && (
-                        <input
-                          aria-label="Compaction limit tokens"
-                          type="number"
-                          min={1000}
-                          step={1000}
-                          className="dsh-input mono"
-                          style={{ width: 100 }}
-                          value={compactionLimitDraft}
-                          onChange={(e) => setCompactionLimitDraft(e.target.value)}
-                          onBlur={(e) => commitCompactionLimit(e.currentTarget.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.currentTarget.blur();
-                            }
+                        <button
+                          type="button"
+                          aria-pressed={compactionLimitMode === 'tokens'}
+                          className="dsh-chip"
+                          style={{
+                            border: 0,
+                            borderRadius: 0,
+                            height: 26,
+                            padding: '0 8px',
+                            background:
+                              compactionLimitMode === 'tokens' ? 'var(--bg-hover)' : 'transparent',
+                            color:
+                              compactionLimitMode === 'tokens'
+                                ? 'var(--ink-primary)'
+                                : 'var(--ink-tertiary)',
+                            fontWeight: compactionLimitMode === 'tokens' ? 600 : 500,
                           }}
-                        />
+                          onClick={() => {
+                            if (compactionLimitMode === 'tokens') return;
+                            const nextTokens =
+                              effectiveCompactionLimit ?? DEFAULT_COMPACTION_MAX_CONTEXT;
+                            setCompactionLimitDraft(String(nextTokens));
+                            void patchGlobal({
+                              compaction: {
+                                maxContextTokens: nextTokens,
+                                maxContextPercent: null,
+                              },
+                            });
+                          }}
+                        >
+                          Tokens
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={compactionLimitMode === 'percent'}
+                          className="dsh-chip"
+                          style={{
+                            border: 0,
+                            borderLeft: '1px solid var(--border-l3)',
+                            borderRadius: 0,
+                            height: 26,
+                            padding: '0 8px',
+                            background:
+                              compactionLimitMode === 'percent' ? 'var(--bg-hover)' : 'transparent',
+                            color:
+                              compactionLimitMode === 'percent'
+                                ? 'var(--ink-primary)'
+                                : 'var(--ink-tertiary)',
+                            fontWeight: compactionLimitMode === 'percent' ? 600 : 500,
+                          }}
+                          onClick={() => {
+                            if (compactionLimitMode === 'percent') return;
+                            const nextPct = effectiveCompactionPercent;
+                            setCompactionPercentDraft(String(nextPct));
+                            void patchGlobal({
+                              compaction: {
+                                maxContextPercent: nextPct,
+                                maxContextTokens: null,
+                              },
+                            });
+                          }}
+                        >
+                          %
+                        </button>
+                      </div>
+
+                      {compactionLimitMode === 'percent' ? (
+                        <>
+                          <select
+                            aria-label="Compaction limit percent preset"
+                            className="dsh-select"
+                            style={{ width: 132 }}
+                            value={compactionPercentSelectValue}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v !== 'custom') {
+                                const next = Number(v);
+                                setCompactionPercentDraft(String(next));
+                                void patchGlobal({
+                                  compaction: { maxContextPercent: next, maxContextTokens: null },
+                                });
+                              }
+                            }}
+                          >
+                            {COMPACTION_PERCENT_PRESETS.map((p) => (
+                              <option key={p.value} value={String(p.value)}>
+                                {p.label}
+                              </option>
+                            ))}
+                            {compactionPercentSelectValue === 'custom' && (
+                              <option value="custom">Custom</option>
+                            )}
+                          </select>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              aria-label="Compaction limit percent"
+                              type="number"
+                              min={1}
+                              max={100}
+                              step={5}
+                              className="dsh-input mono"
+                              style={{ width: 72 }}
+                              value={compactionPercentDraft}
+                              onChange={(e) => setCompactionPercentDraft(e.target.value)}
+                              onBlur={(e) => commitCompactionPercent(e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
+                            <span style={{ fontSize: 12, color: 'var(--ink-tertiary)' }}>%</span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <select
+                            aria-label="Compaction limit preset"
+                            className="dsh-select"
+                            style={{ width: 132 }}
+                            value={compactionLimitSelectValue}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === 'model') {
+                                void patchGlobal({
+                                  compaction: { maxContextTokens: null, reserveTokens },
+                                });
+                              } else if (v !== 'custom') {
+                                const next = Number(v);
+                                setCompactionLimitDraft(String(next));
+                                void patchGlobal({ compaction: { maxContextTokens: next } });
+                              }
+                            }}
+                          >
+                            {COMPACTION_LIMIT_PRESETS.map((p) => (
+                              <option key={p.value} value={String(p.value)}>
+                                {p.label}
+                              </option>
+                            ))}
+                            {compactionLimitSelectValue === 'custom' && (
+                              <option value="custom">Custom</option>
+                            )}
+                            <option value="model">Model window</option>
+                          </select>
+                          {effectiveCompactionLimit !== null && (
+                            <input
+                              aria-label="Compaction limit tokens"
+                              type="number"
+                              min={1000}
+                              step={1000}
+                              className="dsh-input mono"
+                              style={{ width: 100 }}
+                              value={compactionLimitDraft}
+                              onChange={(e) => setCompactionLimitDraft(e.target.value)}
+                              onBlur={(e) => commitCompactionLimit(e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
+                          )}
+                        </>
                       )}
                     </div>
                   </div>

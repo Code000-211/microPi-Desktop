@@ -140,6 +140,11 @@ export const App: React.FC = () => {
   const wsRef = useRef<WebSocket | null>(null);
   const draftSeqRef = useRef<number>(0);
   const skipSnapshotRef = useRef<boolean>(false);
+  const pendingPromptRef = useRef<{
+    sessionId: string;
+    text: string;
+    images?: ImagePayload[];
+  } | null>(null);
   const sessionCacheRef = useRef<Map<string, SessionDetail>>(new Map());
   const openReqSeqRef = useRef<number>(0);
   const startingSessionRef = useRef<boolean>(false);
@@ -535,6 +540,21 @@ export const App: React.FC = () => {
           setQueuedSteering([]);
           setQueuedFollowUp([]);
           setCompacting(false);
+          if (pendingPromptRef.current && pendingPromptRef.current.sessionId === activeSessionId) {
+            const pending = pendingPromptRef.current;
+            pendingPromptRef.current = null;
+            void api
+              .sendPrompt(pending.sessionId, pending.text, pending.images)
+              .then(() => {
+                void deps.refreshSessions();
+              })
+              .catch((err) => {
+                deps.showToast(
+                  err instanceof Error ? err.message : 'Failed to send initial prompt',
+                  'error',
+                );
+              });
+          }
           break;
         }
         case 'session_meta': {
@@ -986,7 +1006,15 @@ export const App: React.FC = () => {
           modelId: heroModel?.id,
           thinkingLevel: heroThinking,
         });
-        skipSnapshotRef.current = true;
+        // Keep initial snapshot enabled and queue the first prompt until the WebSocket
+        // receives that snapshot (proving the daemon has registered our subscriber), so
+        // the first user message_end event is never dropped before the WS finishes connecting.
+        skipSnapshotRef.current = false;
+        pendingPromptRef.current = {
+          sessionId: created.id,
+          text: promptText,
+          images,
+        };
         setStreamingText('');
         setStreamingThinking('');
         setThinkingActive(false);
@@ -994,7 +1022,6 @@ export const App: React.FC = () => {
         setActiveTools([]);
         setActiveSession(created);
         setScreen('chat');
-        await api.sendPrompt(created.id, promptText, images);
         void refreshSessions();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to start session', 'error');

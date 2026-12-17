@@ -135,6 +135,12 @@ func validateCompactionPatch(patch map[string]any) error {
 	if err := checkInt("maxContextTokens", 1); err != nil {
 		return err
 	}
+	if val, exists := comp["maxContextPercent"]; exists && val != nil {
+		num, ok := val.(float64)
+		if !ok || math.IsNaN(num) || math.IsInf(num, 0) || math.Trunc(num) != num || num < 1 || num > 100 {
+			return errors.New("invalid compaction.maxContextPercent: expected an integer from 1 to 100")
+		}
+	}
 	if err := checkInt("reserveTokens", 0); err != nil {
 		return err
 	}

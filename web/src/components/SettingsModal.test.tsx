@@ -101,6 +101,51 @@ describe('SettingsModal compaction limit controls', () => {
       expect(screen.queryByLabelText('Compaction limit tokens')).not.toBeInTheDocument();
     });
 
+    // Switch unit toggle to "%" -> sets maxContextPercent=80 and clears maxContextTokens.
+    fireEvent.click(screen.getByRole('button', { name: '%' }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        { settings: { compaction: { maxContextPercent: 80, maxContextTokens: null } } },
+        'global',
+      );
+    });
+    const pctSelect = (await screen.findByLabelText('Compaction limit percent preset')) as HTMLSelectElement;
+    const pctInput = screen.getByLabelText('Compaction limit percent') as HTMLInputElement;
+    expect(pctSelect.value).toBe('80');
+    expect(pctInput.value).toBe('80');
+
+    // Pick a percent preset -> saves maxContextPercent=70.
+    fireEvent.change(pctSelect, { target: { value: '70' } });
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        { settings: { compaction: { maxContextPercent: 70, maxContextTokens: null } } },
+        'global',
+      );
+      expect(pctSelect.value).toBe('70');
+    });
+
+    // Type a custom percentage -> saves maxContextPercent=65 and switches select to custom.
+    fireEvent.change(pctInput, { target: { value: '65' } });
+    fireEvent.blur(pctInput);
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        { settings: { compaction: { maxContextPercent: 65, maxContextTokens: null } } },
+        'global',
+      );
+    });
+    await waitFor(() => {
+      expect(pctSelect.value).toBe('custom');
+    });
+
+    // Switch back to "Tokens" -> restores default 128000 and clears maxContextPercent.
+    fireEvent.click(screen.getByRole('button', { name: 'Tokens' }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith(
+        { settings: { compaction: { maxContextTokens: 128000, maxContextPercent: null } } },
+        'global',
+      );
+    });
+
     getSettingsSpy.mockRestore();
     getAuthSpy.mockRestore();
     patchSpy.mockRestore();
