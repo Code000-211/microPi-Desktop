@@ -22,6 +22,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   deepseek: 'DeepSeek',
   groq: 'Groq',
   mistral: 'Mistral',
+  'ollama-cloud': 'Ollama Cloud',
   xai: 'xAI (Grok)',
   meta: 'Meta',
   radius: 'Radius',

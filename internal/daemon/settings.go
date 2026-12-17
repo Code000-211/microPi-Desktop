@@ -354,6 +354,7 @@ var wellKnownCloudProviders = []string{
 	"google",
 	"groq",
 	"mistral",
+	"ollama-cloud",
 	"openai",
 	"openrouter",
 	"xai",
@@ -406,6 +407,9 @@ func (s *Server) listAuthProviders(ctx context.Context) ([]ProviderAuthStatus, e
 			name = strings.TrimSpace(op.Name())
 		}
 		envConfigured := ai.GetEnvAPIKey(id, nil) != ""
+		if !envConfigured && id == "ollama-cloud" {
+			envConfigured = strings.TrimSpace(os.Getenv("OLLAMA_API_KEY")) != ""
+		}
 		if credType, ok := storedByID[id]; ok {
 			kind := string(credType)
 			if kind == "" {
