@@ -642,3 +642,125 @@ describe('RightPanel worktree guards, checkedOutWorktree, and merge popover', ()
     ).not.toBeInTheDocument();
   });
 });
+
+describe('RightPanel overlay mode and capture-phase Escape', () => {
+  const overlayBaseProps = {
+    sessionId: 's-overlay',
+    workspaceId: 'ws-1',
+    cwd: '/tmp/wt-auth',
+    worktreePath: '/tmp/wt-auth',
+    branch: 'feat/auth',
+    isGitRepo: true,
+    activeTab: 'diff' as const,
+    theme: 'dark' as const,
+    diffFiles: [],
+    jobs: [],
+    checksEnabled: false,
+    checksBusy: false,
+    selectedFile: null,
+    onSelectTab: vi.fn(),
+    onClose: vi.fn(),
+    onRefreshDiff: vi.fn(),
+    onInsertRef: vi.fn(),
+    onKillJob: vi.fn(),
+    onMessageJob: vi.fn(),
+    onWorkflowAction: vi.fn(),
+    onSendCommand: vi.fn(),
+    onToast: vi.fn(),
+  };
+
+  it('applies data-overlay="true", omits inline width, and omits resize handle when overlay={true}', () => {
+    const { container, rerender } = render(<RightPanel {...overlayBaseProps} width={520} />);
+    const aside = container.querySelector('aside')!;
+
+    // Default (overlay omitted / false): docked width and resize handle present
+    expect(aside).not.toHaveAttribute('data-overlay');
+    expect(aside.style.width).toBe('520px');
+    expect(screen.getByTitle('Resize panel (double-click to reset)')).toBeInTheDocument();
+
+    rerender(<RightPanel {...overlayBaseProps} overlay={false} />);
+    expect(aside).not.toHaveAttribute('data-overlay');
+    expect(aside.style.width).toBe('440px');
+    expect(screen.getByTitle('Resize panel (double-click to reset)')).toBeInTheDocument();
+
+    rerender(<RightPanel {...overlayBaseProps} width={520} overlay={true} />);
+    expect(aside).toHaveAttribute('data-overlay', 'true');
+    expect(aside.style.width).toBe('');
+    expect(screen.queryByTitle('Resize panel (double-click to reset)')).not.toBeInTheDocument();
+  });
+
+  it('closes branch and merge popovers on Escape in capture phase without propagating to bubble window listener', async () => {
+    const brSpy = vi.spyOn(api, 'gitBranches').mockResolvedValue({
+      current: 'feat/auth',
+      branches: [{ name: 'feat/auth', current: true }],
+    });
+    const bubbleKeySpy = vi.fn();
+    window.addEventListener('keydown', bubbleKeySpy);
+
+    try {
+      render(<RightPanel {...overlayBaseProps} onMergeWorktree={vi.fn()} />);
+
+      // Open branch switcher popover -> Escape closes it in capture phase
+      fireEvent.click(screen.getByRole('button', { name: 'feat/auth' }));
+      expect(await screen.findByPlaceholderText('New branch…')).toBeInTheDocument();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByPlaceholderText('New branch…')).not.toBeInTheDocument();
+      expect(bubbleKeySpy).not.toHaveBeenCalled();
+
+      // Open merge worktree popover -> Escape closes it in capture phase
+      fireEvent.click(screen.getByRole('button', { name: 'Merge worktree' }));
+      expect(screen.getByRole('dialog', { name: 'Merge worktree options' })).toBeInTheDocument();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Merge worktree options' })).not.toBeInTheDocument();
+      expect(bubbleKeySpy).not.toHaveBeenCalled();
+
+      // With no popover open, Escape reaches the bubble-phase window listener
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(bubbleKeySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', bubbleKeySpy);
+      brSpy.mockRestore();
+    }
+  });
+
+  it('closes fullscreen Plan Reader modal on Escape in capture phase without propagating to bubble window listener', () => {
+    const bubbleKeySpy = vi.fn();
+    window.addEventListener('keydown', bubbleKeySpy);
+
+    try {
+      render(
+        <RightPanel
+          {...overlayBaseProps}
+          activeTab="workflow"
+          workflow={{
+            activeMode: '',
+            deepReasoning: false,
+            plan: {
+              active: false,
+              executing: false,
+              awaitApprove: false,
+              title: 'Overlay Plan',
+              markdown: '## Plan Body\nDetails for fullscreen reader.',
+              steps: [{ step: 1, text: 'Step one', completed: false }],
+            },
+          }}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Read' }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(bubbleKeySpy).not.toHaveBeenCalled();
+
+      // Subsequent Escape propagates once modal is closed
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(bubbleKeySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', bubbleKeySpy);
+    }
+  });
+});

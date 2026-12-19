@@ -1,4 +1,5 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { normPath } from '../lib/api';
 import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
 import type { SessionSummary, Workspace, WorktreeLink, WorktreeTombstone } from '../lib/types';
@@ -77,13 +78,23 @@ interface SidebarProps {
   onForkSession?: (sess: SessionSummary) => void;
   onOpenHostModal: () => void;
   onOpenSettings: () => void;
+  ariaHidden?: boolean;
+}
+
+interface AnchorRect {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
 }
 
 type OpenMenu =
-  | { kind: 'workspace'; id: string; top: number; left: number }
-  | { kind: 'session'; id: string; top: number; left: number };
+  | { kind: 'workspace'; id: string; top: number; left: number; anchorRect: AnchorRect }
+  | { kind: 'session'; id: string; top: number; left: number; anchorRect: AnchorRect };
 
 type EditingTarget = { kind: 'workspace' | 'session'; id: string };
+
+const FULL_LABEL_MAX = 160;
 
 function relativeTime(iso: string): string {
   const ts = Date.parse(iso);
@@ -104,6 +115,15 @@ function sessionLabel(s: SessionSummary): string {
   return s.messageCount === 0 ? 'New session' : s.id.slice(0, 8);
 }
 
+function sessionFullLabel(s: SessionSummary): string {
+  if (s.name && s.name.trim()) return s.name.trim();
+  if (s.firstMessage && s.firstMessage !== '(no messages)') {
+    const trimmed = s.firstMessage.trim();
+    return trimmed.length > FULL_LABEL_MAX ? `${trimmed.slice(0, FULL_LABEL_MAX - 1)}…` : trimmed;
+  }
+  return s.messageCount === 0 ? 'New session' : s.id.slice(0, 8);
+}
+
 function sortSessions(list: SessionSummary[]): SessionSummary[] {
   return [...list].sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
@@ -114,17 +134,18 @@ function sortSessions(list: SessionSummary[]): SessionSummary[] {
   });
 }
 
-function computeMenuPos(anchor: HTMLElement, estHeight: number): { top: number; left: number } {
-  const rect = anchor.getBoundingClientRect();
-  const menuW = 204;
+function computeMenuPos(anchorRect: AnchorRect, menuW: number, menuH: number): { top: number; left: number } {
   const pad = 8;
-  let left = rect.right - menuW;
-  if (left < pad) left = rect.left;
-  if (left + menuW > window.innerWidth - pad) left = window.innerWidth - menuW - pad;
+  let left = anchorRect.right - menuW;
+  if (left < pad) left = anchorRect.left;
+  if (left + menuW > window.innerWidth - pad) {
+    left = Math.max(pad, window.innerWidth - menuW - pad);
+  }
 
-  let top = rect.bottom + 4;
-  if (top + estHeight > window.innerHeight - pad) {
-    top = Math.max(pad, rect.top - estHeight - 4);
+  let top = anchorRect.bottom + 4;
+  if (top + menuH > window.innerHeight - pad) {
+    const above = anchorRect.top - menuH - 4;
+    top = above >= pad ? above : Math.max(pad, window.innerHeight - menuH - pad);
   }
   return { top, left };
 }
@@ -153,6 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onForkSession,
   onOpenHostModal,
   onOpenSettings,
+  ariaHidden,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -188,7 +210,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   useEffect(() => {
     setConfirmDeleteId(null);
     if (!openMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (menuRef.current?.contains(target)) return;
       if (target?.closest('[data-menu-trigger="true"]')) return;
@@ -196,17 +218,22 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         setOpenMenu(null);
       }
     };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [openMenu]);
+
+  useEffect(() => {
+    if (ariaHidden) setOpenMenu(null);
+  }, [ariaHidden]);
 
   const startRename = useCallback((kind: 'workspace' | 'session', id: string, currentName: string) => {
     cancelEditRef.current = false;
@@ -233,16 +260,36 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     }
   }, [editing, editValue, onRenameSession, onUpdateWorkspace]);
 
+  useLayoutEffect(() => {
+    if (!openMenu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const clamped = computeMenuPos(openMenu.anchorRect, rect.width, rect.height);
+    if (Math.abs(clamped.top - openMenu.top) >= 1 || Math.abs(clamped.left - openMenu.left) >= 1) {
+      setOpenMenu((prev) => {
+        if (!prev || prev.kind !== openMenu.kind || prev.id !== openMenu.id) return prev;
+        return { ...prev, top: clamped.top, left: clamped.left };
+      });
+    }
+  }, [openMenu?.kind, openMenu?.id]);
+
   const handleOpenMenu = useCallback(
     (kind: 'workspace' | 'session', id: string, e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
-      const anchor = e.currentTarget;
-      const estHeight = kind === 'workspace' ? 256 : 204;
-      const pos = computeMenuPos(anchor, estHeight);
+      const rect = e.currentTarget.getBoundingClientRect();
+      const anchorRect: AnchorRect = {
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        left: rect.left,
+      };
+      const estW = Math.min(268, Math.max(196, window.innerWidth - 16));
+      const estH = kind === 'workspace' ? 310 : 270;
+      const pos = computeMenuPos(anchorRect, estW, estH);
       setConfirmDeleteId(null);
       setOpenMenu((prev) => {
         if (prev && prev.kind === kind && prev.id === id) return null;
-        return { kind, id, ...pos };
+        return { kind, id, ...pos, anchorRect };
       });
     },
     [],
@@ -377,6 +424,18 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     const isTombstone = !wtLink && Boolean(wtTomb);
     const isCwdMissing = Boolean(sess.cwdMissing || sess.readOnlyReason === 'cwd_missing');
     const isCliLocked = Boolean(sess.readOnly && !isCwdMissing);
+    const fullLabel = sessionFullLabel(sess);
+    const titleLines = [fullLabel];
+    if (wtBranch) {
+      titleLines.push(`Worktree: ${wtBranch}${isTombstone || isCwdMissing ? ' (removed)' : ''}`);
+    }
+    if (sess.cwd) {
+      titleLines.push(sess.cwd);
+    }
+    const rowTitle = titleLines.join('\n');
+    const branchPillTitle = wtBranch
+      ? `${wtBranch}${isTombstone || isCwdMissing ? ' (removed)' : ''}${sess.cwd ? `\n${sess.cwd}` : ''}`
+      : undefined;
 
     return (
       <div
@@ -414,7 +473,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               type="button"
               className={styles.sessRow}
               onClick={() => onSelectSession(sess)}
-              title={opts?.showCwdTitle ? `${sess.cwd}\n${label}` : label}
+              title={rowTitle}
             >
               {sess.pinned && !opts?.archived && (
                 <span className={styles.pinBadge} title="Pinned">
@@ -425,7 +484,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               {wtBranch && (
                 <span
                   className={`${styles.sessBranchPill} ${isTombstone || isCwdMissing ? styles.sessBranchPillMissing : ''}`}
-                  title={sess.cwd}
+                  title={branchPillTitle}
                 >
                   <GitBranchIcon size={9.5} />
                   <span className={styles.sessBranchPillText}>{wtBranch}</span>
@@ -499,7 +558,11 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   };
 
   return (
-    <aside className={styles.sidebar}>
+    <aside
+      className={styles.sidebar}
+      aria-hidden={ariaHidden || undefined}
+      inert={ariaHidden || undefined}
+    >
       <div className={styles.sidebarInner}>
         <button type="button" className={styles.newSessionBtn} onClick={onNewSession}>
           <PlusIcon size={13} />
@@ -623,7 +686,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                         className={styles.projToggle}
                         aria-expanded={!collapsed}
                         onClick={() => toggleGroup(ws.id)}
-                        title={collapsed ? `${ws.path} (expand)` : `${ws.path} (collapse)`}
+                        title={`${ws.name}\n${ws.path}`}
                         style={isHighlighted ? { color: 'var(--ink-primary)' } : undefined}
                       >
                         <span className={styles.projIconWrap}>
@@ -773,7 +836,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                               type="button"
                               className={styles.projToggle}
                               onClick={() => void onUpdateWorkspace(ws.id, { archived: false })}
-                              title={`${ws.path} — click to restore`}
+                              title={`${ws.name}\n${ws.path}\nClick to restore`}
                             >
                               <span className={styles.projIconWrap}>
                                 <FolderIcon size={12.5} />
@@ -854,16 +917,18 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         </div>
       </div>
 
-      {openMenu && menuWorkspace && (
+      {openMenu && menuWorkspace && createPortal(
         <div
           ref={menuRef}
           role="menu"
-          className={styles.contextMenu}
+          className={`${styles.contextMenu} dsh-scroll`}
           style={{ top: openMenu.top, left: openMenu.left }}
         >
-          <div className={styles.contextMenuHeader} title={menuWorkspace.path}>
-            {menuWorkspace.name}
+          <div className={styles.contextMenuHeader}>
+            <div className={styles.contextMenuTitle}>{menuWorkspace.name}</div>
+            <div className={`${styles.contextMenuPath} mono`}>{menuWorkspace.path}</div>
           </div>
+          <div className={styles.contextMenuSep} />
           {!menuWorkspace.archived && (
             <button
               type="button"
@@ -982,7 +1047,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             </span>
             <span>Remove from list</span>
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {openMenu && menuSession && (() => {
@@ -990,13 +1056,42 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           menuSession.cwdMissing || menuSession.readOnlyReason === 'cwd_missing',
         );
         const menuCliLocked = Boolean(menuSession.readOnly && !menuCwdMissing);
-        return (
+        const menuNormCwd = normPath(menuSession.cwd);
+        const menuWtLink = wtByPath.get(menuNormCwd);
+        const menuWtTomb = tombstoneByPath.get(menuNormCwd);
+        const menuWtBranch = menuWtLink?.branch ?? menuWtTomb?.branch;
+        const menuIsTombstone = !menuWtLink && Boolean(menuWtTomb);
+        const isStandardMainCheckout =
+          !menuSession.archived &&
+          !menuCwdMissing &&
+          !menuWtBranch &&
+          workspaces.some((w) => !w.archived && normPath(w.path) === menuNormCwd);
+        const showMenuCwd = Boolean(menuSession.cwd) && !isStandardMainCheckout;
+        return createPortal(
           <div
             ref={menuRef}
             role="menu"
-            className={styles.contextMenu}
+            className={`${styles.contextMenu} dsh-scroll`}
             style={{ top: openMenu.top, left: openMenu.left }}
           >
+            <div className={styles.contextMenuHeader}>
+              <div className={styles.contextMenuTitle}>{sessionFullLabel(menuSession)}</div>
+              {menuWtBranch && (
+                <div
+                  className={`${styles.contextMenuBranch} ${menuIsTombstone || menuCwdMissing ? styles.contextMenuBranchMissing : ''}`}
+                >
+                  <GitBranchIcon size={10.5} />
+                  <span>
+                    {menuWtBranch}
+                    {menuIsTombstone || menuCwdMissing ? ' (removed)' : ''}
+                  </span>
+                </div>
+              )}
+              {showMenuCwd && (
+                <div className={`${styles.contextMenuPath} mono`}>{menuSession.cwd}</div>
+              )}
+            </div>
+            <div className={styles.contextMenuSep} />
             <button
               type="button"
               role="menuitem"
@@ -1090,7 +1185,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               </span>
               <span>{confirmDeleteId === menuSession.id ? 'Confirm delete?' : 'Delete'}</span>
             </button>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
     </aside>
