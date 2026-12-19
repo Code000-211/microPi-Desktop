@@ -350,10 +350,16 @@ export interface SwarmSnapshot {
   boardNotes?: BoardNote[];
 }
 
+export interface StepSnapshot {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
+}
+
 export interface WorkflowSnapshot {
   activeMode?: '' | 'grill' | 'plan' | 'goal' | 'teamwork' | 'swarm' | string;
   deepReasoning: boolean;
   deepPhase?: string;
+  steps?: StepSnapshot[];
   plan?: PlanSnapshot;
   goal?: GoalSnapshot;
   teamwork?: TeamworkSnapshot;

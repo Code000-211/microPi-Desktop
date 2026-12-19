@@ -2084,6 +2084,29 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         <div className={styles.composerInner}>
           <ExtensionUIDock ui={session.ui} placement="aboveEditor" onRespond={onUIResponse} />
 
+          {session.workflow?.steps && session.workflow.steps.length > 0 && (
+            <div className={styles.queueStrip} aria-label="Live steps">
+              {session.workflow.steps.map((st, i) => (
+                <div key={`step-${i}`} className={styles.queueRow}>
+                  <span className={styles.queueBadge}>
+                    {st.status === 'done'
+                      ? '✓'
+                      : st.status === 'in_progress'
+                        ? '…'
+                        : st.status === 'failed'
+                          ? '✗'
+                          : st.status === 'skipped'
+                            ? '–'
+                            : '○'}
+                  </span>
+                  <span className={styles.queueText} title={st.title}>
+                    {st.title}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {(queuedSteering.length > 0 || queuedFollowUp.length > 0) && (
             <div className={styles.queueStrip}>
               {queuedSteering.map((msg, i) => (
