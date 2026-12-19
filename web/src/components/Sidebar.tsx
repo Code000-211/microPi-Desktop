@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { normPath } from '../lib/api';
 import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
 import type { SessionSummary, Workspace, WorktreeLink, WorktreeTombstone } from '../lib/types';
@@ -229,6 +230,10 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [openMenu]);
+
+  useEffect(() => {
+    if (ariaHidden) setOpenMenu(null);
+  }, [ariaHidden]);
 
   const startRename = useCallback((kind: 'workspace' | 'session', id: string, currentName: string) => {
     cancelEditRef.current = false;
@@ -912,7 +917,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         </div>
       </div>
 
-      {openMenu && menuWorkspace && (
+      {openMenu && menuWorkspace && createPortal(
         <div
           ref={menuRef}
           role="menu"
@@ -1042,7 +1047,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             </span>
             <span>Remove from list</span>
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {openMenu && menuSession && (() => {
@@ -1061,7 +1067,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
           !menuWtBranch &&
           workspaces.some((w) => !w.archived && normPath(w.path) === menuNormCwd);
         const showMenuCwd = Boolean(menuSession.cwd) && !isStandardMainCheckout;
-        return (
+        return createPortal(
           <div
             ref={menuRef}
             role="menu"
@@ -1179,7 +1185,8 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               </span>
               <span>{confirmDeleteId === menuSession.id ? 'Confirm delete?' : 'Delete'}</span>
             </button>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
     </aside>

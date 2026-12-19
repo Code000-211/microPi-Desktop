@@ -350,9 +350,16 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   }, [sessionRunning, cwdMissing]);
 
   useEffect(() => {
+    setBranchMenuOpen(false);
+    setMergeMenuOpen(false);
+    setMergeDirtyCount(null);
+  }, [activeTab]);
+
+  useEffect(() => {
     if (!branchMenuOpen && !mergeMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
         e.preventDefault();
         e.stopPropagation();
         setBranchMenuOpen(false);
@@ -727,6 +734,10 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     if (!planModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        const modals = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+        for (const m of modals) {
+          if (!m.classList.contains(styles.wfModalMask)) return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setPlanModalOpen(false);
