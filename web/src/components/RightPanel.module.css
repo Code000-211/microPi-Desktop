@@ -256,6 +256,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   background: var(--bg-layer-2);
 }
@@ -855,6 +856,9 @@
 /* Branch switcher popover anchored above gitFooterBar */
 .branchAnchor {
   position: relative;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .branchMenu {
@@ -933,6 +937,7 @@
   bottom: calc(100% + 6px);
   left: 0;
   width: 232px;
+  max-width: calc(100vw - 24px);
   border-radius: 12px;
   padding: 6px;
   background: var(--bg-glass);

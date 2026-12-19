@@ -345,13 +345,13 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
               <div className={styles.card}>
                 {/* Main working directory row */}
                 <div className={styles.row} style={{ flexWrap: 'wrap', gap: 8 }}>
-                  <div style={{ flex: 1, minWidth: 140 }}>
+                  <div style={{ flex: '1 1 140px', minWidth: 0, maxWidth: '100%' }}>
                     <div className={styles.label}>Main working directory</div>
                     <div className={`${styles.desc} mono`} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {activeWorkspace.path}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', flex: 'none' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', flex: '0 1 auto', maxWidth: '100%' }}>
                     {isCurrentMain && (
                       <span style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 500, padding: '0 4px' }}>
                         Current session
@@ -430,13 +430,19 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                       }}
                     >
                       <div className={styles.row} style={{ borderBottom: 'none', flexWrap: 'wrap', gap: 8 }}>
-                        <div style={{ flex: 1, minWidth: 140 }}>
-                          <div className={`${styles.label} mono`}>{wt.branch}</div>
+                        <div style={{ flex: '1 1 140px', minWidth: 0, maxWidth: '100%' }}>
+                          <div
+                            className={`${styles.label} mono`}
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            title={wt.branch}
+                          >
+                            {wt.branch}
+                          </div>
                           <div className={`${styles.desc} mono`} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {wt.path}
                           </div>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', flex: 'none' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', flex: '0 1 auto', maxWidth: '100%' }}>
                           {isCurrentWt && (
                             <span style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 500, padding: '0 4px' }}>
                               Current session

@@ -19,6 +19,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   user-select: none;
   z-index: 20;
 }
@@ -27,6 +28,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: none;
 }
 
 .hostPill {
@@ -38,6 +40,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  overflow: hidden;
   font-size: 12px;
   color: var(--ink-secondary);
   cursor: pointer;
@@ -50,19 +56,32 @@
 .hostWorkspace {
   font-weight: 500;
   color: var(--ink-primary);
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hostBranch {
   font-family: var(--font-mono);
   color: var(--accent);
   max-width: 220px;
+  min-width: 0;
+  flex: 0 2 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.hostLabel {
+  white-space: nowrap;
+  flex: none;
+}
+
 .sep {
   color: var(--ink-caption);
+  flex: none;
 }
 
 .dot {
@@ -853,4 +872,18 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .topBar {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .hostPill {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .hostBranch {
+    max-width: 110px;
+  }
 }

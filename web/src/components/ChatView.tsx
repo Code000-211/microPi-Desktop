@@ -2089,7 +2089,11 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         <div className={styles.readOnlyBanner}>
           <span>Worktree / directory no longer exists — read-only</span>
           {onForkSession && (
-            <button type="button" className="dsh-primary-btn" onClick={() => onForkSession()}>
+            <button
+              type="button"
+              className={`dsh-primary-btn ${styles.readOnlyBannerBtn}`}
+              onClick={() => onForkSession()}
+            >
               Fork to new worktree…
             </button>
           )}
@@ -2097,7 +2101,11 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
       ) : session.readOnly ? (
         <div className={styles.readOnlyBanner}>
           <span>Active in upi CLI — read-only (live updates via fsnotify)</span>
-          <button type="button" className="dsh-primary-btn" onClick={onTakeover}>
+          <button
+            type="button"
+            className={`dsh-primary-btn ${styles.readOnlyBannerBtn}`}
+            onClick={onTakeover}
+          >
             Take over
           </button>
         </div>

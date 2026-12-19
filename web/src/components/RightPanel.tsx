@@ -1257,7 +1257,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
             {workspaceId && isGitRepo && (
               <div className={styles.gitFooterBar}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="dsh-chip"

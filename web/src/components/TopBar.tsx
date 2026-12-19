@@ -91,7 +91,7 @@ export const TopBar: React.FC<TopBarProps> = memo(({
         className={styles.dot}
         style={{ background: isRemote ? 'var(--accent)' : 'var(--green)' }}
       />
-      <span>{hostLabel}</span>
+      <span className={styles.hostLabel}>{hostLabel}</span>
     </button>
 
     <div className={styles.topRight}>
