@@ -54,6 +54,7 @@ interface RightPanelProps {
   activeTab: RightTab;
   theme: 'dark' | 'light';
   width?: number;
+  overlay?: boolean;
   diffFiles: DiffFile[];
   jobs: JobSnapshot[];
   workflow?: WorkflowSnapshot;
@@ -230,6 +231,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   activeTab,
   theme,
   width,
+  overlay = false,
   diffFiles,
   jobs,
   workflow,
@@ -351,13 +353,15 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     if (!branchMenuOpen && !mergeMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setBranchMenuOpen(false);
         setMergeMenuOpen(false);
         setMergeDirtyCount(null);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [branchMenuOpen, mergeMenuOpen]);
 
   useEffect(() => {
@@ -723,11 +727,13 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     if (!planModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setPlanModalOpen(false);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [planModalOpen]);
 
   const diagnostics = checks?.diagnostics ?? [];
@@ -791,14 +797,20 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
               : cwd || '~';
 
   return (
-    <aside className={styles.panel} style={{ width: effectiveWidth }}>
-      <div
-        className={styles.resizeHandle}
-        data-dragging={String(dragWidth !== null)}
-        title="Resize panel (double-click to reset)"
-        onPointerDown={startResize}
-        onDoubleClick={() => onResizeWidth?.(DEFAULT_PANEL_WIDTH)}
-      />
+    <aside
+      className={styles.panel}
+      data-overlay={overlay ? 'true' : undefined}
+      style={overlay ? undefined : { width: effectiveWidth }}
+    >
+      {!overlay && (
+        <div
+          className={styles.resizeHandle}
+          data-dragging={String(dragWidth !== null)}
+          title="Resize panel (double-click to reset)"
+          onPointerDown={startResize}
+          onDoubleClick={() => onResizeWidth?.(DEFAULT_PANEL_WIDTH)}
+        />
+      )}
       {/* 40px dock tab strip (aligned with 40px chat header hairline) */}
       <div className={styles.tabStrip}>
         <div className={styles.tabRow}>

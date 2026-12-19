@@ -6,6 +6,7 @@ import {
   mergeKeybindings,
   type KeybindingMap,
 } from './lib/keybindings';
+import { useViewportMode } from './lib/useViewportMode';
 import type {
   AgentMessage,
   AppUpdateStatus,
@@ -120,7 +121,18 @@ export const App: React.FC = () => {
 
   const [rightTab, setRightTab] = useState<RightTab>('diff');
   const [selectedRightFile, setSelectedRightFile] = useState<string | null>(null);
+  const { isSidebarOverlay, isRightOverlay } = useViewportMode();
+  const [sidebarOverlayOpen, setSidebarOverlayOpen] = useState(false);
+  const [rightOverlayOpen, setRightOverlayOpen] = useState(false);
   const [modal, setModal] = useState<null | 'settings' | 'host' | 'palette'>(null);
+
+  useEffect(() => {
+    setSidebarOverlayOpen(false);
+  }, [isSidebarOverlay]);
+
+  useEffect(() => {
+    setRightOverlayOpen(false);
+  }, [isRightOverlay]);
   const [forkModalState, setForkModalState] = useState<ForkModalState | null>(null);
   const [terminalDragHeight, setTerminalDragHeight] = useState<number | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
@@ -411,12 +423,6 @@ export const App: React.FC = () => {
     },
     [showToast],
   );
-
-  const handleOpenAppUpdate = useCallback(() => {
-    setSettingsTab('general');
-    setSettingsScope('global');
-    setModal('settings');
-  }, []);
 
   const bootstrap = useCallback(async () => {
     try {
@@ -1143,6 +1149,14 @@ export const App: React.FC = () => {
 
   const forkBusyRef = useRef(false);
 
+  const effectiveSidebarHidden = isSidebarOverlay
+    ? !sidebarOverlayOpen
+    : Boolean(prefs.sidebarHidden);
+  const rightAllowed =
+    screen === 'chat' || (Boolean(selectedRightFile) && Boolean(activeWorkspace));
+  const rightOpen =
+    rightAllowed && (isRightOverlay ? rightOverlayOpen : prefs.rightPanelOpen !== false);
+
   // Configurable global shortcuts (read from keybindings.json — attached once via ref)
   const keyStateRef = useRef({
     bindings,
@@ -1151,6 +1165,12 @@ export const App: React.FC = () => {
     screen,
     activeSession,
     prefs,
+    isSidebarOverlay,
+    isRightOverlay,
+    sidebarOverlayOpen,
+    rightOverlayOpen,
+    rightAllowed,
+    rightOpen,
     handleUIResponse,
     updatePrefs,
   });
@@ -1161,8 +1181,72 @@ export const App: React.FC = () => {
     screen,
     activeSession,
     prefs,
+    isSidebarOverlay,
+    isRightOverlay,
+    sidebarOverlayOpen,
+    rightOverlayOpen,
+    rightAllowed,
+    rightOpen,
     handleUIResponse,
     updatePrefs,
+  };
+
+  const dismissSidebarOverlay = useCallback(() => {
+    if (keyStateRef.current.isSidebarOverlay) {
+      setSidebarOverlayOpen(false);
+    }
+  }, []);
+
+  const dismissRightOverlay = useCallback(() => {
+    if (keyStateRef.current.isRightOverlay) {
+      setRightOverlayOpen(false);
+    }
+  }, []);
+
+  const openRightPanel = useCallback(() => {
+    if (keyStateRef.current.isRightOverlay) {
+      if (keyStateRef.current.isSidebarOverlay) {
+        setSidebarOverlayOpen(false);
+      }
+      setRightOverlayOpen(true);
+    } else {
+      void updatePrefs({ rightPanelOpen: true });
+    }
+  }, [updatePrefs]);
+
+  // Stable callbacks for memoized TopBar, Sidebar, HeroScreen, ChatView, RightPanel
+  const handleToggleSidebar = useCallback(() => {
+    const s = keyStateRef.current;
+    if (s.isSidebarOverlay) {
+      const next = !s.sidebarOverlayOpen;
+      setSidebarOverlayOpen(next);
+      if (next) setRightOverlayOpen(false);
+      return;
+    }
+    void updatePrefs({ sidebarHidden: !s.prefs.sidebarHidden });
+  }, [updatePrefs]);
+
+  const handleToggleRight = useCallback(() => {
+    const s = keyStateRef.current;
+    if (s.isRightOverlay) {
+      if (!s.rightAllowed && !s.rightOverlayOpen) return;
+      const next = !s.rightOverlayOpen;
+      setRightOverlayOpen(next);
+      if (next && s.isSidebarOverlay) setSidebarOverlayOpen(false);
+      return;
+    }
+    void updatePrefs({ rightPanelOpen: !(s.prefs.rightPanelOpen !== false) });
+  }, [updatePrefs]);
+
+  const keyActionsRef = useRef({
+    handleToggleSidebar,
+    handleToggleRight,
+    dismissSidebarOverlay,
+  });
+  keyActionsRef.current = {
+    handleToggleSidebar,
+    handleToggleRight,
+    dismissSidebarOverlay,
   };
 
   useEffect(() => {
@@ -1180,6 +1264,16 @@ export const App: React.FC = () => {
           setModal(null);
           return;
         }
+        if (s.isSidebarOverlay && s.sidebarOverlayOpen) {
+          e.preventDefault();
+          setSidebarOverlayOpen(false);
+          return;
+        }
+        if (s.isRightOverlay && s.rightOpen) {
+          e.preventDefault();
+          setRightOverlayOpen(false);
+          return;
+        }
         const pending = s.activeSession?.ui?.pending;
         if (pending && pending.length > 0) {
           e.preventDefault();
@@ -1194,26 +1288,34 @@ export const App: React.FC = () => {
       }
       if (matchBinding(e, s.bindings, 'toggleSidebar')) {
         e.preventDefault();
-        void s.updatePrefs({ sidebarHidden: !s.prefs.sidebarHidden });
+        keyActionsRef.current.handleToggleSidebar();
       } else if (matchBinding(e, s.bindings, 'toggleRightPanel')) {
         e.preventDefault();
-        void s.updatePrefs({ rightPanelOpen: !(s.prefs.rightPanelOpen !== false) });
+        keyActionsRef.current.handleToggleRight();
       } else if (matchBinding(e, s.bindings, 'toggleTerminal')) {
         e.preventDefault();
         void s.updatePrefs({ terminalOpen: !s.prefs.terminalOpen });
       } else if (matchBinding(e, s.bindings, 'commandPalette')) {
         e.preventDefault();
-        setModal((cur) => (cur === 'palette' ? null : 'palette'));
+        if (s.modal === 'palette') {
+          setModal(null);
+        } else {
+          keyActionsRef.current.dismissSidebarOverlay();
+          setModal('palette');
+        }
       } else if (matchBinding(e, s.bindings, 'newSession')) {
         e.preventDefault();
+        keyActionsRef.current.dismissSidebarOverlay();
         setModal(null);
         setSelectedRightFile(null);
         setScreen('hero');
       } else if (matchBinding(e, s.bindings, 'openHostModal')) {
         e.preventDefault();
+        keyActionsRef.current.dismissSidebarOverlay();
         setModal('host');
       } else if (matchBinding(e, s.bindings, 'openSettings')) {
         e.preventDefault();
+        keyActionsRef.current.dismissSidebarOverlay();
         setSettingsScope('global');
         setModal('settings');
       } else if (
@@ -1230,22 +1332,18 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Stable callbacks for memoized TopBar, Sidebar, HeroScreen, ChatView, RightPanel
-  const handleToggleSidebar = useCallback(() => {
-    void updatePrefs({ sidebarHidden: !keyStateRef.current.prefs.sidebarHidden });
-  }, [updatePrefs]);
-
-  const handleToggleRight = useCallback(() => {
-    void updatePrefs({ rightPanelOpen: !(keyStateRef.current.prefs.rightPanelOpen !== false) });
-  }, [updatePrefs]);
-
   const handleToggleTerminal = useCallback(() => {
     void updatePrefs({ terminalOpen: !keyStateRef.current.prefs.terminalOpen });
   }, [updatePrefs]);
 
   const handleOpenCommandPalette = useCallback(() => {
-    setModal((cur) => (cur === 'palette' ? null : 'palette'));
-  }, []);
+    if (keyStateRef.current.modal === 'palette') {
+      setModal(null);
+    } else {
+      dismissSidebarOverlay();
+      setModal('palette');
+    }
+  }, [dismissSidebarOverlay]);
 
   const handleToggleTheme = useCallback(() => {
     const next = resolvedTheme === 'dark' ? 'light' : 'dark';
@@ -1254,22 +1352,38 @@ export const App: React.FC = () => {
 
   const handleCloseRight = useCallback(() => {
     setSelectedRightFile(null);
-    void updatePrefs({ rightPanelOpen: false });
+    if (keyStateRef.current.isRightOverlay) {
+      setRightOverlayOpen(false);
+    } else {
+      void updatePrefs({ rightPanelOpen: false });
+    }
   }, [updatePrefs]);
 
   const handleNewSession = useCallback(() => {
+    dismissSidebarOverlay();
     setModal(null);
     setSelectedRightFile(null);
     setScreen('hero');
-  }, []);
+  }, [dismissSidebarOverlay]);
 
-  const handleOpenHostModal = useCallback(() => setModal('host'), []);
+  const handleOpenHostModal = useCallback(() => {
+    dismissSidebarOverlay();
+    setModal('host');
+  }, [dismissSidebarOverlay]);
 
   const handleOpenSettings = useCallback(() => {
+    dismissSidebarOverlay();
     setSettingsTab('general');
     setSettingsScope('global');
     setModal('settings');
-  }, []);
+  }, [dismissSidebarOverlay]);
+
+  const handleOpenAppUpdate = useCallback(() => {
+    dismissSidebarOverlay();
+    setSettingsTab('general');
+    setSettingsScope('global');
+    setModal('settings');
+  }, [dismissSidebarOverlay]);
 
   const handleOpenPromptSettings = useCallback(() => {
     setSettingsTab('prompt');
@@ -1279,16 +1393,17 @@ export const App: React.FC = () => {
 
   const handleOpenJobs = useCallback(() => {
     setRightTab('jobs');
-    void updatePrefs({ rightPanelOpen: true });
-  }, [updatePrefs]);
+    openRightPanel();
+  }, [openRightPanel]);
 
   const handleCreateSessionForWorkspace = useCallback((ws: Workspace) => {
+    dismissSidebarOverlay();
     setActiveWorkspaceId(ws.id);
     setHeroTarget({ mode: 'main' });
     setModal(null);
     setSelectedRightFile(null);
     setScreen('hero');
-  }, []);
+  }, [dismissSidebarOverlay]);
 
   const handleStartSessionInDir = useCallback(
     async (ws: Workspace, wtPath?: string) => {
@@ -1443,16 +1558,18 @@ export const App: React.FC = () => {
   );
 
   const handleOpenWorkspaceHost = useCallback((ws: Workspace) => {
+    dismissSidebarOverlay();
     setActiveWorkspaceId(ws.id);
     setModal('host');
-  }, []);
+  }, [dismissSidebarOverlay]);
 
   const handleOpenWorkspaceSettings = useCallback((ws: Workspace, tab: 'prompt' | 'extensions') => {
+    dismissSidebarOverlay();
     setActiveWorkspaceId(ws.id);
     setSettingsTab(tab);
     setSettingsScope('project');
     setModal('settings');
-  }, []);
+  }, [dismissSidebarOverlay]);
 
   const handleUpdateSessionMeta = useCallback(
     async (id: string, patch: { pinned?: boolean; archived?: boolean }) => {
@@ -1513,8 +1630,9 @@ export const App: React.FC = () => {
   );
 
   const handleSelectSession = useCallback((s: SessionSummary) => {
+    dismissSidebarOverlay();
     void openSession(s);
-  }, [openSession]);
+  }, [dismissSidebarOverlay, openSession]);
 
   const handleStartSession = useCallback((prompt: string, images?: ImagePayload[]) => {
     void startSessionFromHero(prompt, images);
@@ -1526,8 +1644,9 @@ export const App: React.FC = () => {
 
   const handleInsertRef = useCallback((ref: string) => {
     setComposerRefs((prev) => (prev.includes(ref) ? prev : [...prev, ref]));
+    dismissRightOverlay();
     showToast(`Inserted ${ref} into composer`);
-  }, [showToast]);
+  }, [dismissRightOverlay, showToast]);
 
   const handleSend = useCallback((text: string, images?: ImagePayload[]) => {
     const id = keyStateRef.current.activeSession?.id;
@@ -1778,6 +1897,7 @@ export const App: React.FC = () => {
         }
       }
       if (seq !== forkOpenSeqRef.current) return;
+      dismissSidebarOverlay();
       setForkModalState({
         open: true,
         session: sess,
@@ -1786,7 +1906,7 @@ export const App: React.FC = () => {
         hasUncommittedChanges,
       });
     },
-    [diffFiles.length, resolveWorkspaceForCWD, showToast, worktrees],
+    [diffFiles.length, dismissSidebarOverlay, resolveWorkspaceForCWD, showToast, worktrees],
   );
 
   const handleForkSession = useCallback(
@@ -1921,8 +2041,8 @@ export const App: React.FC = () => {
   const handleOpenRight = useCallback((tab: RightTab, filePath?: string) => {
     setRightTab(tab);
     if (filePath) setSelectedRightFile(filePath);
-    void updatePrefs({ rightPanelOpen: true });
-  }, [updatePrefs]);
+    openRightPanel();
+  }, [openRightPanel]);
 
   const handleRefreshDiffClick = useCallback(() => {
     void refreshDiff();
@@ -1980,7 +2100,8 @@ export const App: React.FC = () => {
   const handlePrefillCommand = useCallback((cmd: string) => {
     draftSeqRef.current += 1;
     setExternalDraft({ seq: draftSeqRef.current, mode: 'set', text: cmd });
-  }, []);
+    dismissRightOverlay();
+  }, [dismissRightOverlay]);
 
   const handleSelectHeroModel = useCallback((provider: string, id: string) => {
     setHeroModel({ provider, id });
@@ -2012,9 +2133,6 @@ export const App: React.FC = () => {
   const activeCheckErrors = (activeSession?.checks?.diagnostics ?? []).filter(
     (d) => d.severity === 'error',
   ).length;
-  const rightOpen =
-    prefs.rightPanelOpen !== false &&
-    (screen === 'chat' || (Boolean(selectedRightFile) && Boolean(activeWorkspace)));
   const terminalOpen = Boolean(prefs.terminalOpen);
   const effectiveTerminalHeight =
     terminalDragHeight ??
@@ -2080,9 +2198,14 @@ export const App: React.FC = () => {
   }, [activeWorkspace, sessions, worktrees, worktreeTombstones]);
 
   return (
-    <div className={styles.stage} data-sidebar-hidden={String(Boolean(prefs.sidebarHidden))}>
+    <div
+      className={styles.stage}
+      data-sidebar-hidden={String(effectiveSidebarHidden)}
+      data-sidebar-overlay={String(isSidebarOverlay)}
+      data-right-overlay={String(isRightOverlay)}
+    >
       <TopBar
-        sidebarHidden={Boolean(prefs.sidebarHidden)}
+        sidebarHidden={effectiveSidebarHidden}
         rightOpen={rightOpen}
         terminalOpen={terminalOpen}
         workspaceName={activeWorkspace?.name ?? ''}
@@ -2129,7 +2252,17 @@ export const App: React.FC = () => {
           onForkSession={(sess) => void openForkModal(sess)}
           onOpenHostModal={handleOpenHostModal}
           onOpenSettings={handleOpenSettings}
+          ariaHidden={effectiveSidebarHidden}
         />
+
+        {isSidebarOverlay && sidebarOverlayOpen && (
+          <div
+            className={styles.drawerBackdrop}
+            data-testid="sidebar-backdrop"
+            aria-hidden="true"
+            onClick={() => setSidebarOverlayOpen(false)}
+          />
+        )}
 
         <div className={styles.workspaceShell}>
           <div className={styles.workspaceMainRow}>
@@ -2228,6 +2361,7 @@ export const App: React.FC = () => {
                 activeTab={rightTab}
                 theme={resolvedTheme}
                 width={prefs.rightPanelWidth}
+                overlay={isRightOverlay}
                 diffFiles={diffFiles}
                 jobs={activeSession?.jobs ?? EMPTY_JOBS}
                 workflow={activeSession?.workflow}
@@ -2307,6 +2441,15 @@ export const App: React.FC = () => {
               </div>
             </section>
           )}
+
+          {isRightOverlay && rightOpen && (
+            <div
+              className={styles.drawerBackdrop}
+              data-testid="right-panel-backdrop"
+              aria-hidden="true"
+              onClick={() => setRightOverlayOpen(false)}
+            />
+          )}
         </div>
       </div>
 
@@ -2324,11 +2467,11 @@ export const App: React.FC = () => {
             setSelectedRightFile(relPath);
             setRightTab('files');
             if (activeSession) setScreen('chat');
-            void updatePrefs({ rightPanelOpen: true });
+            openRightPanel();
           }}
           onSelectSession={(id) => {
             const target = sessions.find((s) => s.id === id);
-            if (target) void openSession(target);
+            if (target) handleSelectSession(target);
           }}
           onNewSession={handleNewSession}
           onOpenRight={handleOpenRight}
@@ -2336,8 +2479,9 @@ export const App: React.FC = () => {
           onToggleTerminal={handleToggleTerminal}
           onToggleChecks={handleToggleChecks}
           onToggleTheme={handleToggleTheme}
-          onOpenHostModal={() => setModal('host')}
+          onOpenHostModal={handleOpenHostModal}
           onOpenSettings={() => {
+            dismissSidebarOverlay();
             setSettingsScope('global');
             setModal('settings');
           }}
@@ -2374,7 +2518,7 @@ export const App: React.FC = () => {
             setSelectedRightFile(relPath);
             setRightTab('files');
             setScreen('chat');
-            void updatePrefs({ rightPanelOpen: true });
+            openRightPanel();
           }}
           onModelsChanged={handleReloadModels}
           onDefaultModelChanged={handleSelectHeroModel}
