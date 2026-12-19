@@ -433,9 +433,7 @@ func (s *Server) handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	closedIDs := s.hub.CloseByCWD(cleanWT)
 	listedIDs, _ := s.hub.ListIDsByCWD(cleanWT)
-	archivedIDs := mergeUniqueIDs(closedIDs, listedIDs)
 
 	_, wtStatErr := os.Stat(cleanWT)
 	if errors.Is(wtStatErr, os.ErrNotExist) && matched.Prunable {
@@ -454,6 +452,9 @@ func (s *Server) handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	closedIDs := s.hub.CloseByCWD(cleanWT)
+	archivedIDs := mergeUniqueIDs(closedIDs, listedIDs)
 
 	branchDeleted := false
 	branchDeleteError := ""
@@ -1174,9 +1175,7 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 		"output":       strings.TrimSpace(out),
 	}
 	if req.DeleteWorktree && cleanWT != "" {
-		closedIDs := s.hub.CloseByCWD(cleanWT)
 		listedIDs, _ := s.hub.ListIDsByCWD(cleanWT)
-		archivedIDs := mergeUniqueIDs(closedIDs, listedIDs)
 		var rmOut string
 		var rmErr error
 		_, wtStatErr := os.Stat(cleanWT)
@@ -1198,6 +1197,8 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}
+		closedIDs := s.hub.CloseByCWD(cleanWT)
+		archivedIDs := mergeUniqueIDs(closedIDs, listedIDs)
 		_ = s.state.RemoveWorktreeRecord(cleanWT)
 		_ = s.state.RecordWorktreeTombstone(WorktreeTombstone{
 			WorkspaceID: ws.ID,

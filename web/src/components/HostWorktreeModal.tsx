@@ -116,6 +116,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
     try {
       await onMergeWorktree(activeWorkspace.id, wtPath, { deleteWorktree: false });
       setMergeOpenPath(null);
+      setMergeDeleteBranch(false);
       setMergeDirtyState(null);
     } catch (err) {
       setRowError({
@@ -510,6 +511,7 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                               setDirtyDeleteState(null);
                               setRowError(null);
                               setMergeDirtyState(null);
+                              setMergeDeleteBranch(false);
                               setMergeOpenPath((cur) => (cur === wt.path ? null : wt.path));
                             }}
                           >

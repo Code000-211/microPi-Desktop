@@ -1305,6 +1305,15 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                               <div className={styles.mergeDirtyText}>
                                 {mergeDirtyCount} uncommitted {mergeDirtyCount === 1 ? 'change' : 'changes'} — Force merge &amp; delete?
                               </div>
+                              <label className={styles.mergeCheckboxRow}>
+                                <input
+                                  type="checkbox"
+                                  checked={mergeDeleteBranch}
+                                  disabled={gitBusy}
+                                  onChange={(e) => setMergeDeleteBranch(e.target.checked)}
+                                />
+                                <span>Delete local branch</span>
+                              </label>
                               <div className={styles.mergeDirtyActions}>
                                 <button
                                   type="button"

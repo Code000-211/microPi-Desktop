@@ -1456,6 +1456,7 @@ func (h *SessionHub) CloseByCWD(cwd string) []string {
 			toClose = append(toClose, ms)
 			ids = append(ids, id)
 			delete(h.byID, id)
+			delete(h.idToPath, id)
 			if ms.path != "" {
 				delete(h.pathToID, filepath.Clean(ms.path))
 			}
@@ -1947,6 +1948,24 @@ func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 		gl := workspaceGitLock(ws.Path)
 		gl.Lock()
 
+		if !ms.cwdMissing {
+			belongs := pathsEqual(ms.cwd, ws.Path)
+			if !belongs {
+				wts, _ := cachedWorktreesForWorkspaceLocked(r.Context(), s.state, ws)
+				for _, wt := range wts {
+					if pathsEqual(ms.cwd, wt.Path) {
+						belongs = true
+						break
+					}
+				}
+			}
+			if !belongs {
+				gl.Unlock()
+				writeError(w, http.StatusBadRequest, "source session does not belong to target workspace")
+				return
+			}
+		}
+
 		if branch == "" {
 			branch = allocateUniqueWorktreeBranch(r.Context(), ws.Path)
 		}
@@ -2273,6 +2292,13 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 		if ms.path == "" {
 			writeError(w, http.StatusBadRequest, "cannot rename unpersisted session with missing directory")
 			return
+		}
+		if s.hub.locker != nil {
+			if err := s.hub.locker.TryAcquire(ms.path); err != nil {
+				writeErrorCode(w, http.StatusLocked, "cli_locked", "session is currently active in upi CLI (read-only)")
+				return
+			}
+			defer s.hub.locker.Release(ms.path)
 		}
 		sm, err := coding.LoadSessionFile(ms.path)
 		if err != nil {

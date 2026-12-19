@@ -1073,7 +1073,12 @@ export const App: React.FC = () => {
               wt.workspaceId === activeWorkspace.id &&
               normPath(wt.path) === normPath(heroTarget.path),
           );
-          cwd = matched?.path ?? activeWorkspace.path;
+          if (!matched) {
+            setHeroTarget({ mode: 'main' });
+            showToast('Selected worktree is no longer available; please choose a target again', 'warning');
+            return;
+          }
+          cwd = matched.path;
         } else if (isGitRepo && heroTarget.mode === 'new_worktree') {
           const wt = await api.createWorktree(activeWorkspace.id, heroTarget.branch.trim());
           setWorktrees((prev) => [...prev.filter((w) => normPath(w.path) !== normPath(wt.path)), wt]);
@@ -1136,6 +1141,8 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const forkBusyRef = useRef(false);
+
   // Configurable global shortcuts (read from keybindings.json — attached once via ref)
   const keyStateRef = useRef({
     bindings,
@@ -1163,6 +1170,7 @@ export const App: React.FC = () => {
       const s = keyStateRef.current;
       if (matchBinding(e, s.bindings, 'abort')) {
         if (s.forkModalOpen) {
+          if (forkBusyRef.current) return;
           e.preventDefault();
           setForkModalState(null);
           return;
@@ -1644,8 +1652,10 @@ export const App: React.FC = () => {
       if (activeWasDeleted) {
         setActiveSession(null);
         setScreen('hero');
-        void refreshDiff(workspaceId, null);
-      } else {
+        if (workspaceId === activeWorkspace?.id) {
+          void refreshDiff(workspaceId, null);
+        }
+      } else if (workspaceId === activeWorkspace?.id) {
         const nextWtPath =
           activeWorktreePath && normPath(activeWorktreePath) !== normWt
             ? activeWorktreePath
@@ -1653,7 +1663,7 @@ export const App: React.FC = () => {
         void refreshDiff(workspaceId, nextWtPath);
       }
     },
-    [activeWorktreePath, refreshDiff, refreshWorkspaces],
+    [activeWorkspace?.id, activeWorktreePath, refreshDiff, refreshWorkspaces],
   );
 
   const handleRemoveWorktree = useCallback(
@@ -1701,7 +1711,7 @@ export const App: React.FC = () => {
         const res = await api.gitMerge(workspaceId, { worktreePath: wtPath, ...opts });
         if (res.worktreeDeleted) {
           await handleWorktreeDeleted(workspaceId, wtPath, res.archivedSessionIds);
-        } else {
+        } else if (workspaceId === activeWorkspace?.id) {
           void refreshDiff(workspaceId, activeWorktreePath ?? null);
         }
         if (res.worktreeRemoveError) {
@@ -2479,7 +2489,12 @@ export const App: React.FC = () => {
           worktrees={worktrees}
           defaultTargetCwd={forkModalState.defaultTargetCwd}
           hasUncommittedChanges={forkModalState.hasUncommittedChanges}
-          onClose={() => setForkModalState(null)}
+          onBusyChange={(busy) => {
+            forkBusyRef.current = busy;
+          }}
+          onClose={() => {
+            if (!forkBusyRef.current) setForkModalState(null);
+          }}
           onFork={handleForkSession}
         />
       )}

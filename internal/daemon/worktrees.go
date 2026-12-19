@@ -358,28 +358,50 @@ func invalidateWorktreeCache(state *StateStore, wsID string) {
 // from srcDir into dstDir without modifying srcDir.
 func copyUncommittedChanges(ctx context.Context, srcDir, dstDir string) error {
 	if hasHeadCommit(ctx, srcDir) {
-		diffCmd := exec.CommandContext(ctx, "git", "diff", "--binary", "HEAD")
-		diffCmd.Dir = srcDir
-		var diffOut, diffErr bytes.Buffer
-		diffCmd.Stdout = &diffOut
-		diffCmd.Stderr = &diffErr
-		if err := diffCmd.Run(); err != nil {
-			return fmt.Errorf("git diff --binary HEAD failed: %s: %w", strings.TrimSpace(diffErr.String()), err)
+		patchFile, err := os.CreateTemp("", "micropi-fork-*.patch")
+		if err != nil {
+			return fmt.Errorf("create temp patch file: %w", err)
 		}
-		if diffOut.Len() > 0 {
+		patchPath := patchFile.Name()
+		defer func() { _ = os.Remove(patchPath) }()
+
+		diffCmd := exec.CommandContext(ctx, "git", "diff", "--binary", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "HEAD")
+		diffCmd.Dir = srcDir
+		var diffErr bytes.Buffer
+		diffCmd.Stdout = patchFile
+		diffCmd.Stderr = &diffErr
+		runErr := diffCmd.Run()
+		if runErr != nil {
+			_ = patchFile.Close()
+			return fmt.Errorf("git diff --binary HEAD failed: %s: %w", strings.TrimSpace(diffErr.String()), runErr)
+		}
+		info, statErr := patchFile.Stat()
+		if statErr != nil {
+			_ = patchFile.Close()
+			return fmt.Errorf("stat temp patch file: %w", statErr)
+		}
+		if info.Size() > 0 {
+			if _, err := patchFile.Seek(0, io.SeekStart); err != nil {
+				_ = patchFile.Close()
+				return fmt.Errorf("rewind temp patch file: %w", err)
+			}
 			applyCmd := exec.CommandContext(ctx, "git", "apply", "--binary", "--whitespace=nowarn", "-")
 			applyCmd.Dir = dstDir
-			applyCmd.Stdin = bytes.NewReader(diffOut.Bytes())
+			applyCmd.Stdin = patchFile
 			var applyOut, applyErr bytes.Buffer
 			applyCmd.Stdout = &applyOut
 			applyCmd.Stderr = &applyErr
-			if err := applyCmd.Run(); err != nil {
+			applyRunErr := applyCmd.Run()
+			_ = patchFile.Close()
+			if applyRunErr != nil {
 				msg := strings.TrimSpace(applyErr.String())
 				if msg == "" {
 					msg = strings.TrimSpace(applyOut.String())
 				}
-				return fmt.Errorf("git apply --binary failed: %s: %w", msg, err)
+				return fmt.Errorf("git apply --binary failed: %s: %w", msg, applyRunErr)
 			}
+		} else {
+			_ = patchFile.Close()
 		}
 	}
 
@@ -462,6 +484,9 @@ func copyRegularFileWithMode(srcFull, dstFull string, perm os.FileMode) error {
 	}
 	defer func() { _ = in.Close() }()
 
+	if info, err := os.Lstat(dstFull); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink %q", dstFull)
+	}
 	out, err := os.OpenFile(dstFull, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
 	if err != nil {
 		return err

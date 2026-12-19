@@ -10,6 +10,7 @@ export interface ForkSessionModalProps {
   worktrees: WorktreeLink[];
   defaultTargetCwd?: string;
   hasUncommittedChanges: boolean;
+  onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
   onFork: (payload: {
     cwd?: string;
@@ -29,6 +30,7 @@ export const ForkSessionModal: React.FC<ForkSessionModalProps> = ({
   worktrees,
   defaultTargetCwd,
   hasUncommittedChanges,
+  onBusyChange,
   onClose,
   onFork,
 }) => {
@@ -71,8 +73,11 @@ export const ForkSessionModal: React.FC<ForkSessionModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isCwdMissing = Boolean(
+    sourceSession.cwdMissing || sourceSession.readOnlyReason === 'cwd_missing',
+  );
   const showUncommittedOptions =
-    targetMode === 'new' && !sourceSession.cwdMissing && hasUncommittedChanges;
+    targetMode === 'new' && !isCwdMissing && hasUncommittedChanges;
 
   const canSubmit =
     !busy && (targetMode === 'new' || (targetMode === 'existing' && Boolean(selectedCwd)));
@@ -81,6 +86,7 @@ export const ForkSessionModal: React.FC<ForkSessionModalProps> = ({
     e.preventDefault();
     if (!canSubmit) return;
     setBusy(true);
+    onBusyChange?.(true);
     setError(null);
     try {
       if (targetMode === 'new') {
@@ -99,6 +105,7 @@ export const ForkSessionModal: React.FC<ForkSessionModalProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to fork session');
     } finally {
+      onBusyChange?.(false);
       setBusy(false);
     }
   };
@@ -131,7 +138,7 @@ export const ForkSessionModal: React.FC<ForkSessionModalProps> = ({
               <div className={`${styles.desc} mono`} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {sourceSession.cwd}
               </div>
-              {sourceSession.cwdMissing && (
+              {isCwdMissing && (
                 <div className={styles.desc} style={{ color: 'var(--amber)', marginTop: 6 }}>
                   Original directory no longer exists — forking transcript cleanly into target.
                 </div>
