@@ -1066,6 +1066,7 @@ func (h *SessionHub) Open(_ context.Context, pathOrID string) (*managedSession, 
 		h.mu.Unlock()
 		hydrateCancel()
 		close(ms.hydrateDone)
+		h.locker.Release(sessionPath)
 		return existing, nil
 	}
 	h.byID[ms.id] = ms
