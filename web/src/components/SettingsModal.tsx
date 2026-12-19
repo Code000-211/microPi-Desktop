@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import {
   DEFAULT_KEYBINDINGS,
@@ -136,6 +136,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const navRailRef = useRef<HTMLElement | null>(null);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [providers, setProviders] = useState<ProviderAuthStatus[]>([]);
   const [advOpen, setAdvOpen] = useState<Record<string, boolean>>({});
@@ -169,6 +170,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    const activeBtn = navRailRef.current?.querySelector<HTMLButtonElement>('[data-active="true"]');
+    activeBtn?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+  }, [tab]);
 
   useEffect(() => {
     const scope = initialScope === 'project' && workspace ? 'project' : 'global';
@@ -419,7 +425,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <nav className={`${styles.navRail} dsh-scroll`}>
+        <nav ref={navRailRef} className={`${styles.navRail} dsh-scroll`}>
           <button type="button" className={styles.navCell} data-active={String(tab === 'general')} onClick={() => setTab('general')}>
             <SlidersIcon />
             <span>General</span>

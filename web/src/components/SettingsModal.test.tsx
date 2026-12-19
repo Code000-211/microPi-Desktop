@@ -204,4 +204,62 @@ describe('SettingsModal compaction limit controls', () => {
     getSettingsSpy.mockRestore();
     getAuthSpy.mockRestore();
   });
+
+  it('scrolls the active settings navigation tab into view on open and tab change', async () => {
+    const getSettingsSpy = vi.spyOn(api, 'getSettings').mockResolvedValue({
+      scope: 'global',
+      path: '/tmp/settings.json',
+      settings: {},
+      prefs: {},
+    });
+    const getAuthSpy = vi.spyOn(api, 'getAuthProviders').mockResolvedValue({ providers: [] });
+    const installedPackagesSpy = vi.spyOn(api, 'installedPackages').mockResolvedValue({
+      packages: [],
+    });
+    const searchPackagesSpy = vi.spyOn(api, 'searchPackages').mockResolvedValue({
+      packages: [],
+    });
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      render(
+        <SettingsModal
+          initialTab="extensions"
+          workspace={null}
+          prefs={{}}
+          models={[]}
+          sshHosts={[]}
+          bindings={DEFAULT_KEYBINDINGS}
+          onClose={vi.fn()}
+          onUpdatePrefs={vi.fn()}
+          onSaveKeybindings={vi.fn()}
+          onOpenHostModal={vi.fn()}
+          onOpenRepoFile={vi.fn()}
+          onModelsChanged={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      );
+
+      const extBtn = screen.getByRole('button', { name: /Extensions/ });
+      expect(extBtn).toHaveAttribute('data-active', 'true');
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' });
+      expect(scrollIntoViewMock.mock.instances.at(-1)).toBe(extBtn);
+
+      scrollIntoViewMock.mockClear();
+      const sshBtn = screen.getByRole('button', { name: /Remote & Shortcuts/ });
+      fireEvent.click(sshBtn);
+
+      expect(sshBtn).toHaveAttribute('data-active', 'true');
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' });
+      expect(scrollIntoViewMock.mock.instances.at(-1)).toBe(sshBtn);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+      getSettingsSpy.mockRestore();
+      getAuthSpy.mockRestore();
+      installedPackagesSpy.mockRestore();
+      searchPackagesSpy.mockRestore();
+    }
+  });
 });
