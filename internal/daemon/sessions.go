@@ -52,19 +52,21 @@ func normalizeChecksSnapshot(snap coding.ChecksSnapshot) coding.ChecksSnapshot {
 
 // SessionSummary describes a persisted or active session returned by GET /api/sessions.
 type SessionSummary struct {
-	ID           string    `json:"id"`
-	Path         string    `json:"path"`
-	CWD          string    `json:"cwd"`
-	Name         string    `json:"name,omitempty"`
-	FirstMessage string    `json:"firstMessage,omitempty"`
-	MessageCount int       `json:"messageCount"`
-	Created      time.Time `json:"created"`
-	Modified     time.Time `json:"modified"`
-	Active       bool      `json:"active"`
-	Running      bool      `json:"running"`
-	ReadOnly     bool      `json:"readOnly"`
-	Pinned       bool      `json:"pinned,omitempty"`
-	Archived     bool      `json:"archived,omitempty"`
+	ID             string    `json:"id"`
+	Path           string    `json:"path"`
+	CWD            string    `json:"cwd"`
+	Name           string    `json:"name,omitempty"`
+	FirstMessage   string    `json:"firstMessage,omitempty"`
+	MessageCount   int       `json:"messageCount"`
+	Created        time.Time `json:"created"`
+	Modified       time.Time `json:"modified"`
+	Active         bool      `json:"active"`
+	Running        bool      `json:"running"`
+	ReadOnly       bool      `json:"readOnly"`
+	ReadOnlyReason string    `json:"readOnlyReason,omitempty"` // "cli_locked" | "cwd_missing"
+	CWDMissing     bool      `json:"cwdMissing,omitempty"`
+	Pinned         bool      `json:"pinned,omitempty"`
+	Archived       bool      `json:"archived,omitempty"`
 }
 
 // wsEnvelope is the JSON wire shape emitted on WS /ws/sessions/:id.
@@ -97,11 +99,13 @@ func isPriorityWSEvent(msgType string) bool {
 // after an instant JSONL preview) or a read-only JSONL viewer when the upi CLI holds
 // the advisory lock on the session file.
 type managedSession struct {
-	id        string
-	path      string
-	cwd       string
-	readOnly  bool
-	createdAt time.Time
+	id             string
+	path           string
+	cwd            string
+	readOnly       bool
+	cwdMissing     bool
+	readOnlyReason string
+	createdAt      time.Time
 
 	ui *WebUIContext
 
@@ -568,12 +572,16 @@ func (m *managedSession) detailPayload() map[string]any {
 	m.mu.Unlock()
 
 	out := map[string]any{
-		"id":       m.id,
-		"path":     m.path,
-		"cwd":      m.cwd,
-		"readOnly": m.readOnly,
-		"running":  running,
-		"ui":       m.ui.Snapshot(),
+		"id":         m.id,
+		"path":       m.path,
+		"cwd":        m.cwd,
+		"readOnly":   m.readOnly,
+		"cwdMissing": m.cwdMissing,
+		"running":    running,
+		"ui":         m.ui.Snapshot(),
+	}
+	if m.readOnlyReason != "" {
+		out["readOnlyReason"] = m.readOnlyReason
 	}
 	if sess != nil {
 		out["hydrating"] = false
@@ -763,22 +771,18 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 		infos []coding.SessionInfo
 		err   error
 	)
-	if cwd != "" {
-		infos, err = coding.ListSessionsForCWD(cwd, h.agentDir)
-		if err == nil {
-			h.mu.Lock()
-			for _, info := range infos {
-				if info.ID != "" && info.Path != "" {
-					h.idToPath[info.ID] = filepath.Clean(info.Path)
-				}
-			}
-			h.mu.Unlock()
-		}
-	} else {
-		infos, err = h.listAllCached()
-	}
+	infos, err = h.listAllCached()
 	if err != nil {
 		return nil, err
+	}
+	if cwd != "" {
+		filtered := make([]coding.SessionInfo, 0, len(infos))
+		for _, info := range infos {
+			if pathsEqual(info.CWD, cwd) {
+				filtered = append(filtered, info)
+			}
+		}
+		infos = filtered
 	}
 
 	h.mu.RLock()
@@ -791,6 +795,21 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 		}
 	}
 	h.mu.RUnlock()
+
+	cwdExistsCache := make(map[string]bool)
+	checkCWDExists := func(dir string) bool {
+		key := canonicalPath(dir)
+		if key == "" {
+			return false
+		}
+		if exists, ok := cwdExistsCache[key]; ok {
+			return exists
+		}
+		st, statErr := os.Stat(dir)
+		exists := statErr == nil && st.IsDir()
+		cwdExistsCache[key] = exists
+		return exists
+	}
 
 	out := make([]SessionSummary, 0, len(infos)+len(activeAll))
 	seenPath := make(map[string]bool, len(infos))
@@ -809,11 +828,16 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 			Created:      info.Created,
 			Modified:     info.Modified,
 		}
+		cwdExists := checkCWDExists(info.CWD)
+		var msCWDMissing bool
+		var msReadOnlyReason string
 		if ms, ok := activeByPath[cleanPath]; ok {
 			ms.mu.Lock()
 			sum.Active = true
 			sum.Running = ms.running
 			sum.ReadOnly = ms.readOnly
+			msCWDMissing = ms.cwdMissing
+			msReadOnlyReason = ms.readOnlyReason
 			liveSess := ms.sess
 			ms.mu.Unlock()
 			if liveSess != nil {
@@ -822,29 +846,39 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 				}
 			}
 		}
+		if !cwdExists || msCWDMissing {
+			sum.CWDMissing = true
+			sum.ReadOnly = true
+			sum.ReadOnlyReason = "cwd_missing"
+		} else if sum.ReadOnly {
+			if msReadOnlyReason != "" {
+				sum.ReadOnlyReason = msReadOnlyReason
+			} else {
+				sum.ReadOnlyReason = "cli_locked"
+			}
+		}
 		out = append(out, sum)
 	}
 
-	cleanFilter := ""
-	if cwd != "" {
-		cleanFilter = filepath.Clean(cwd)
-	}
 	for _, ms := range activeAll {
 		if seenID[ms.id] || (ms.path != "" && seenPath[filepath.Clean(ms.path)]) {
 			continue
 		}
-		if cleanFilter != "" && filepath.Clean(ms.cwd) != cleanFilter {
+		if cwd != "" && !pathsEqual(ms.cwd, cwd) {
 			continue
 		}
 		ms.mu.Lock()
 		running := ms.running
 		readOnly := ms.readOnly
+		cwdMissing := ms.cwdMissing
+		readOnlyReason := ms.readOnlyReason
 		liveSess := ms.sess
 		previewName := ms.previewName
 		previewCount := len(ms.previewMessages)
 		createdAt := ms.createdAt
 		ms.mu.Unlock()
 
+		cwdExists := checkCWDExists(ms.cwd)
 		sum := SessionSummary{
 			ID:           ms.id,
 			Path:         ms.path,
@@ -856,6 +890,17 @@ func (h *SessionHub) List(cwd string) ([]SessionSummary, error) {
 			Active:       true,
 			Running:      running,
 			ReadOnly:     readOnly,
+		}
+		if !cwdExists || cwdMissing {
+			sum.CWDMissing = true
+			sum.ReadOnly = true
+			sum.ReadOnlyReason = "cwd_missing"
+		} else if sum.ReadOnly {
+			if readOnlyReason != "" {
+				sum.ReadOnlyReason = readOnlyReason
+			} else {
+				sum.ReadOnlyReason = "cli_locked"
+			}
 		}
 		if liveSess != nil {
 			sum.Name = liveSess.SessionName()
@@ -1026,13 +1071,37 @@ func (h *SessionHub) Open(_ context.Context, pathOrID string) (*managedSession, 
 		}
 	}
 
+	cleanPath := filepath.Clean(sessionPath)
+	if st, statErr := os.Stat(sm.CWD()); statErr != nil || !st.IsDir() {
+		ms := newManagedSession(sm.ID(), sessionPath, sm.CWD(), true)
+		ms.cwdMissing = true
+		ms.readOnlyReason = "cwd_missing"
+		ms.previewName = previewName
+		ms.previewMessages = previewMsgs
+		ms.previewThinking = sctx.ThinkingLevel
+		ms.previewModel = previewModel
+		close(ms.hydrateDone)
+
+		h.mu.Lock()
+		if existing, ok := h.byID[ms.id]; ok {
+			h.mu.Unlock()
+			return existing, nil
+		}
+		h.byID[ms.id] = ms
+		h.pathToID[cleanPath] = ms.id
+		h.idToPath[ms.id] = cleanPath
+		h.mu.Unlock()
+		return ms, nil
+	}
+
 	locked, err := h.locker.TryAcquire(sessionPath)
 	if err != nil {
 		return nil, err
 	}
-	cleanPath := filepath.Clean(sessionPath)
 	if !locked {
 		ms := newManagedSession(sm.ID(), sessionPath, sm.CWD(), true)
+		ms.cwdMissing = false
+		ms.readOnlyReason = "cli_locked"
 		ms.previewName = previewName
 		ms.previewMessages = previewMsgs
 		ms.previewThinking = sctx.ThinkingLevel
@@ -1084,6 +1153,10 @@ func (h *SessionHub) Takeover(ctx context.Context, id string) (*managedSession, 
 	if !ok {
 		h.mu.Unlock()
 		return nil, errors.New("session not open")
+	}
+	if old.cwdMissing {
+		h.mu.Unlock()
+		return nil, errors.New("cannot take over session: working directory no longer exists")
 	}
 	if !old.readOnly {
 		h.mu.Unlock()
@@ -1346,6 +1419,280 @@ func (h *SessionHub) invalidateList() {
 	h.mu.Unlock()
 }
 
+// HasRunningCWD reports whether any open session bound to cwd is currently streaming or compacting.
+func (h *SessionHub) HasRunningCWD(cwd string) bool {
+	h.mu.RLock()
+	matches := make([]*managedSession, 0)
+	for _, ms := range h.byID {
+		if pathsEqual(ms.cwd, cwd) {
+			matches = append(matches, ms)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, ms := range matches {
+		ms.mu.Lock()
+		running := ms.running
+		sess := ms.sess
+		ms.mu.Unlock()
+		if running {
+			return true
+		}
+		if sess != nil && (sess.IsStreaming() || sess.IsCompacting()) {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseByCWD closes and removes all open managedSessions bound to cwd, returning their IDs.
+func (h *SessionHub) CloseByCWD(cwd string) []string {
+	h.mu.Lock()
+	var toClose []*managedSession
+	var ids []string
+	for id, ms := range h.byID {
+		if pathsEqual(ms.cwd, cwd) {
+			toClose = append(toClose, ms)
+			ids = append(ids, id)
+			delete(h.byID, id)
+			if ms.path != "" {
+				delete(h.pathToID, filepath.Clean(ms.path))
+			}
+		}
+	}
+	if len(toClose) > 0 {
+		h.listValid = false
+	}
+	h.mu.Unlock()
+
+	for _, ms := range toClose {
+		ms.close(h.locker)
+	}
+	return ids
+}
+
+// ListIDsByCWD returns all unique session IDs (both persisted and open) bound to cwd.
+func (h *SessionHub) ListIDsByCWD(cwd string) ([]string, error) {
+	seen := make(map[string]bool)
+	var ids []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+
+	infos, err := h.listAllCached()
+	if err != nil {
+		return nil, err
+	}
+	for _, info := range infos {
+		if pathsEqual(info.CWD, cwd) {
+			add(info.ID)
+		}
+	}
+
+	h.mu.RLock()
+	for _, ms := range h.byID {
+		if pathsEqual(ms.cwd, cwd) {
+			add(ms.id)
+		}
+	}
+	h.mu.RUnlock()
+	return ids, nil
+}
+
+// ForkSessionRequest describes the payload accepted by POST /api/sessions/{id}/fork.
+type ForkSessionRequest struct {
+	CWD            string `json:"cwd,omitempty"`
+	CreateWorktree *struct {
+		WorkspaceID string `json:"workspaceId"`
+		Branch      string `json:"branch"`
+		BaseBranch  string `json:"baseBranch,omitempty"`
+	} `json:"createWorktree,omitempty"`
+	UncommittedMode string `json:"uncommittedMode,omitempty"` // "" | "clean" | "copy"
+}
+
+// Fork creates a new writable session in targetCWD by replaying the active branch of srcMS
+// via *coding.SessionManager APIs, optionally appending a worktree-fork-handoff notice.
+func (h *SessionHub) Fork(ctx context.Context, srcMS *managedSession, targetCWD, effectiveMode string) (*managedSession, error) {
+	targetSvcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:                   targetCWD,
+		AgentDir:              h.agentDir,
+		ResourceLoaderOptions: micropiext.DesktopResourceLoaderOptions(targetCWD, h.agentDir),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	destSM, err := coding.SessionManagerFor(targetSvcs, coding.SessionStartOptions{})
+	if err != nil {
+		targetSvcs.Close()
+		return nil, err
+	}
+
+	destPath := destSM.Path()
+	lockHeld := false
+	if destPath != "" {
+		locked, lockErr := h.locker.TryAcquire(destPath)
+		if lockErr != nil || !locked {
+			targetSvcs.Close()
+			return nil, errors.New("could not lock forked session file")
+		}
+		lockHeld = true
+	}
+
+	var createdSess *coding.Session
+	cleanup := func() {
+		if createdSess != nil {
+			_ = createdSess.Close()
+		}
+		if lockHeld && destPath != "" {
+			h.locker.Release(destPath)
+		}
+		targetSvcs.Close()
+		if destPath != "" {
+			_ = os.Remove(destPath)
+			_ = os.Remove(LockPath(destPath))
+		}
+	}
+
+	hasPersistedFile := false
+	if srcMS.path != "" {
+		if st, statErr := os.Stat(srcMS.path); statErr == nil && !st.IsDir() {
+			hasPersistedFile = true
+		}
+	}
+
+	var (
+		srcProvider string
+		srcModelID  string
+		srcThinking string
+		srcName     string
+	)
+	targetBranch := gitBranch(ctx, targetCWD)
+
+	if hasPersistedFile {
+		srcSM, loadErr := coding.LoadSessionFile(srcMS.path)
+		if loadErr != nil {
+			cleanup()
+			return nil, loadErr
+		}
+		for _, entry := range srcSM.GetBranch() {
+			if err := destSM.AppendEntry(entry); err != nil {
+				cleanup()
+				return nil, err
+			}
+		}
+		sctx := srcSM.BuildSessionContext()
+		idx := len(sctx.Messages) - 1
+		for idx >= 0 && sctx.Messages[idx].ToolResult != nil {
+			idx--
+		}
+		isFailedOrAborted := idx >= 0 && sctx.Messages[idx].Assistant != nil &&
+			(sctx.Messages[idx].Assistant.StopReason == ai.StopReasonError || sctx.Messages[idx].Assistant.StopReason == ai.StopReasonAborted)
+		if len(sctx.Messages) > 0 && !isFailedOrAborted {
+			sourceBranch := "deleted"
+			if !srcMS.cwdMissing {
+				sourceBranch = gitBranch(ctx, srcMS.cwd)
+			}
+			noticeText := fmt.Sprintf("[Automatic microPi-Desktop notice: This session was forked from %s (%s) to %s (%s). Do not reply to this notice as a user request.]", sourceBranch, srcMS.cwd, targetBranch, targetCWD)
+			details := map[string]any{
+				"sourceSessionId":   srcMS.id,
+				"sourceSessionPath": srcMS.path,
+				"sourceCwd":         srcMS.cwd,
+				"sourceBranch":      sourceBranch,
+				"targetCwd":         targetCWD,
+				"targetBranch":      targetBranch,
+				"uncommittedMode":   effectiveMode,
+			}
+			if _, err := destSM.AppendCustomMessageEntry("worktree-fork-handoff", noticeText, true, details); err != nil {
+				cleanup()
+				return nil, err
+			}
+		}
+		sourceName := srcSM.GetSessionName()
+		if sourceName != "" && targetBranch != "" && !strings.HasSuffix(sourceName, " ("+targetBranch+")") {
+			if _, err := destSM.AppendSessionInfo(fmt.Sprintf("%s (%s)", sourceName, targetBranch)); err != nil {
+				cleanup()
+				return nil, err
+			}
+		}
+	} else {
+		if live := srcMS.liveSession(); live != nil {
+			if m := live.Model(); m != nil && m.ID != "" && !(m.ID == "unknown" && m.ProviderID() == "unknown") {
+				srcProvider = m.ProviderID()
+				srcModelID = m.ID
+			}
+			srcThinking = string(live.ThinkingLevel())
+			srcName = live.SessionName()
+		} else {
+			srcMS.mu.Lock()
+			srcName = srcMS.previewName
+			srcThinking = srcMS.previewThinking
+			if srcMS.previewModel != nil {
+				srcProvider, _ = srcMS.previewModel["provider"].(string)
+				srcModelID, _ = srcMS.previewModel["id"].(string)
+			}
+			srcMS.mu.Unlock()
+		}
+	}
+
+	res, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
+		Services:       targetSvcs,
+		SessionManager: destSM,
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	createdSess = res.Session
+
+	if !hasPersistedFile {
+		if srcProvider != "" && srcModelID != "" {
+			if reg := res.Session.ModelRegistry(); reg != nil {
+				if m := reg.Find(srcProvider, srcModelID); m != nil {
+					_ = res.Session.SetModel(m)
+				}
+			}
+		}
+		if srcThinking != "" {
+			_ = res.Session.SetThinkingLevel(ai.ModelThinkingLevel(srcThinking))
+		}
+		if srcName != "" {
+			name := srcName
+			if targetBranch != "" && !strings.HasSuffix(name, " ("+targetBranch+")") {
+				name = fmt.Sprintf("%s (%s)", name, targetBranch)
+			}
+			_, _ = destSM.AppendSessionInfo(name)
+		}
+	}
+
+	if !checksDefaultEnabled(h.agentDir, res.Session.CWD()) {
+		res.Session.SetChecksEnabled(false)
+	}
+	newMS := newManagedSession(res.Session.ID(), destPath, res.Session.CWD(), false)
+	newMS.services = targetSvcs
+	newMS.sess = res.Session
+	_ = res.Session.BindExtensions(context.Background(), coding.ExtensionBindings{
+		UIContext: newMS.ui,
+		Mode:      extension.ModeRPC,
+	})
+	newMS.startPumps(res.Session)
+	close(newMS.hydrateDone)
+
+	h.mu.Lock()
+	h.byID[newMS.id] = newMS
+	if destPath != "" {
+		cleanPath := filepath.Clean(destPath)
+		h.pathToID[cleanPath] = newMS.id
+		h.idToPath[newMS.id] = cleanPath
+	}
+	h.listValid = false
+	h.mu.Unlock()
+	return newMS, nil
+}
+
 // HTTP handlers wired into Server.
 
 func (s *Server) handleSessionsList(w http.ResponseWriter, r *http.Request) {
@@ -1461,8 +1808,12 @@ func (s *Server) requireWritableSession(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, err.Error())
 		return nil, nil, false
 	}
+	if ms.cwdMissing {
+		writeErrorCode(w, http.StatusLocked, "cwd_missing", "session working directory no longer exists (read-only)")
+		return nil, nil, false
+	}
 	if ms.readOnly {
-		writeError(w, http.StatusLocked, "session is currently active in upi CLI (read-only)")
+		writeErrorCode(w, http.StatusLocked, "cli_locked", "session is currently active in upi CLI (read-only)")
 		return nil, nil, false
 	}
 	sess, err := ms.waitHydrated(r.Context())
@@ -1471,10 +1822,191 @@ func (s *Server) requireWritableSession(w http.ResponseWriter, r *http.Request) 
 		return nil, nil, false
 	}
 	if sess == nil {
-		writeError(w, http.StatusLocked, "session is not writable")
+		writeErrorCode(w, http.StatusLocked, "cli_locked", "session is not writable")
 		return nil, nil, false
 	}
 	return ms, sess, true
+}
+
+func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
+	var req ForkSessionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	effectiveMode := strings.TrimSpace(req.UncommittedMode)
+	if effectiveMode == "" {
+		effectiveMode = "clean"
+	}
+	if effectiveMode != "clean" && effectiveMode != "copy" {
+		writeError(w, http.StatusBadRequest, "unsupported uncommittedMode; expected \"clean\" or \"copy\"")
+		return
+	}
+	hasCWD := strings.TrimSpace(req.CWD) != ""
+	hasWT := req.CreateWorktree != nil
+	if hasCWD == hasWT {
+		writeError(w, http.StatusBadRequest, "exactly one of cwd or createWorktree must be provided")
+		return
+	}
+
+	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	ms.mu.Lock()
+	running := ms.running
+	sess := ms.sess
+	ms.mu.Unlock()
+	if running {
+		writeErrorCode(w, http.StatusConflict, "session_running", "cannot fork session while it is running")
+		return
+	}
+	if !ms.readOnly && !ms.cwdMissing && sess == nil {
+		var hydrateErr error
+		sess, hydrateErr = ms.waitHydrated(r.Context())
+		if hydrateErr != nil {
+			writeError(w, http.StatusInternalServerError, hydrateErr.Error())
+			return
+		}
+		ms.mu.Lock()
+		running = ms.running
+		ms.mu.Unlock()
+	}
+	if running || (sess != nil && (sess.IsStreaming() || sess.IsCompacting())) {
+		writeErrorCode(w, http.StatusConflict, "session_running", "cannot fork session while it is running")
+		return
+	}
+	if effectiveMode == "copy" && (!hasWT || ms.cwdMissing) {
+		writeError(w, http.StatusBadRequest, "uncommittedMode \"copy\" requires createWorktree and an existing source directory")
+		return
+	}
+
+	var (
+		targetCWD       string
+		createdWT       *WorktreeLink
+		cleanupWorktree func()
+	)
+	if hasWT {
+		ws, ok := s.state.GetWorkspace(strings.TrimSpace(req.CreateWorktree.WorkspaceID))
+		if !ok {
+			writeError(w, http.StatusNotFound, "workspace not found")
+			return
+		}
+		branch := strings.TrimSpace(req.CreateWorktree.Branch)
+		if branch != "" {
+			if err := validateGitRef(branch); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		baseBranch := strings.TrimSpace(req.CreateWorktree.BaseBranch)
+		if baseBranch != "" {
+			if err := validateGitRef(baseBranch); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+
+		gl := workspaceGitLock(ws.Path)
+		gl.Lock()
+
+		if branch == "" {
+			branch = allocateUniqueWorktreeBranch(r.Context(), ws.Path)
+		}
+		baseRef := baseBranch
+		if baseRef == "" {
+			sourceBaseDir := ms.cwd
+			if ms.cwdMissing {
+				sourceBaseDir = ws.Path
+			}
+			sha, shaErr := resolveHeadCommitSHA(r.Context(), sourceBaseDir)
+			if shaErr != nil {
+				gl.Unlock()
+				writeError(w, http.StatusBadRequest, shaErr.Error())
+				return
+			}
+			baseRef = sha
+		}
+		wtDir := allocateWorktreeDir(s.agentDir, ws.Path, branch)
+		if err := os.MkdirAll(filepath.Dir(wtDir), 0o755); err != nil {
+			gl.Unlock()
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_, preBranchErr := runGit(r.Context(), ws.Path, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+		branchExistedBefore := preBranchErr == nil
+		if out, gitErr := runGit(r.Context(), ws.Path, "worktree", "add", "-b", branch, wtDir, baseRef); gitErr != nil {
+			if !branchExistedBefore {
+				_, _ = runGit(context.Background(), ws.Path, "worktree", "remove", "--force", wtDir)
+				_, _ = runGit(context.Background(), ws.Path, "branch", "-D", branch)
+			}
+			gl.Unlock()
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("git worktree add failed: %s", strings.TrimSpace(out)))
+			return
+		}
+		cleanupWorktreeLocked := func() {
+			_, _ = runGit(context.Background(), ws.Path, "worktree", "remove", "--force", wtDir)
+			if !branchExistedBefore {
+				_, _ = runGit(context.Background(), ws.Path, "branch", "-D", branch)
+			}
+			_ = s.state.RemoveWorktreeRecord(wtDir)
+			invalidateWorktreeCache(s.state, ws.ID)
+		}
+		cleanupWorktree = func() {
+			gl.Lock()
+			defer gl.Unlock()
+			cleanupWorktreeLocked()
+		}
+		if effectiveMode == "copy" {
+			if err := copyUncommittedChanges(r.Context(), ms.cwd, wtDir); err != nil {
+				cleanupWorktreeLocked()
+				gl.Unlock()
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		link := WorktreeLink{
+			WorkspaceID: ws.ID,
+			Branch:      branch,
+			BaseBranch:  baseBranch,
+			Path:        wtDir,
+			CreatedAt:   time.Now().UTC(),
+		}
+		if err := s.state.RecordWorktree(link); err != nil {
+			cleanupWorktreeLocked()
+			gl.Unlock()
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		invalidateWorktreeCache(s.state, ws.ID)
+		gl.Unlock()
+		createdWT = &link
+		targetCWD = wtDir
+	} else {
+		reqCWD := filepath.Clean(strings.TrimSpace(req.CWD))
+		if st, statErr := os.Stat(reqCWD); statErr != nil || !st.IsDir() {
+			writeError(w, http.StatusBadRequest, "target cwd does not exist or is not a directory")
+			return
+		}
+		targetCWD = reqCWD
+	}
+
+	newMS, forkErr := s.hub.Fork(r.Context(), ms, targetCWD, effectiveMode)
+	if forkErr != nil {
+		if cleanupWorktree != nil {
+			cleanupWorktree()
+		}
+		writeError(w, http.StatusInternalServerError, forkErr.Error())
+		return
+	}
+	resp := map[string]any{
+		"session": newMS.detailPayload(),
+	}
+	if createdWT != nil {
+		resp["worktree"] = createdWT
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func decodeChatInput(w http.ResponseWriter, r *http.Request) (string, []ai.ImageContent, int, string) {
@@ -1685,8 +2217,13 @@ func (s *Server) handleSessionThinking(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
-	_, sess, ok := s.requireWritableSession(w, r)
-	if !ok {
+	ms, err := s.hub.Open(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if ms.readOnly && !ms.cwdMissing {
+		writeErrorCode(w, http.StatusLocked, "cli_locked", "session is currently active in upi CLI (read-only)")
 		return
 	}
 	var req struct {
@@ -1694,6 +2231,37 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if ms.cwdMissing {
+		if ms.path == "" {
+			writeError(w, http.StatusBadRequest, "cannot rename unpersisted session with missing directory")
+			return
+		}
+		sm, err := coding.LoadSessionFile(ms.path)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if _, err := sm.AppendSessionInfo(req.Name); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		newName := sm.GetSessionName()
+		ms.mu.Lock()
+		ms.previewName = newName
+		ms.mu.Unlock()
+		s.hub.invalidateList()
+		writeJSON(w, http.StatusOK, map[string]any{"name": newName})
+		return
+	}
+	sess, err := ms.waitHydrated(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if sess == nil {
+		writeErrorCode(w, http.StatusLocked, "cli_locked", "session is not writable")
 		return
 	}
 	if err := sess.SetSessionName(req.Name); err != nil {

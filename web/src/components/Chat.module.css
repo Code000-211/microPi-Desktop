@@ -520,6 +520,39 @@
   padding: 8px 10px;
 }
 
+.forkHandoffDivider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 2px;
+  color: var(--ink-tertiary);
+  font-size: 11px;
+}
+.forkHandoffDivider::before,
+.forkHandoffDivider::after {
+  content: '';
+  flex: 1;
+  height: 0.5px;
+  background: var(--border-l2);
+}
+.forkHandoffPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--border-l2);
+  background: var(--bg-layer-2);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .userImages {
   display: flex;
   flex-wrap: wrap;
@@ -1229,7 +1262,59 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 0 12px;
+}
+
+.heroTargetControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.heroTargetSwitch {
+  display: inline-flex;
+  border-radius: 8px;
+  padding: 2px;
+  background: var(--bg-layer-2);
+  border: 0.5px solid var(--border-l2);
+}
+
+.heroTargetBtn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.heroTargetBtn:hover {
+  color: var(--ink-primary);
+}
+.heroTargetBtn[data-active="true"] {
+  background: var(--bg-active);
+  color: var(--ink-primary);
+}
+
+.heroWorktreeInputs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.heroBranchInput {
+  width: 184px;
+}
+
+.heroWorktreeSelect {
+  max-width: 210px;
 }
 
 .heroContext {

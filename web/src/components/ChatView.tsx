@@ -34,6 +34,7 @@ import {
   CopyIcon,
   EditIcon,
   FileIcon,
+  GitForkIcon,
   ImageIcon,
   PlusIcon,
   RefreshIcon,
@@ -102,6 +103,7 @@ interface ChatViewProps {
   onManageProviders: () => void;
   onOpenRight: (tab: RightTab, filePath?: string) => void;
   onOpenHostModal: () => void;
+  onForkSession?: (defaultTargetCwd?: string) => void;
   onUIResponse: (resp: UIResponse) => void;
   onWorkflowAction: (action: string, payload?: Record<string, unknown>) => void;
   onToast: (msg: string, kind?: 'info' | 'warning' | 'error') => void;
@@ -129,12 +131,20 @@ type TurnTimelineItem =
   | { kind: 'tools'; id: string; steps: ProcessStep[] }
   | { kind: 'text'; id: string; markdown: string };
 
+interface ForkHandoffItem {
+  kind: 'fork_handoff';
+  id: string;
+  targetBranch: string;
+  sourceBranch?: string;
+}
+
 interface DisplayTurn {
   id: string;
   index: number;
   userText: string;
   userImages: ImagePayload[];
   items: TurnTimelineItem[];
+  forkHandoffs?: ForkHandoffItem[];
   thinkingLive?: boolean;
   assistantMarkdown: string;
   stopReason?: string;
@@ -201,6 +211,8 @@ function normalizeMessage(m: AgentMessage): {
   isError?: boolean;
   stopReason?: string;
   errorMessage?: string;
+  customType?: string;
+  details?: Record<string, unknown>;
 } {
   if (m.User) return { role: 'user', content: m.User.content };
   if (m.Assistant) {
@@ -220,6 +232,17 @@ function normalizeMessage(m: AgentMessage): {
       isError: m.ToolResult.isError,
     };
   }
+  if (m.Custom) {
+    return {
+      role: String(m.Custom.role ?? ''),
+      content: (m.Custom.content ?? '') as string | ContentBlock[],
+      customType: typeof m.Custom.customType === 'string' ? m.Custom.customType : undefined,
+      details:
+        m.Custom.details && typeof m.Custom.details === 'object'
+          ? (m.Custom.details as Record<string, unknown>)
+          : undefined,
+    };
+  }
   return {
     role: m.role ?? '',
     content: m.content ?? '',
@@ -228,6 +251,8 @@ function normalizeMessage(m: AgentMessage): {
     isError: m.isError,
     stopReason: m.stopReason,
     errorMessage: m.errorMessage,
+    customType: m.customType,
+    details: m.details,
   };
 }
 
@@ -299,6 +324,36 @@ function buildSettledTurns(messages: AgentMessage[]): DisplayTurn[] {
 
   for (let i = 0; i < messages.length; i++) {
     const m = normalizeMessage(messages[i]);
+    if (m.customType === 'worktree-fork-handoff') {
+      if (!cur) {
+        const idx = turns.length;
+        cur = {
+          id: `turn-${idx}`,
+          index: idx,
+          userText: '',
+          userImages: [],
+          items: [],
+          assistantMarkdown: '',
+        };
+        turns.push(cur);
+      }
+      const targetBranch =
+        typeof m.details?.targetBranch === 'string' && m.details.targetBranch.trim()
+          ? m.details.targetBranch.trim()
+          : 'worktree';
+      const sourceBranch =
+        typeof m.details?.sourceBranch === 'string' && m.details.sourceBranch.trim()
+          ? m.details.sourceBranch.trim()
+          : undefined;
+      if (!cur.forkHandoffs) cur.forkHandoffs = [];
+      cur.forkHandoffs.push({
+        kind: 'fork_handoff',
+        id: `handoff-${i}`,
+        targetBranch,
+        sourceBranch,
+      });
+      continue;
+    }
     if (m.role === 'user') {
       const idx = turns.length;
       cur = {
@@ -872,6 +927,23 @@ const TurnItem: React.FC<TurnItemProps> = memo(({
           )}
         </div>
       )}
+
+      {turn.forkHandoffs?.map((handoff) => (
+        <div
+          key={handoff.id}
+          className={styles.forkHandoffDivider}
+          title={
+            handoff.sourceBranch
+              ? `Forked from ${handoff.sourceBranch} to ${handoff.targetBranch}`
+              : `Forked to ${handoff.targetBranch}`
+          }
+        >
+          <span className={styles.forkHandoffPill}>
+            <GitForkIcon size={12} />
+            <span>Forked to {handoff.targetBranch}</span>
+          </span>
+        </div>
+      ))}
     </div>
   );
 });
@@ -890,7 +962,9 @@ interface ChatComposerProps {
   sessionId: string;
   workspaceId?: string | null;
   worktreePath?: string;
+  cwd: string;
   readOnly: boolean;
+  cwdMissing?: boolean;
   running: boolean;
   branch: string;
   thinkingLevel?: string;
@@ -925,7 +999,9 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
   sessionId,
   workspaceId,
   worktreePath,
+  cwd,
   readOnly,
+  cwdMissing,
   running,
   branch,
   thinkingLevel,
@@ -1349,13 +1425,15 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
         value={draft}
         disabled={readOnly}
         placeholder={
-          readOnly
-            ? 'Session active in upi CLI — click "Take over" above…'
-            : running
-              ? queueMode === 'followUp'
-                ? 'Queue follow-up (runs after this turn, Enter)…'
-                : 'Send steering message while running (Enter)…'
-              : 'Describe a task, @ to mention files, or / for commands…'
+          cwdMissing
+            ? 'Directory no longer exists — fork to continue in a new worktree…'
+            : readOnly
+              ? 'Session active in upi CLI — click "Take over" above…'
+              : running
+                ? queueMode === 'followUp'
+                  ? 'Queue follow-up (runs after this turn, Enter)…'
+                  : 'Send steering message while running (Enter)…'
+                : 'Describe a task, @ to mention files, or / for commands…'
         }
         onChange={(e) => handleDraftChange(e.target.value)}
         onPaste={(e) => {
@@ -1478,12 +1556,12 @@ const ChatComposer: React.FC<ChatComposerProps> = memo(({
             <button
               type="button"
               className="dsh-chip"
-              data-on={String(branch.startsWith('wt/'))}
-              title={branch}
+              data-on={String(Boolean(worktreePath) || branch.startsWith('wt/'))}
+              title={`${branch} · ${cwd}`}
               onClick={onOpenHostModal}
             >
               <span className={styles.branchChipText}>
-                {branch.startsWith('wt/') ? 'Worktree' : branch}
+                {branch}
               </span>
             </button>
           )}
@@ -1610,6 +1688,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
   onManageProviders,
   onOpenRight,
   onOpenHostModal,
+  onForkSession,
   onUIResponse,
   onWorkflowAction,
   onToast,
@@ -1648,6 +1727,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         old.errorMessage === next.errorMessage &&
         old.running === next.running &&
         old.thinkingLive === next.thinkingLive &&
+        (old.forkHandoffs?.length ?? 0) === (next.forkHandoffs?.length ?? 0) &&
         old.items.length === next.items.length &&
         (old.items.length === 0 ||
           (() => {
@@ -1839,10 +1919,13 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         : undefined;
   const sessionCost = session.stats?.cost;
 
+  const isCwdMissing = Boolean(session.cwdMissing || session.readOnlyReason === 'cwd_missing');
+  const isReadOnly = Boolean(session.readOnly || isCwdMissing);
+
   const lastSettled = settledTurns[settledTurns.length - 1];
   const retryableTurn =
     !session.running &&
-    !session.readOnly &&
+    !isReadOnly &&
     lastSettled &&
     (lastSettled.stopReason === 'error' || lastSettled.stopReason === 'aborted')
       ? lastSettled
@@ -1858,7 +1941,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
     <div
       className={styles.chatWrap}
       onDragOver={(e) => {
-        if (session.readOnly) return;
+        if (isReadOnly) return;
         if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
           e.preventDefault();
           setWindowDragOver(true);
@@ -1871,7 +1954,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
       }}
       onDrop={(e) => {
         setWindowDragOver(false);
-        if (session.readOnly) return;
+        if (isReadOnly) return;
         const files = extractDroppedFiles(e.dataTransfer);
         if (files.length > 0) {
           e.preventDefault();
@@ -1921,10 +2004,23 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             <button
               type="button"
               className={styles.branchLink}
-              title={branch}
+              title={`${branch} · ${session.cwd}`}
               onClick={onOpenHostModal}
             >
               {branch}
+            </button>
+          )}
+          {onForkSession && (
+            <button
+              type="button"
+              className="dsh-chip"
+              style={{ height: 22, padding: '0 7px', fontSize: 11.5 }}
+              disabled={session.running}
+              title={session.running ? 'Cannot fork while session is running' : 'Fork session into worktree…'}
+              onClick={() => onForkSession()}
+            >
+              <GitForkIcon size={12} />
+              <span>Fork</span>
             </button>
           )}
         </div>
@@ -1989,14 +2085,23 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
         </div>
       )}
 
-      {session.readOnly && (
+      {isCwdMissing ? (
+        <div className={styles.readOnlyBanner}>
+          <span>Worktree / directory no longer exists — read-only</span>
+          {onForkSession && (
+            <button type="button" className="dsh-primary-btn" onClick={() => onForkSession()}>
+              Fork to new worktree…
+            </button>
+          )}
+        </div>
+      ) : session.readOnly ? (
         <div className={styles.readOnlyBanner}>
           <span>Active in upi CLI — read-only (live updates via fsnotify)</span>
           <button type="button" className="dsh-primary-btn" onClick={onTakeover}>
             Take over
           </button>
         </div>
-      )}
+      ) : null}
 
       {/* Left Turn Navigator Rail */}
       {turns.length > 1 && (
@@ -2028,7 +2133,7 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             <TurnItem
               key={turn.id}
               turn={turn}
-              readOnly={session.readOnly}
+              readOnly={isReadOnly}
               collapseThinkingDefault={collapseThinkingDefault}
               thinkingDurationSec={turnThinkingSec[turn.index]}
               workingMessage={turn.running ? session.ui?.workingMessage : undefined}
@@ -2128,7 +2233,9 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
             sessionId={session.id}
             workspaceId={workspaceId}
             worktreePath={worktreePath}
-            readOnly={session.readOnly}
+            cwd={session.cwd}
+            readOnly={isReadOnly}
+            cwdMissing={isCwdMissing}
             running={session.running}
             branch={branch}
             thinkingLevel={session.thinkingLevel}
@@ -2209,13 +2316,13 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 </span>
               </>
             )}
-            {(compacting || (!session.running && !session.readOnly && turns.length > 0)) && (
+            {(compacting || (!session.running && !isReadOnly && turns.length > 0)) && (
               <>
                 <span>·</span>
                 <button
                   type="button"
                   className={styles.statsActionBtn}
-                  disabled={compacting || session.running || session.readOnly}
+                  disabled={compacting || session.running || isReadOnly}
                   title="Compact context (/compact)"
                   onClick={() => onCompact()}
                 >
@@ -2231,13 +2338,13 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                 <button
                   type="button"
                   className={styles.statsActionBtn}
-                  disabled={session.readOnly}
+                  disabled={isReadOnly}
                   aria-pressed={checksEnabledNow}
                   style={{
                     color: checksEnabledNow ? undefined : 'var(--ink-caption)',
                   }}
                   title={
-                    session.readOnly
+                    isReadOnly
                       ? 'Session is read-only'
                       : checksEnabledNow
                         ? 'Disable background compiler & linter checks'
@@ -2259,13 +2366,13 @@ export const ChatView: React.FC<ChatViewProps> = memo(({
                     <button
                       type="button"
                       className={styles.statsActionBtn}
-                      disabled={session.readOnly}
+                      disabled={isReadOnly}
                       aria-pressed={Boolean(session.ui?.autoApprove)}
                       style={{
                         color: session.ui?.autoApprove ? 'var(--amber)' : 'var(--ink-caption)',
                       }}
                       title={
-                        session.readOnly
+                        isReadOnly
                           ? 'Session is read-only'
                           : session.ui?.autoApprove
                             ? 'Disable auto-approve for confirmation prompts in this session'

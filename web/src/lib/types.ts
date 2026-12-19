@@ -45,6 +45,16 @@ export interface WorktreeLink {
   baseBranch?: string;
   path: string;
   createdAt: string;
+  detached?: boolean;
+  prunable?: boolean;
+  legacy?: boolean;
+}
+
+export interface WorktreeTombstone {
+  workspaceId: string;
+  branch: string;
+  path: string;
+  deletedAt: string;
 }
 
 export interface UIPrefs {
@@ -70,6 +80,7 @@ export interface GitCommitSummary {
 export interface GitBranchSummary {
   name: string;
   current: boolean;
+  checkedOutWorktree?: string;
 }
 
 export type WSConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline';
@@ -141,6 +152,8 @@ export interface SessionSummary {
   active: boolean;
   running: boolean;
   readOnly: boolean;
+  readOnlyReason?: 'cli_locked' | 'cwd_missing';
+  cwdMissing?: boolean;
   pinned?: boolean;
   archived?: boolean;
 }
@@ -423,6 +436,7 @@ export interface AgentMessage {
   toolName?: string;
   isError?: boolean;
   customType?: string;
+  details?: Record<string, unknown>;
   // Tagged Go union fallback when serialized directly from agent.AgentMessage
   User?: { role: string; content: string | ContentBlock[]; timestamp?: number };
   Assistant?: {
@@ -440,7 +454,15 @@ export interface AgentMessage {
     isError?: boolean;
     timestamp?: number;
   };
-  Custom?: Record<string, unknown>;
+  Custom?: {
+    role?: string;
+    customType?: string;
+    content?: string | ContentBlock[];
+    display?: boolean;
+    details?: Record<string, unknown>;
+    timestamp?: number;
+    [key: string]: unknown;
+  };
 }
 
 export interface SessionDetail {
@@ -449,6 +471,8 @@ export interface SessionDetail {
   cwd: string;
   name?: string;
   readOnly: boolean;
+  readOnlyReason?: 'cli_locked' | 'cwd_missing';
+  cwdMissing?: boolean;
   running: boolean;
   hydrating?: boolean;
   messages?: AgentMessage[];
@@ -686,6 +710,11 @@ export interface MemorySnapshot {
   tombstones: MemoryTombstone[];
   audit: MemoryAuditRecord[];
 }
+
+export type HeroTarget =
+  | { mode: 'main' }
+  | { mode: 'new_worktree'; branch: string }
+  | { mode: 'existing_worktree'; path: string };
 
 export type RightTab = 'diff' | 'files' | 'jobs' | 'workflow' | 'memory' | 'terminal';
 export type SettingsTab = 'general' | 'models' | 'prompt' | 'extensions' | 'agent' | 'ssh';

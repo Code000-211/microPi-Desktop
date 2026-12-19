@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { normPath } from '../lib/api';
 import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
-import type { SessionSummary, Workspace, WorktreeLink } from '../lib/types';
+import type { SessionSummary, Workspace, WorktreeLink, WorktreeTombstone } from '../lib/types';
 import {
   ArchiveIcon,
   ChevronDownIcon,
@@ -8,6 +9,8 @@ import {
   EditIcon,
   FolderIcon,
   GearIcon,
+  GitBranchIcon,
+  GitForkIcon,
   MoreVerticalIcon,
   PackageIcon,
   PinIcon,
@@ -47,6 +50,7 @@ function saveCollapsedGroups(groups: Set<string>): void {
 interface SidebarProps {
   workspaces: Workspace[];
   worktrees: WorktreeLink[];
+  worktreeTombstones?: WorktreeTombstone[];
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeWorkspaceId: string | null;
@@ -70,6 +74,7 @@ interface SidebarProps {
   ) => void | Promise<void>;
   onRenameSession: (id: string, name: string) => void | Promise<void>;
   onDeleteSession: (id: string) => void | Promise<void>;
+  onForkSession?: (sess: SessionSummary) => void;
   onOpenHostModal: () => void;
   onOpenSettings: () => void;
 }
@@ -127,6 +132,7 @@ function computeMenuPos(anchor: HTMLElement, estHeight: number): { top: number; 
 export const Sidebar: React.FC<SidebarProps> = memo(({
   workspaces,
   worktrees,
+  worktreeTombstones,
   sessions,
   activeSessionId,
   activeWorkspaceId,
@@ -144,12 +150,14 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onUpdateSessionMeta,
   onRenameSession,
   onDeleteSession,
+  onForkSession,
   onOpenHostModal,
   onOpenSettings,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
+  const [worktreeOnly, setWorktreeOnly] = useState(false);
   const [openMenu, setOpenMenu] = useState<OpenMenu | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditingTarget | null>(null);
@@ -231,7 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
       setConfirmDeleteId(null);
       setOpenMenu((prev) => {
         if (prev && prev.kind === kind && prev.id === id) return null;
-        const estHeight = kind === 'workspace' ? 256 : 168;
+        const estHeight = kind === 'workspace' ? 256 : 204;
         const pos = computeMenuPos(e.currentTarget, estHeight);
         return { kind, id, ...pos };
       });
@@ -240,19 +248,36 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   );
 
   const normalizedFilter = filterQuery.trim().toLowerCase();
-  const isFiltering = normalizedFilter.length > 0;
+  const isFiltering = normalizedFilter.length > 0 || worktreeOnly;
+
+  const { wtByPath, tombstoneByPath } = useMemo(() => {
+    const wtMap = new Map<string, WorktreeLink>();
+    for (const wt of worktrees) {
+      const key = normPath(wt.path);
+      if (key) wtMap.set(key, wt);
+    }
+    const tombMap = new Map<string, WorktreeTombstone>();
+    for (const t of worktreeTombstones ?? []) {
+      const key = normPath(t.path);
+      if (key) tombMap.set(key, t);
+    }
+    return { wtByPath: wtMap, tombstoneByPath: tombMap };
+  }, [worktrees, worktreeTombstones]);
 
   const grouped = useMemo(() => {
-    const wtByPath = new Map<string, string>();
-    for (const wt of worktrees) wtByPath.set(wt.path, wt.workspaceId);
-
     const sessionMatches = (s: SessionSummary): boolean => {
+      const normCwd = normPath(s.cwd);
+      const wt = wtByPath.get(normCwd);
+      const tomb = tombstoneByPath.get(normCwd);
+      if (worktreeOnly && !wt && !tomb) return false;
       if (!normalizedFilter) return true;
+      const wtBranch = wt?.branch ?? tomb?.branch ?? '';
       return (
         sessionLabel(s).toLowerCase().includes(normalizedFilter) ||
         (s.firstMessage ?? '').toLowerCase().includes(normalizedFilter) ||
         s.cwd.toLowerCase().includes(normalizedFilter) ||
-        s.id.toLowerCase().includes(normalizedFilter)
+        s.id.toLowerCase().includes(normalizedFilter) ||
+        wtBranch.toLowerCase().includes(normalizedFilter)
       );
     };
 
@@ -273,13 +298,23 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         if (sessionMatches(sess)) archivedSessions.push(sess);
         continue;
       }
-      let matchedWs = workspaces.find((w) => sess.cwd === w.path || sess.cwd.startsWith(w.path + '/'));
-      if (!matchedWs) {
-        const wsId = wtByPath.get(sess.cwd);
+      const normCwd = normPath(sess.cwd);
+      let matchedWs = workspaces.find((w) => {
+        const nw = normPath(w.path);
+        if (!nw) return false;
+        return normCwd === nw || (nw === '/' ? normCwd.startsWith('/') : normCwd.startsWith(nw + '/'));
+      });
+      if (!matchedWs && normCwd) {
+        const wsId =
+          wtByPath.get(normCwd)?.workspaceId ??
+          tombstoneByPath.get(normCwd)?.workspaceId;
         if (wsId) matchedWs = workspaces.find((w) => w.id === wsId);
       }
       if (matchedWs) {
-        if (!normalizedFilter || sessionMatches(sess) || workspaceMatches(matchedWs)) {
+        const include = worktreeOnly
+          ? sessionMatches(sess)
+          : !normalizedFilter || sessionMatches(sess) || workspaceMatches(matchedWs);
+        if (include) {
           const list = byWorkspace.get(matchedWs.id) ?? [];
           list.push(sess);
           byWorkspace.set(matchedWs.id, list);
@@ -296,6 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     const activeWorkspaces = [...workspaces]
       .filter((w) => {
         if (w.archived) return false;
+        if (worktreeOnly) return (byWorkspace.get(w.id)?.length ?? 0) > 0;
         if (!normalizedFilter) return true;
         return workspaceMatches(w) || (byWorkspace.get(w.id)?.length ?? 0) > 0;
       })
@@ -303,6 +339,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
 
     const archivedWorkspaces = workspaces.filter((w) => {
       if (!w.archived) return false;
+      if (worktreeOnly) return false;
       if (!normalizedFilter) return true;
       return workspaceMatches(w);
     });
@@ -314,7 +351,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
       ungrouped: sortSessions(ungrouped),
       archivedSessions: sortSessions(archivedSessions),
     };
-  }, [workspaces, worktrees, sessions, normalizedFilter]);
+  }, [workspaces, wtByPath, tombstoneByPath, sessions, normalizedFilter, worktreeOnly]);
 
   const shortAgentDir = agentDir ? agentDir.replace(/^\/home\/[^/]+/, '~') : '~/.micropi';
   const ungroupedCollapsed = !isFiltering && collapsedGroups.has(UNGROUPED_KEY);
@@ -332,6 +369,13 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     const isMenuOpen = openMenu?.kind === 'session' && openMenu.id === sess.id;
     const isEditing = editing?.kind === 'session' && editing.id === sess.id;
     const isSelected = sess.id === activeSessionId;
+    const normCwd = normPath(sess.cwd);
+    const wtLink = wtByPath.get(normCwd);
+    const wtTomb = tombstoneByPath.get(normCwd);
+    const wtBranch = wtLink?.branch ?? wtTomb?.branch;
+    const isTombstone = !wtLink && Boolean(wtTomb);
+    const isCwdMissing = Boolean(sess.cwdMissing || sess.readOnlyReason === 'cwd_missing');
+    const isCliLocked = Boolean(sess.readOnly && !isCwdMissing);
 
     return (
       <div
@@ -377,13 +421,31 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
                 </span>
               )}
               <span className={styles.sessLabel}>{label}</span>
+              {wtBranch && (
+                <span
+                  className={`${styles.sessBranchPill} ${isTombstone || isCwdMissing ? styles.sessBranchPillMissing : ''}`}
+                  title={sess.cwd}
+                >
+                  <GitBranchIcon size={9.5} />
+                  <span className={styles.sessBranchPillText}>{wtBranch}</span>
+                </span>
+              )}
               {sess.running ? (
                 <span
                   className={`${styles.dot} ${styles.sessLiveDot} dot-live`}
                   style={{ background: 'var(--accent)' }}
                 />
-              ) : sess.readOnly ? (
-                <span className={styles.sessMeta}>CLI</span>
+              ) : isCwdMissing ? (
+                <span
+                  className={`${styles.sessMeta} ${styles.sessRemovedBadge}`}
+                  title="Working directory no longer exists"
+                >
+                  Removed
+                </span>
+              ) : isCliLocked ? (
+                <span className={styles.sessMeta} title="Active in upi CLI">
+                  CLI
+                </span>
               ) : (
                 <span className={styles.sessMeta}>{relativeTime(sess.modified)}</span>
               )}
@@ -470,6 +532,17 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
               <CloseIcon size={10.5} />
             </button>
           )}
+          <button
+            type="button"
+            className={styles.sidebarFilterToggle}
+            data-active={String(worktreeOnly)}
+            aria-pressed={worktreeOnly}
+            title="Show worktree sessions only"
+            onClick={() => setWorktreeOnly((v) => !v)}
+          >
+            <GitBranchIcon size={10} />
+            <span>Worktrees</span>
+          </button>
         </div>
 
         <div
@@ -483,7 +556,11 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
             archiveTotal === 0 && (
               <div className={styles.emptyHint}>
                 {isFiltering ? (
-                  <>No matches for "{filterQuery.trim()}".</>
+                  filterQuery.trim() ? (
+                    <>No matches for "{filterQuery.trim()}".</>
+                  ) : (
+                    <>No worktree sessions.</>
+                  )
                 ) : (
                   <>
                     No workspace added yet.
@@ -907,86 +984,114 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
         </div>
       )}
 
-      {openMenu && menuSession && (
-        <div
-          ref={menuRef}
-          role="menu"
-          className={styles.contextMenu}
-          style={{ top: openMenu.top, left: openMenu.left }}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.contextMenuItem}
-            onClick={() => startRename('session', menuSession.id, sessionLabel(menuSession))}
+      {openMenu && menuSession && (() => {
+        const menuCwdMissing = Boolean(
+          menuSession.cwdMissing || menuSession.readOnlyReason === 'cwd_missing',
+        );
+        const menuCliLocked = Boolean(menuSession.readOnly && !menuCwdMissing);
+        return (
+          <div
+            ref={menuRef}
+            role="menu"
+            className={styles.contextMenu}
+            style={{ top: openMenu.top, left: openMenu.left }}
           >
-            <span className={styles.contextMenuItemIcon}>
-              <EditIcon size={13} />
-            </span>
-            <span>Rename</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.contextMenuItem}
-            onClick={() => {
-              setOpenMenu(null);
-              void onUpdateSessionMeta(menuSession.id, { pinned: !menuSession.pinned });
-            }}
-          >
-            <span className={styles.contextMenuItemIcon}>
-              <PinIcon size={13} filled={Boolean(menuSession.pinned)} />
-            </span>
-            <span>{menuSession.pinned ? 'Unpin' : 'Pin'}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.contextMenuItem}
-            onClick={() => {
-              setOpenMenu(null);
-              void onUpdateSessionMeta(menuSession.id, { archived: !menuSession.archived });
-            }}
-          >
-            <span className={styles.contextMenuItemIcon}>
-              <ArchiveIcon size={13} />
-            </span>
-            <span>{menuSession.archived ? 'Unarchive' : 'Archive'}</span>
-          </button>
-
-          <div className={styles.contextMenuSep} />
-
-          <button
-            type="button"
-            role="menuitem"
-            disabled={menuSession.readOnly}
-            title={
-              menuSession.readOnly
-                ? 'Active in upi CLI — take over or close CLI first'
-                : confirmDeleteId === menuSession.id
-                  ? 'Click again to permanently delete'
-                  : `Permanently delete session · ${CONFIRM_BYPASS_HINT}`
-            }
-            className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
-            style={menuSession.readOnly ? { opacity: 0.45, cursor: 'default' } : undefined}
-            onClick={(e) => {
-              if (menuSession.readOnly) return;
-              if (confirmDeleteId !== menuSession.id && !shiftBypassesConfirm(e)) {
-                setConfirmDeleteId(menuSession.id);
-                return;
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.contextMenuItem}
+              onClick={() => startRename('session', menuSession.id, sessionLabel(menuSession))}
+            >
+              <span className={styles.contextMenuItemIcon}>
+                <EditIcon size={13} />
+              </span>
+              <span>Rename</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={menuSession.running}
+              title={
+                menuSession.running
+                  ? 'Cannot fork while session is running'
+                  : 'Fork session into a worktree'
               }
-              setConfirmDeleteId(null);
-              setOpenMenu(null);
-              void onDeleteSession(menuSession.id);
-            }}
-          >
-            <span className={styles.contextMenuItemIcon}>
-              <TrashIcon size={13} />
-            </span>
-            <span>{confirmDeleteId === menuSession.id ? 'Confirm delete?' : 'Delete'}</span>
-          </button>
-        </div>
-      )}
+              className={styles.contextMenuItem}
+              style={menuSession.running ? { opacity: 0.45, cursor: 'default' } : undefined}
+              onClick={() => {
+                if (menuSession.running) return;
+                setOpenMenu(null);
+                onForkSession?.(menuSession);
+              }}
+            >
+              <span className={styles.contextMenuItemIcon}>
+                <GitForkIcon size={13} />
+              </span>
+              <span>Fork to worktree…</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.contextMenuItem}
+              onClick={() => {
+                setOpenMenu(null);
+                void onUpdateSessionMeta(menuSession.id, { pinned: !menuSession.pinned });
+              }}
+            >
+              <span className={styles.contextMenuItemIcon}>
+                <PinIcon size={13} filled={Boolean(menuSession.pinned)} />
+              </span>
+              <span>{menuSession.pinned ? 'Unpin' : 'Pin'}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.contextMenuItem}
+              onClick={() => {
+                setOpenMenu(null);
+                void onUpdateSessionMeta(menuSession.id, { archived: !menuSession.archived });
+              }}
+            >
+              <span className={styles.contextMenuItemIcon}>
+                <ArchiveIcon size={13} />
+              </span>
+              <span>{menuSession.archived ? 'Unarchive' : 'Archive'}</span>
+            </button>
+
+            <div className={styles.contextMenuSep} />
+
+            <button
+              type="button"
+              role="menuitem"
+              disabled={menuCliLocked}
+              title={
+                menuCliLocked
+                  ? 'Active in upi CLI — take over or close CLI first'
+                  : confirmDeleteId === menuSession.id
+                    ? 'Click again to permanently delete'
+                    : `Permanently delete session · ${CONFIRM_BYPASS_HINT}`
+              }
+              className={`${styles.contextMenuItem} ${styles.contextMenuDanger}`}
+              style={menuCliLocked ? { opacity: 0.45, cursor: 'default' } : undefined}
+              onClick={(e) => {
+                if (menuCliLocked) return;
+                if (confirmDeleteId !== menuSession.id && !shiftBypassesConfirm(e)) {
+                  setConfirmDeleteId(menuSession.id);
+                  return;
+                }
+                setConfirmDeleteId(null);
+                setOpenMenu(null);
+                void onDeleteSession(menuSession.id);
+              }}
+            >
+              <span className={styles.contextMenuItemIcon}>
+                <TrashIcon size={13} />
+              </span>
+              <span>{confirmDeleteId === menuSession.id ? 'Confirm delete?' : 'Delete'}</span>
+            </button>
+          </div>
+        );
+      })()}
     </aside>
   );
 });

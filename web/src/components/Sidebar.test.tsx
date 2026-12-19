@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { SessionSummary, Workspace } from '../lib/types';
+import type { SessionSummary, Workspace, WorktreeLink, WorktreeTombstone } from '../lib/types';
 import { Sidebar } from './Sidebar';
 
 const WORKSPACES: Workspace[] = [
@@ -151,5 +151,194 @@ describe('Sidebar filter and session deletion', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }), { shiftKey: true });
 
     expect(onDeleteSession).toHaveBeenCalledWith('sess-alpha');
+  });
+});
+
+describe('Sidebar worktrees, tombstones, cwdMissing, and fork menu', () => {
+  const WS_LIST: Workspace[] = [
+    ...WORKSPACES,
+    {
+      id: 'ws-2',
+      name: 'other-repo',
+      path: '/repo/other-repo',
+      addedAt: '2026-01-01T00:00:00Z',
+      lastUsed: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  const WORKTREES: WorktreeLink[] = [
+    {
+      workspaceId: 'ws-1',
+      branch: 'feat/auth',
+      path: '/home/user/.micropi/app/worktrees/microPi-123/feat-auth',
+      createdAt: '2026-01-02T00:00:00Z',
+    },
+  ];
+
+  const TOMBSTONES: WorktreeTombstone[] = [
+    {
+      workspaceId: 'ws-1',
+      branch: 'wt/old-fix',
+      path: '/home/user/.micropi/app/worktrees/microPi-123/old-fix',
+      deletedAt: '2026-01-03T00:00:00Z',
+    },
+  ];
+
+  const WT_SESSIONS: SessionSummary[] = [
+    ...SESSIONS,
+    {
+      id: 'sess-wt',
+      path: '/tmp/wt.jsonl',
+      cwd: '/home/user/.micropi/app/worktrees/microPi-123/feat-auth/',
+      name: 'Auth worktree task',
+      messageCount: 3,
+      created: '2026-01-02T00:00:00Z',
+      modified: '2026-01-03T00:00:00Z',
+      active: false,
+      running: true,
+      readOnly: false,
+    },
+    {
+      id: 'sess-tomb',
+      path: '/tmp/tomb.jsonl',
+      cwd: '/home/user/.micropi/app/worktrees/microPi-123/old-fix',
+      name: 'Deleted worktree session',
+      messageCount: 5,
+      created: '2026-01-01T00:00:00Z',
+      modified: '2026-01-02T12:00:00Z',
+      active: false,
+      running: false,
+      readOnly: true,
+      readOnlyReason: 'cwd_missing',
+      cwdMissing: true,
+    },
+    {
+      id: 'sess-other-main',
+      path: '/tmp/other.jsonl',
+      cwd: '/repo/other-repo',
+      name: 'Other main session',
+      messageCount: 2,
+      created: '2026-01-01T00:00:00Z',
+      modified: '2026-01-02T00:00:00Z',
+      active: false,
+      running: false,
+      readOnly: false,
+    },
+  ];
+
+  const baseProps = {
+    workspaces: WS_LIST,
+    worktrees: WORKTREES,
+    worktreeTombstones: TOMBSTONES,
+    sessions: WT_SESSIONS,
+    activeSessionId: null,
+    activeWorkspaceId: 'ws-1',
+    agentDir: '/home/user/.micropi/agent',
+    onNewSession: vi.fn(),
+    onNewSessionInWorkspace: vi.fn(),
+    onSelectSession: vi.fn(),
+    onUpdateWorkspace: vi.fn(),
+    onRemoveWorkspace: vi.fn(),
+    onOpenWorkspaceHost: vi.fn(),
+    onOpenWorkspaceSettings: vi.fn(),
+    onUpdateSessionMeta: vi.fn(),
+    onRenameSession: vi.fn(),
+    onDeleteSession: vi.fn(),
+    onForkSession: vi.fn(),
+    onOpenHostModal: vi.fn(),
+    onOpenSettings: vi.fn(),
+  };
+
+  it('groups tombstone sessions under parent workspace and renders branch pills and Removed vs CLI badges', () => {
+    render(<Sidebar {...baseProps} />);
+
+    // Tombstone & live worktree sessions must NOT orphan into "Other sessions"
+    expect(screen.queryByText('Other sessions')).not.toBeInTheDocument();
+    expect(screen.getByText('Auth worktree task')).toBeInTheDocument();
+    expect(screen.getByText('Deleted worktree session')).toBeInTheDocument();
+
+    // Branch pills with full path title
+    const authPill = screen.getByText('feat/auth').closest('[title]');
+    expect(authPill).toHaveAttribute(
+      'title',
+      '/home/user/.micropi/app/worktrees/microPi-123/feat-auth/',
+    );
+    const tombPill = screen.getByText('wt/old-fix').closest('[title]');
+    expect(tombPill).toHaveAttribute(
+      'title',
+      '/home/user/.micropi/app/worktrees/microPi-123/old-fix',
+    );
+
+    // Removed badge for cwdMissing vs CLI badge for cli_locked
+    expect(screen.getByText('Removed')).toBeInTheDocument();
+    expect(screen.getByText('CLI')).toBeInTheDocument();
+  });
+
+  it('toggles Worktrees filter, hides non-worktree workspaces/sessions, and searches by branch name', () => {
+    render(<Sidebar {...baseProps} />);
+
+    const toggle = screen.getByRole('button', { name: 'Worktrees' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+
+    // Only worktree & tombstone sessions visible; main sessions & empty workspace hidden
+    expect(screen.getByText('Auth worktree task')).toBeInTheDocument();
+    expect(screen.getByText('Deleted worktree session')).toBeInTheDocument();
+    expect(screen.queryByText('Refactor parser')).not.toBeInTheDocument();
+    expect(screen.queryByText('Live CLI session')).not.toBeInTheDocument();
+    expect(screen.queryByText('Other main session')).not.toBeInTheDocument();
+    expect(screen.queryByText('other-repo')).not.toBeInTheDocument();
+
+    // Search by branch name while Worktrees filter is active
+    const input = screen.getByLabelText('Filter sessions');
+    fireEvent.change(input, { target: { value: 'old-fix' } });
+    expect(screen.getByText('Deleted worktree session')).toBeInTheDocument();
+    expect(screen.queryByText('Auth worktree task')).not.toBeInTheDocument();
+  });
+
+  it('enables Delete for cwdMissing sessions, keeps Delete disabled for CLI-locked, and wires Fork to worktree…', () => {
+    const onDeleteSession = vi.fn();
+    const onForkSession = vi.fn();
+    render(
+      <Sidebar
+        {...baseProps}
+        onDeleteSession={onDeleteSession}
+        onForkSession={onForkSession}
+      />,
+    );
+
+    // Open menu on running worktree session -> Fork to worktree… is disabled
+    const wtRow = screen.getByText('Auth worktree task').closest('[data-selected]')!;
+    const wtMenuBtn = wtRow.querySelector('[aria-label="Session options"]')!;
+    fireEvent.click(wtMenuBtn);
+    const forkDisabled = screen.getByRole('menuitem', { name: 'Fork to worktree…' });
+    expect(forkDisabled).toBeDisabled();
+
+    // Open menu on cwdMissing tombstone session -> Delete enabled & Fork enabled
+    const tombRow = screen.getByText('Deleted worktree session').closest('[data-selected]')!;
+    const tombMenuBtn = tombRow.querySelector('[aria-label="Session options"]')!;
+    fireEvent.click(tombMenuBtn);
+
+    const forkItem = screen.getByRole('menuitem', { name: 'Fork to worktree…' });
+    expect(forkItem).not.toBeDisabled();
+    fireEvent.click(forkItem);
+    expect(onForkSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'sess-tomb' }),
+    );
+
+    // Re-open menu on cwdMissing session and delete with two-step confirm
+    fireEvent.click(tombMenuBtn);
+    const delItem = screen.getByRole('menuitem', { name: 'Delete' });
+    expect(delItem).not.toBeDisabled();
+    fireEvent.click(delItem);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Confirm delete?' }));
+    expect(onDeleteSession).toHaveBeenCalledWith('sess-tomb');
+
+    // CLI-locked session still has Delete disabled
+    const cliRow = screen.getByText('Live CLI session').closest('[data-selected]')!;
+    fireEvent.click(cliRow.querySelector('[aria-label="Session options"]')!);
+    expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeDisabled();
   });
 });

@@ -207,6 +207,31 @@
   background: var(--bg-hover);
   color: var(--ink-primary);
 }
+.sidebarFilterToggle {
+  height: 20px;
+  padding: 0 6px;
+  border: 0.5px solid var(--border-l2);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 10.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+.sidebarFilterToggle:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+.sidebarFilterToggle[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
 
 .sessionList {
   flex: 1;
@@ -461,14 +486,51 @@
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
 }
 
+.sessBranchPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 78px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-layer-2);
+  border: 0.5px solid var(--border-l2);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.sessBranchPillMissing {
+  opacity: 0.72;
+  border-style: dashed;
+}
+.sessBranchPillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sessMeta {
   font-size: 11px;
   color: var(--ink-caption);
   flex: none;
 }
+.sessRemovedBadge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(242, 90, 90, 0.12);
+  color: var(--red);
+  font-size: 10px;
+  font-weight: 500;
+}
 .sessRowWrap:hover .sessMeta,
 .sessRowWrap:focus-within .sessMeta,
 .sessRowWrap[data-menu-open="true"] .sessMeta,
+.sessRowWrap:hover .sessBranchPill,
+.sessRowWrap:focus-within .sessBranchPill,
+.sessRowWrap[data-menu-open="true"] .sessBranchPill,
 .sessRowWrap:hover .sessLiveDot,
 .sessRowWrap:focus-within .sessLiveDot,
 .sessRowWrap[data-menu-open="true"] .sessLiveDot {
