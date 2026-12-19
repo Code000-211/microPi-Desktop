@@ -348,6 +348,19 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   }, [sessionRunning, cwdMissing]);
 
   useEffect(() => {
+    if (!branchMenuOpen && !mergeMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setBranchMenuOpen(false);
+        setMergeMenuOpen(false);
+        setMergeDirtyCount(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [branchMenuOpen, mergeMenuOpen]);
+
+  useEffect(() => {
     setConfirmDiscardPath(null);
   }, [activeDiffPath, workspaceId]);
 

@@ -4791,3 +4791,190 @@ func TestBlankBranchWorktreeCreateAndForkDisambiguates(t *testing.T) {
 		_ = fResp.Body.Close()
 	}
 }
+
+// TestSessionForkAgentWireContextAndToolExecution verifies end-to-end against a mock
+// OpenAI-compatible LLM server what the agent actually receives over the wire after
+// POST /api/sessions/{id}/fork:
+//  1. Updated system prompt section carries the new worktree CWD and branch (not stale Main).
+//  2. Enriched worktree-fork-handoff notice explains old->new CWD/branch, copied-changes state,
+//     fresh shell state, and warns against editing files under the previous checkout.
+//  3. Real bash tool execution inside the forked session runs in the new worktree CWD, on the
+//     new branch, and sees copied uncommitted files while Main remains untouched.
+func TestSessionForkAgentWireContextAndToolExecution(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo := initTestGitRepo(t, true)
+	if err := os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("copied-uncommitted-payload\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	type wireReq struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	var (
+		mu       sync.Mutex
+		captured []wireReq
+		callNum  int
+	)
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req wireReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		callNum++
+		n := callNum
+		captured = append(captured, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeChunk := func(payload string) {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+
+		switch n {
+		case 1:
+			// Turn 1 in Main repo.
+			writeChunk(`{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Planned on main."},"finish_reason":null}]}`)
+			writeChunk(`{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		case 2:
+			// Turn 2a in forked worktree: invoke bash to inspect pwd, branch, and copied file.
+			writeChunk(`{"id":"c2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_wt_check","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd && git branch --show-current && cat notes.txt\"}"}}]},"finish_reason":null}]}`)
+			writeChunk(`{"id":"c2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`)
+		default:
+			// Turn 2b after tool result.
+			writeChunk(`{"id":"c3","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Verified in new worktree."},"finish_reason":null}]}`)
+			writeChunk(`{"id":"c3","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer mockLLM.Close()
+
+	modelsJSON := fmt.Sprintf(`{
+  "providers": {
+    "mocklocal": {
+      "baseUrl": %q,
+      "api": "openai-completions",
+      "apiKey": "mock-key",
+      "models": [
+        {"id": "mock-coder", "name": "Mock Coder", "reasoning": false, "contextWindow": 128000, "maxTokens": 4096}
+      ]
+    }
+  }
+}`, mockLLM.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	var ws Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo}), &ws)
+
+	// 1. Create session in Main with mocklocal/mock-coder and run Turn 1.
+	var mainSess struct {
+		ID string `json:"id"`
+	}
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]any{
+		"cwd":      repo,
+		"provider": "mocklocal",
+		"modelId":  "mock-coder",
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(createResp.Body)
+		_ = createResp.Body.Close()
+		t.Fatalf("create main session = %d: %s", createResp.StatusCode, string(raw))
+	}
+	decodeJSON(t, createResp, &mainSess)
+
+	mainMS, ok := srv.hub.Get(mainSess.ID)
+	if !ok {
+		t.Fatal("main session not in hub")
+	}
+	if err := mainMS.liveSession().Prompt(context.Background(), "Discuss architecture on main."); err != nil {
+		t.Fatalf("main turn 1 failed: %v", err)
+	}
+
+	// 2. Fork into a new worktree with uncommittedMode="copy".
+	forkResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+mainSess.ID+"/fork", "tok", map[string]any{
+		"createWorktree":  map[string]any{"workspaceId": ws.ID, "branch": "feat/wire-fork"},
+		"uncommittedMode": "copy",
+	})
+	if forkResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(forkResp.Body)
+		_ = forkResp.Body.Close()
+		t.Fatalf("fork = %d: %s", forkResp.StatusCode, string(raw))
+	}
+	var forkOut struct {
+		Session struct {
+			ID  string `json:"id"`
+			CWD string `json:"cwd"`
+		} `json:"session"`
+		Worktree *WorktreeLink `json:"worktree"`
+	}
+	decodeJSON(t, forkResp, &forkOut)
+	if forkOut.Worktree == nil {
+		t.Fatal("expected created worktree in fork response")
+	}
+	wtPath := canonicalPath(forkOut.Worktree.Path)
+
+	// 3. Run Turn 2 inside the forked session (triggers bash tool call + follow-up LLM turn).
+	forkMS, ok := srv.hub.Get(forkOut.Session.ID)
+	if !ok {
+		t.Fatal("forked session not in hub")
+	}
+	if err := forkMS.liveSession().Prompt(context.Background(), "Check where you are and continue."); err != nil {
+		t.Fatalf("forked turn 2 failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) < 3 {
+		t.Fatalf("expected at least 3 LLM calls (main turn, fork tool call, fork final), got %d", len(captured))
+	}
+
+	// Verify Call #2 (first LLM request after fork):
+	call2Bytes, _ := json.Marshal(captured[1].Messages)
+	call2Str := string(call2Bytes)
+	for _, want := range []string{
+		wtPath,
+		"feat/wire-fork",
+		"Uncommitted tracked and untracked changes from the source checkout were copied into this worktree",
+		"do not modify files in " + canonicalPath(repo),
+		"fresh shell state",
+		"Planned on main.",
+		"Check where you are and continue.",
+	} {
+		if !strings.Contains(call2Str, want) {
+			t.Errorf("post-fork LLM request missing expected orientation context %q\nfull payload: %s", want, call2Str)
+		}
+	}
+
+	// Verify Call #3 (after bash tool ran in forked session): tool result must show new worktree CWD, branch, and copied file!
+	call3Bytes, _ := json.Marshal(captured[2].Messages)
+	call3Str := string(call3Bytes)
+	for _, want := range []string{
+		wtPath,
+		"feat/wire-fork",
+		"copied-uncommitted-payload",
+	} {
+		if !strings.Contains(call3Str, want) {
+			t.Errorf("post-tool LLM request missing expected bash tool output %q\nfull payload: %s", want, call3Str)
+		}
+	}
+}

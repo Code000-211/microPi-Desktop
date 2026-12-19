@@ -412,7 +412,7 @@ export const HeroScreen: React.FC<HeroScreenProps> = memo(({
           style={dragOver ? { boxShadow: '0 0 0 1.5px var(--accent), var(--elevation-composer)' } : undefined}
         >
           {mentionOpen && (
-            <div className={`${styles.slashPopover} dsh-scroll`} role="listbox" aria-label="Mention file">
+            <div className={`${styles.slashPopover} ${styles.heroSlashPopover} dsh-scroll`} role="listbox" aria-label="Mention file">
               {mentionFiles.map((filePath, idx) => {
                 const slash = filePath.lastIndexOf('/');
                 const base = slash >= 0 ? filePath.slice(slash + 1) : filePath;

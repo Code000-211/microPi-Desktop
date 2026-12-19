@@ -790,6 +790,11 @@
   z-index: 35;
 }
 
+.heroSlashPopover {
+  bottom: auto;
+  top: calc(100% + 6px);
+}
+
 .slashItem {
   width: 100%;
   border: 0;

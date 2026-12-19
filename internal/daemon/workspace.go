@@ -1687,13 +1687,18 @@ func (s *Server) handleWorkspaceGitBranches(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		name := strings.TrimSpace(parts[1])
-		if name == "" {
+		if name == "" || strings.HasPrefix(name, "wt/sub-") {
 			continue
+		}
+		headMark := strings.TrimSpace(parts[0])
+		checkedOutWT := checkedOut[name]
+		if checkedOutWT == "" && headMark == "+" {
+			checkedOutWT = "another worktree"
 		}
 		branches = append(branches, GitBranchSummary{
 			Name:               name,
-			Current:            strings.TrimSpace(parts[0]) == "*",
-			CheckedOutWorktree: checkedOut[name],
+			Current:            headMark == "*",
+			CheckedOutWorktree: checkedOutWT,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

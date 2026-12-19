@@ -236,11 +236,12 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   const handleOpenMenu = useCallback(
     (kind: 'workspace' | 'session', id: string, e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      const anchor = e.currentTarget;
+      const estHeight = kind === 'workspace' ? 256 : 204;
+      const pos = computeMenuPos(anchor, estHeight);
       setConfirmDeleteId(null);
       setOpenMenu((prev) => {
         if (prev && prev.kind === kind && prev.id === id) return null;
-        const estHeight = kind === 'workspace' ? 256 : 204;
-        const pos = computeMenuPos(e.currentTarget, estHeight);
         return { kind, id, ...pos };
       });
     },

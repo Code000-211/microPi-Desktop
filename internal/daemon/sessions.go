@@ -1515,8 +1515,41 @@ type ForkSessionRequest struct {
 }
 
 // Fork creates a new writable session in targetCWD by replaying the active branch of srcMS
+func describeGitBranch(ctx context.Context, dir string) string {
+	b := strings.TrimSpace(gitBranch(ctx, dir))
+	if b != "" && b != "HEAD" {
+		return b
+	}
+	if sha, err := runGit(ctx, dir, "rev-parse", "--short", "HEAD"); err == nil {
+		if trimmed := strings.TrimSpace(sha); trimmed != "" {
+			return "detached@" + trimmed
+		}
+	}
+	return "unknown"
+}
+
+func buildForkHandoffNotice(sourceBranch, sourceCWD, targetBranch, targetCWD, effectiveMode string, createdNewWorktree bool) string {
+	var stateNote string
+	switch {
+	case createdNewWorktree && effectiveMode == "copy":
+		stateNote = "Uncommitted tracked and untracked changes from the source checkout were copied into this worktree (the original checkout was left untouched)."
+	case createdNewWorktree:
+		stateNote = "This new worktree started cleanly at HEAD without carrying over uncommitted changes from the source checkout."
+	default:
+		stateNote = "This is an existing checkout whose branch, HEAD, or working tree files may differ from the source checkout; re-read files or check git status before assuming prior file contents match."
+	}
+	return fmt.Sprintf(
+		"[Automatic microPi-Desktop notice: This session was forked from %s (%s) to %s (%s). %s All tools (read, edit, write, bash, grep, find, ls) now execute in %s (branch %s) with a fresh shell state (prior cd/env/background jobs do not carry over). Any absolute paths under %s mentioned earlier refer to the previous checkout; use paths relative to %s and do not modify files in %s. Do not reply to this notice as a user request; continue the user's next instruction in the new worktree.]",
+		sourceBranch, sourceCWD, targetBranch, targetCWD,
+		stateNote,
+		targetCWD, targetBranch,
+		sourceCWD, targetCWD, sourceCWD,
+	)
+}
+
+// Fork clones the active root-to-leaf branch of srcMS into a fresh session bound to targetCWD
 // via *coding.SessionManager APIs, optionally appending a worktree-fork-handoff notice.
-func (h *SessionHub) Fork(ctx context.Context, srcMS *managedSession, targetCWD, effectiveMode string) (*managedSession, error) {
+func (h *SessionHub) Fork(ctx context.Context, srcMS *managedSession, targetCWD, effectiveMode string, createdNewWorktree bool) (*managedSession, error) {
 	targetSvcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
 		CWD:                   targetCWD,
 		AgentDir:              h.agentDir,
@@ -1572,6 +1605,7 @@ func (h *SessionHub) Fork(ctx context.Context, srcMS *managedSession, targetCWD,
 		srcName     string
 	)
 	targetBranch := gitBranch(ctx, targetCWD)
+	targetBranchLabel := describeGitBranch(ctx, targetCWD)
 
 	if hasPersistedFile {
 		srcSM, loadErr := coding.LoadSessionFile(srcMS.path)
@@ -1595,17 +1629,18 @@ func (h *SessionHub) Fork(ctx context.Context, srcMS *managedSession, targetCWD,
 		if len(sctx.Messages) > 0 && !isFailedOrAborted {
 			sourceBranch := "deleted"
 			if !srcMS.cwdMissing {
-				sourceBranch = gitBranch(ctx, srcMS.cwd)
+				sourceBranch = describeGitBranch(ctx, srcMS.cwd)
 			}
-			noticeText := fmt.Sprintf("[Automatic microPi-Desktop notice: This session was forked from %s (%s) to %s (%s). Do not reply to this notice as a user request.]", sourceBranch, srcMS.cwd, targetBranch, targetCWD)
+			noticeText := buildForkHandoffNotice(sourceBranch, srcMS.cwd, targetBranchLabel, targetCWD, effectiveMode, createdNewWorktree)
 			details := map[string]any{
-				"sourceSessionId":   srcMS.id,
-				"sourceSessionPath": srcMS.path,
-				"sourceCwd":         srcMS.cwd,
-				"sourceBranch":      sourceBranch,
-				"targetCwd":         targetCWD,
-				"targetBranch":      targetBranch,
-				"uncommittedMode":   effectiveMode,
+				"sourceSessionId":    srcMS.id,
+				"sourceSessionPath":  srcMS.path,
+				"sourceCwd":          srcMS.cwd,
+				"sourceBranch":       sourceBranch,
+				"targetCwd":          targetCWD,
+				"targetBranch":       targetBranchLabel,
+				"uncommittedMode":    effectiveMode,
+				"createdNewWorktree": createdNewWorktree,
 			}
 			if _, err := destSM.AppendCustomMessageEntry("worktree-fork-handoff", noticeText, true, details); err != nil {
 				cleanup()
@@ -1993,7 +2028,7 @@ func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 		targetCWD = reqCWD
 	}
 
-	newMS, forkErr := s.hub.Fork(r.Context(), ms, targetCWD, effectiveMode)
+	newMS, forkErr := s.hub.Fork(r.Context(), ms, targetCWD, effectiveMode, hasWT)
 	if forkErr != nil {
 		if cleanupWorktree != nil {
 			cleanupWorktree()
