@@ -342,3 +342,86 @@ describe('Sidebar worktrees, tombstones, cwdMissing, and fork menu', () => {
     expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeDisabled();
   });
 });
+
+describe('Sidebar ariaHidden, pointerdown dismiss, and capture-phase Escape', () => {
+  const a11yBaseProps = {
+    workspaces: WORKSPACES,
+    worktrees: [] as WorktreeLink[],
+    sessions: SESSIONS,
+    activeSessionId: 'sess-alpha',
+    activeWorkspaceId: 'ws-1',
+    agentDir: '/home/user/.micropi/agent',
+    onNewSession: vi.fn(),
+    onNewSessionInWorkspace: vi.fn(),
+    onSelectSession: vi.fn(),
+    onUpdateWorkspace: vi.fn(),
+    onRemoveWorkspace: vi.fn(),
+    onOpenWorkspaceHost: vi.fn(),
+    onOpenWorkspaceSettings: vi.fn(),
+    onUpdateSessionMeta: vi.fn(),
+    onRenameSession: vi.fn(),
+    onDeleteSession: vi.fn(),
+    onOpenHostModal: vi.fn(),
+    onOpenSettings: vi.fn(),
+  };
+
+  it('sets aria-hidden="true" and inert when ariaHidden={true}, and omits both when false or omitted', () => {
+    const { container, rerender } = render(<Sidebar {...a11yBaseProps} />);
+    const aside = container.querySelector('aside')!;
+
+    expect(aside).not.toHaveAttribute('aria-hidden');
+    expect(aside).not.toHaveAttribute('inert');
+
+    rerender(<Sidebar {...a11yBaseProps} ariaHidden={false} />);
+    expect(aside).not.toHaveAttribute('aria-hidden');
+    expect(aside).not.toHaveAttribute('inert');
+
+    rerender(<Sidebar {...a11yBaseProps} ariaHidden={true} />);
+    expect(aside).toHaveAttribute('aria-hidden', 'true');
+    expect(aside).toHaveAttribute('inert');
+  });
+
+  it('dismisses open context menu on pointerdown outside, but not inside menu or on menu trigger', () => {
+    render(<Sidebar {...a11yBaseProps} />);
+
+    const trigger = screen.getAllByLabelText('Session options')[0];
+    expect(trigger).toHaveAttribute('data-menu-trigger', 'true');
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    expect(menu).toBeInTheDocument();
+
+    // Pointerdown inside menu should keep it open
+    fireEvent.pointerDown(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    // Pointerdown on a menu trigger should keep it open (so click handler can toggle cleanly)
+    fireEvent.pointerDown(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    // Pointerdown outside menu & trigger dismisses the menu
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('closes open context menu on Escape in capture phase and stops propagation to bubble window listener', () => {
+    const bubbleKeySpy = vi.fn();
+    window.addEventListener('keydown', bubbleKeySpy);
+    try {
+      render(<Sidebar {...a11yBaseProps} />);
+
+      fireEvent.click(screen.getAllByLabelText('Session options')[0]);
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(bubbleKeySpy).not.toHaveBeenCalled();
+
+      // Once menu is closed, Escape reaches the bubble-phase window listener
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(bubbleKeySpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', bubbleKeySpy);
+    }
+  });
+});

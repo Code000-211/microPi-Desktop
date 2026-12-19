@@ -297,11 +297,11 @@ export const HostWorktreeModal: React.FC<HostWorktreeModalProps> = ({
                   </div>
                 </div>
               ))}
-              <div className={styles.row} style={{ gap: 6 }}>
+              <div className={styles.row} style={{ flexWrap: 'wrap', gap: 6 }}>
                 <input
                   type="text"
                   className="dsh-input mono"
-                  style={{ flex: 1 }}
+                  style={{ flex: '1 1 160px', minWidth: 0 }}
                   placeholder="/path/to/folder"
                   value={newPath}
                   onChange={(e) => setNewPath(e.target.value)}

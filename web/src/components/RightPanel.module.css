@@ -11,6 +11,24 @@
   contain: layout style;
 }
 
+.panel[data-overlay="true"] {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 35;
+  width: min(85vw, 480px);
+  max-width: 100%;
+  box-shadow: var(--elevation-prominent);
+}
+
+@media (max-width: 600px) {
+  .panel[data-overlay="true"] {
+    width: 100%;
+    border-left: 0;
+  }
+}
+
 .resizeHandle {
   position: absolute;
   left: -3px;

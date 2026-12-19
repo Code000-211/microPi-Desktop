@@ -435,3 +435,44 @@
   color: var(--amber);
 }
 
+@media (max-width: 640px) {
+  .backdrop {
+    padding: 10px;
+  }
+  .settingsPanel {
+    height: min(90vh, 620px);
+    height: min(90dvh, 620px);
+    border-radius: 16px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 44px auto minmax(0, 1fr);
+    grid-template-areas:
+      'title close'
+      'nav nav'
+      'body body';
+  }
+  .navRail {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 2px 10px 8px;
+    gap: 4px;
+    border-bottom: 0.5px solid var(--border-l2);
+  }
+  .navCell {
+    width: auto;
+    flex: none;
+    white-space: nowrap;
+    padding: 0 9px;
+  }
+  .body {
+    padding: 12px 14px 16px;
+  }
+  .row {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+

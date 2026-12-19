@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { ApiError, api } from './lib/api';
@@ -451,5 +451,399 @@ describe('App coherent worktrees & session forking wiring', () => {
       expect(diffSpy).toHaveBeenCalledWith('ws-2', undefined);
       expect(diffSpy).not.toHaveBeenCalledWith('ws-2', WT_ALPHA.path);
     });
+  });
+});
+
+function createControllableMatchMedia(initialWidth: number) {
+  let currentWidth = initialWidth;
+  const listenersByQuery = new Map<string, Set<(e: MediaQueryListEvent) => void>>();
+
+  const evalQuery = (query: string, w: number): boolean => {
+    const m = /\(max-width:\s*(\d+)px\)/.exec(query);
+    return m ? w <= Number(m[1]) : false;
+  };
+
+  const matchMedia = vi.fn().mockImplementation((query: string) => {
+    let set = listenersByQuery.get(query);
+    if (!set) {
+      set = new Set();
+      listenersByQuery.set(query, set);
+    }
+    return {
+      get matches() {
+        return evalQuery(query, currentWidth);
+      },
+      media: query,
+      onchange: null,
+      addListener: vi.fn((cb: (e: MediaQueryListEvent) => void) => set!.add(cb)),
+      removeListener: vi.fn((cb: (e: MediaQueryListEvent) => void) => set!.delete(cb)),
+      addEventListener: vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+        if (type === 'change' && typeof cb === 'function') {
+          set!.add(cb as (e: MediaQueryListEvent) => void);
+        }
+      }),
+      removeEventListener: vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+        if (type === 'change' && typeof cb === 'function') {
+          set!.delete(cb as (e: MediaQueryListEvent) => void);
+        }
+      }),
+      dispatchEvent: vi.fn(),
+    } as unknown as MediaQueryList;
+  });
+
+  const setWidth = (nextWidth: number) => {
+    const prevWidth = currentWidth;
+    currentWidth = nextWidth;
+    for (const [query, listeners] of listenersByQuery.entries()) {
+      const prevMatches = evalQuery(query, prevWidth);
+      const nextMatches = evalQuery(query, nextWidth);
+      if (prevMatches !== nextMatches) {
+        const ev = { matches: nextMatches, media: query } as MediaQueryListEvent;
+        for (const cb of [...listeners]) cb(ev);
+      }
+    }
+  };
+
+  return { matchMedia, setWidth };
+}
+
+describe('App mobile & tablet overlay panels', () => {
+  const origWS = globalThis.WebSocket;
+  const origMatchMedia = window.matchMedia;
+
+  beforeEach(() => {
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    Element.prototype.scrollIntoView = vi.fn();
+    Element.prototype.scrollTo = vi.fn();
+  });
+
+  afterEach(() => {
+    globalThis.WebSocket = origWS;
+    window.matchMedia = origMatchMedia;
+    vi.restoreAllMocks();
+  });
+
+  function setupOverlayApp(width: number, opts?: {
+    sessions?: SessionSummary[];
+    sessionDetail?: SessionDetail;
+    diffFiles?: Array<{ path: string; status: string; added: number; removed: number; patch: string }>;
+  }) {
+    const mm = createControllableMatchMedia(width);
+    window.matchMedia = mm.matchMedia;
+
+    const mainSess = makeSessionSummary({ id: 'sess-main', cwd: WS_MAIN.path, name: 'Main task' });
+    setupDefaultApiMocks({ sessions: opts?.sessions ?? [mainSess] });
+    vi.spyOn(api, 'getSettings').mockResolvedValue({
+      scope: 'global',
+      path: '/tmp/settings.json',
+      settings: {},
+      prefs: { sidebarHidden: false, rightPanelOpen: true },
+    });
+    const patchSettingsSpy = vi.spyOn(api, 'patchSettings').mockResolvedValue({
+      scope: 'global',
+      settings: {},
+      prefs: { sidebarHidden: false, rightPanelOpen: true },
+    });
+    vi.spyOn(api, 'getSession').mockResolvedValue(
+      opts?.sessionDetail ?? makeSessionDetail({ id: 'sess-main', cwd: WS_MAIN.path, name: 'Main task' }),
+    );
+    vi.spyOn(api, 'workspaceDiff').mockResolvedValue({
+      isGit: true,
+      branch: 'main',
+      files: opts?.diffFiles ?? [],
+    });
+
+    const rendered = render(<App />);
+    const stage = rendered.container.firstElementChild as HTMLElement;
+    const sidebar = rendered.container.querySelector('aside') as HTMLElement;
+    return { ...rendered, stage, sidebar, mm, patchSettingsSpy };
+  }
+
+  it('starts both overlays closed at 390px despite open desktop prefs and isolates toggles from patchSettings', async () => {
+    const { stage, sidebar, patchSettingsSpy } = setupOverlayApp(390);
+
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+
+    expect(stage).toHaveAttribute('data-sidebar-overlay', 'true');
+    expect(stage).toHaveAttribute('data-right-overlay', 'true');
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(sidebar).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+
+    // Open Sidebar overlay via TopBar, select a session -> Sidebar auto-dismisses, RightPanel stays closed in chat
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+    expect(sidebar).not.toHaveAttribute('aria-hidden');
+
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+
+    // Toggle Sidebar & RightPanel via TopBar and keyboard shortcuts
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+    fireEvent.keyDown(document.body, { key: 'b', ctrlKey: true });
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    expect(screen.getByTitle('Close panel')).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'j', ctrlKey: true });
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+
+    expect(patchSettingsSpy).not.toHaveBeenCalled();
+  });
+
+  it('enforces mutual exclusion between Sidebar and RightPanel overlays at <= 768px', async () => {
+    const { stage, sidebar } = setupOverlayApp(390);
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+
+    // Enter chat session
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+
+    // Open Sidebar -> open RightPanel closes Sidebar
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    expect(screen.getByTestId('sidebar-backdrop')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    expect(screen.getByTestId('right-panel-backdrop')).toBeInTheDocument();
+    expect(screen.queryByTestId('sidebar-backdrop')).not.toBeInTheDocument();
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+
+    // Open Sidebar -> closes RightPanel
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    expect(screen.getByTestId('sidebar-backdrop')).toBeInTheDocument();
+    expect(screen.queryByTestId('right-panel-backdrop')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+  });
+
+  it('keeps Sidebar docked and persisted while RightPanel overlays ephemerally at 960px', async () => {
+    const { stage, sidebar, patchSettingsSpy } = setupOverlayApp(960);
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+
+    // Enter chat session
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+
+    expect(stage).toHaveAttribute('data-sidebar-overlay', 'false');
+    expect(stage).toHaveAttribute('data-right-overlay', 'true');
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+    expect(sidebar).not.toHaveAttribute('aria-hidden');
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+
+    // Toggling docked Sidebar persists sidebarHidden
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(patchSettingsSpy).toHaveBeenCalledWith({ prefs: { sidebarHidden: true } }, 'global');
+
+    // Toggling overlay RightPanel does NOT call patchSettings
+    patchSettingsSpy.mockClear();
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    expect(screen.getByTestId('right-panel-backdrop')).toBeInTheDocument();
+    expect(screen.getByTitle('Close panel').closest('aside')).toHaveAttribute('data-overlay', 'true');
+    expect(patchSettingsSpy).not.toHaveBeenCalled();
+  });
+
+  it('handles backdrop dismissal and Escape stacking precedence without aborting running session', async () => {
+    const runningDetail = makeSessionDetail({
+      id: 'sess-main',
+      cwd: WS_MAIN.path,
+      name: 'Main task',
+      running: true,
+      readOnly: false,
+    });
+    const { stage, sidebar } = setupOverlayApp(390, { sessionDetail: runningDetail });
+    const abortSpy = vi.spyOn(api, 'abortSession').mockResolvedValue({ aborted: true });
+
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+
+    // 1. Backdrop click dismisses Sidebar overlay and RightPanel overlay
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(screen.getByTestId('sidebar-backdrop'));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    fireEvent.click(screen.getByTestId('right-panel-backdrop'));
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+
+    // 2. Escape closes open modal before open overlay
+    fireEvent.keyDown(document.body, { key: 'k', ctrlKey: true });
+    expect(await screen.findByText('Host, Workspaces & Worktrees')).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'b', ctrlKey: true });
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByText('Host, Workspaces & Worktrees')).not.toBeInTheDocument();
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+
+    // 3. Escape closes Sidebar context menu before Sidebar overlay
+    const menuBtn = within(sidebar).getAllByLabelText('Session options')[0];
+    fireEvent.click(menuBtn);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+
+    // 4. Escape closes Sidebar overlay without aborting running session
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(abortSpy).not.toHaveBeenCalled();
+
+    // 5. Escape closes RightPanel overlay without aborting running session
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    expect(screen.getByTestId('right-panel-backdrop')).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByTestId('right-panel-backdrop')).not.toBeInTheDocument();
+    expect(abortSpy).not.toHaveBeenCalled();
+
+    // 6. Final Escape with no modal/menu/overlay aborts the running session
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(abortSpy).toHaveBeenCalledWith('sess-main');
+  });
+
+  it('auto-dismisses Sidebar overlay on navigation/modals and RightPanel overlay on diff-line insert', async () => {
+    const { stage, sidebar } = setupOverlayApp(390, {
+      diffFiles: [
+        {
+          path: 'main.go',
+          status: 'M',
+          added: 1,
+          removed: 0,
+          patch: '@@ -1,1 +1,2 @@\n package main\n+var x = 1\n',
+        },
+      ],
+    });
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+
+    // Sidebar -> New session auto-dismisses
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'New session' }));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+
+    // Sidebar -> Settings modal auto-dismisses
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByTitle('Settings'));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(screen.getByRole('button', { name: 'General' })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    // Sidebar -> Host modal auto-dismisses
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByTitle(/Agent directory:/));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(screen.getByText('Host, Workspaces & Worktrees')).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    // TopBar -> Command palette auto-dismisses open Sidebar overlay
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(screen.getByTitle(/Command palette/));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+
+    // Sidebar -> Select session auto-dismisses, then RightPanel diff line insert auto-dismisses RightPanel overlay
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    const diffLines = await screen.findAllByTitle('Click to insert file:line into composer');
+    fireEvent.click(diffLines[0]);
+    expect(screen.queryByTestId('right-panel-backdrop')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
+  });
+
+  it('opens RightPanel overlay programmatically from Diff chip and Jobs button without patchSettings', async () => {
+    const jobDetail = makeSessionDetail({
+      id: 'sess-main',
+      cwd: WS_MAIN.path,
+      name: 'Main task',
+      jobs: [
+        {
+          id: 'job-1',
+          kind: 'bash',
+          command: 'make test',
+          cwd: WS_MAIN.path,
+          pid: 123,
+          startedAt: '2026-01-01T00:00:00Z',
+          backgroundedAt: '2026-01-01T00:00:00Z',
+          status: 'running',
+        },
+      ],
+    });
+    const { sidebar, patchSettingsSpy } = setupOverlayApp(390, {
+      sessionDetail: jobDetail,
+      diffFiles: [
+        { path: 'main.go', status: 'M', added: 1, removed: 0, patch: '@@ -1 +1 @@\n+x\n' },
+      ],
+    });
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+
+    // Click Diff chip in ChatView
+    fireEvent.click(screen.getByTitle('Open changes'));
+    expect(screen.getByTestId('right-panel-backdrop')).toBeInTheDocument();
+    expect(patchSettingsSpy).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByTestId('right-panel-backdrop')).not.toBeInTheDocument();
+
+    // Click Jobs button in TopBar
+    fireEvent.click(screen.getByTitle('Show background jobs'));
+    expect(screen.getByTestId('right-panel-backdrop')).toBeInTheDocument();
+    expect(patchSettingsSpy).not.toHaveBeenCalled();
+  });
+
+  it('resets open overlays to closed when resizing to desktop and back to mobile', async () => {
+    const { stage, sidebar, mm } = setupOverlayApp(390);
+    await screen.findByPlaceholderText(/Describe a task for RepoOne/);
+
+    // Open Sidebar overlay at 390px -> resize to 1440px -> resize back to 390px
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'false');
+
+    act(() => {
+      mm.setWidth(1440);
+    });
+    expect(stage).toHaveAttribute('data-sidebar-overlay', 'false');
+    expect(stage).toHaveAttribute('data-right-overlay', 'false');
+
+    act(() => {
+      mm.setWidth(390);
+    });
+    expect(stage).toHaveAttribute('data-sidebar-overlay', 'true');
+    expect(stage).toHaveAttribute('data-sidebar-hidden', 'true');
+    expect(screen.queryByTestId('sidebar-backdrop')).not.toBeInTheDocument();
+
+    // Enter chat, open RightPanel overlay at 390px -> resize to 1440px -> resize back to 390px
+    fireEvent.click(screen.getByTitle(/Sidebar/));
+    fireEvent.click(within(sidebar).getByText('Main task'));
+    await screen.findByRole('button', { name: 'Fork' });
+
+    fireEvent.click(screen.getByTitle(/Right panel/));
+    expect(screen.getByTestId('right-panel-backdrop')).toBeInTheDocument();
+
+    act(() => {
+      mm.setWidth(1440);
+    });
+    expect(stage).toHaveAttribute('data-right-overlay', 'false');
+
+    act(() => {
+      mm.setWidth(390);
+    });
+    expect(stage).toHaveAttribute('data-right-overlay', 'true');
+    expect(screen.queryByTestId('right-panel-backdrop')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Close panel')).not.toBeInTheDocument();
   });
 });

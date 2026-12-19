@@ -1413,3 +1413,9 @@
   }
 }
 
+@media (hover: none), (pointer: coarse) {
+  .msgActions {
+    opacity: 0.78;
+  }
+}
+

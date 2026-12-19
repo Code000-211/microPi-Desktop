@@ -77,6 +77,7 @@ interface SidebarProps {
   onForkSession?: (sess: SessionSummary) => void;
   onOpenHostModal: () => void;
   onOpenSettings: () => void;
+  ariaHidden?: boolean;
 }
 
 type OpenMenu =
@@ -153,6 +154,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   onForkSession,
   onOpenHostModal,
   onOpenSettings,
+  ariaHidden,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedGroups);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -188,7 +190,7 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   useEffect(() => {
     setConfirmDeleteId(null);
     if (!openMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (menuRef.current?.contains(target)) return;
       if (target?.closest('[data-menu-trigger="true"]')) return;
@@ -196,15 +198,16 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         setOpenMenu(null);
       }
     };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [openMenu]);
 
@@ -499,7 +502,11 @@ export const Sidebar: React.FC<SidebarProps> = memo(({
   };
 
   return (
-    <aside className={styles.sidebar}>
+    <aside
+      className={styles.sidebar}
+      aria-hidden={ariaHidden || undefined}
+      inert={ariaHidden || undefined}
+    >
       <div className={styles.sidebarInner}>
         <button type="button" className={styles.newSessionBtn} onClick={onNewSession}>
           <PlusIcon size={13} />
