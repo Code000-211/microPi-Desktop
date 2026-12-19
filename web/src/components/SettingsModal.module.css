@@ -14,6 +14,8 @@
   width: 100%;
   max-width: 744px;
   height: 540px;
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
   border-radius: 20px;
   background: var(--bg-layer-2);
   box-shadow: var(--elevation-prominent);
@@ -442,6 +444,8 @@
   .settingsPanel {
     height: min(90vh, 620px);
     height: min(90dvh, 620px);
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
     border-radius: 16px;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: 44px auto minmax(0, 1fr);
