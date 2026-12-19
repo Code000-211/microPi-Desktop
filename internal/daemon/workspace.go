@@ -73,18 +73,21 @@ func (s *Server) resolveWorkspaceRoot(r *http.Request) (Workspace, string, error
 	}
 	root := ws.Path
 	if wt := strings.TrimSpace(r.URL.Query().Get("worktree")); wt != "" {
-		cleanWT := filepath.Clean(wt)
-		allowed := false
-		for _, link := range s.state.Snapshot().Worktrees {
-			if link.WorkspaceID == ws.ID && filepath.Clean(link.Path) == cleanWT {
-				allowed = true
+		links, wtErr := cachedWorktreesForWorkspace(r.Context(), s.state, s.agentDir, ws, false)
+		if wtErr != nil {
+			return Workspace{}, "", wtErr
+		}
+		var matched *WorktreeLink
+		for i := range links {
+			if pathsEqual(links[i].Path, wt) {
+				matched = &links[i]
 				break
 			}
 		}
-		if !allowed {
+		if matched == nil {
 			return Workspace{}, "", errors.New("unknown worktree for workspace")
 		}
-		root = cleanWT
+		root = matched.Path
 	}
 	return ws, root, nil
 }
@@ -214,11 +217,32 @@ func (s *Server) handleFSList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleWorkspacesList(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleWorkspacesList(w http.ResponseWriter, r *http.Request) {
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
 	snap := s.state.Snapshot()
+	worktrees := make([]WorktreeLink, 0)
+	for _, ws := range snap.Workspaces {
+		if ws.Archived {
+			continue
+		}
+		st, statErr := os.Stat(ws.Path)
+		if statErr != nil || !st.IsDir() {
+			continue
+		}
+		links, err := cachedWorktreesForWorkspace(r.Context(), s.state, s.agentDir, ws, refresh)
+		if err != nil {
+			continue
+		}
+		worktrees = append(worktrees, links...)
+	}
+	tombstones := snap.WorktreeTombstones
+	if tombstones == nil {
+		tombstones = []WorktreeTombstone{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"workspaces": snap.Workspaces,
-		"worktrees":  snap.Worktrees,
+		"workspaces":         snap.Workspaces,
+		"worktrees":          worktrees,
+		"worktreeTombstones": tombstones,
 	})
 }
 
@@ -269,6 +293,7 @@ func (s *Server) handleWorkspacesDelete(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
+	invalidateWorktreeCache(s.state, id)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": true})
 }
 
@@ -287,12 +312,11 @@ func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branch := strings.TrimSpace(req.Branch)
-	if branch == "" {
-		branch = "wt/" + time.Now().Format("20060102-150405")
-	}
-	if err := validateGitRef(branch); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid branch name: "+err.Error())
-		return
+	if branch != "" {
+		if err := validateGitRef(branch); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid branch name: "+err.Error())
+			return
+		}
 	}
 	base := strings.TrimSpace(req.BaseBranch)
 	if base != "" {
@@ -301,32 +325,56 @@ func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	slug := sanitizeSlug(branch)
-	wtDir := filepath.Join(ws.Path, ".wt", slug)
+
+	gl := workspaceGitLock(ws.Path)
+	gl.Lock()
+	defer gl.Unlock()
+
+	if !hasHeadCommit(r.Context(), ws.Path) {
+		writeError(w, http.StatusBadRequest, "repository has no commits yet; create an initial commit before adding a worktree")
+		return
+	}
+	if branch == "" {
+		branch = allocateUniqueWorktreeBranch(r.Context(), ws.Path)
+	}
+
+	wtDir := allocateWorktreeDir(s.agentDir, ws.Path, branch)
 	if err := os.MkdirAll(filepath.Dir(wtDir), 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	_, preBranchErr := runGit(r.Context(), ws.Path, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	branchExistedBefore := preBranchErr == nil
 
 	args := []string{"worktree", "add", "-b", branch, wtDir}
 	if base != "" {
 		args = append(args, base)
 	}
 	if out, err := runGit(r.Context(), ws.Path, args...); err != nil {
+		if !branchExistedBefore {
+			_, _ = runGit(context.Background(), ws.Path, "worktree", "remove", "--force", wtDir)
+			_, _ = runGit(context.Background(), ws.Path, "branch", "-D", branch)
+		}
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("git worktree add failed: %s", strings.TrimSpace(out)))
 		return
 	}
 	link := WorktreeLink{
 		WorkspaceID: ws.ID,
 		Branch:      branch,
-		BaseBranch:  strings.TrimSpace(req.BaseBranch),
+		BaseBranch:  base,
 		Path:        wtDir,
 		CreatedAt:   time.Now().UTC(),
 	}
 	if err := s.state.RecordWorktree(link); err != nil {
+		_, _ = runGit(context.Background(), ws.Path, "worktree", "remove", "--force", wtDir)
+		if !branchExistedBefore {
+			_, _ = runGit(context.Background(), ws.Path, "branch", "-D", branch)
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	invalidateWorktreeCache(s.state, ws.ID)
 	writeJSON(w, http.StatusCreated, link)
 }
 
@@ -337,36 +385,110 @@ func (s *Server) handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Path  string `json:"path"`
-		Force bool   `json:"force"`
+		Path         string `json:"path"`
+		Force        bool   `json:"force"`
+		DeleteBranch bool   `json:"deleteBranch"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
-	cleanWT := filepath.Clean(strings.TrimSpace(req.Path))
-	known := false
-	for _, link := range s.state.Snapshot().Worktrees {
-		if link.WorkspaceID == ws.ID && filepath.Clean(link.Path) == cleanWT {
-			known = true
+
+	gl := workspaceGitLock(ws.Path)
+	gl.Lock()
+	defer gl.Unlock()
+
+	links, wtErr := cachedWorktreesForWorkspaceLocked(r.Context(), s.state, s.agentDir, ws, true)
+	if wtErr != nil {
+		writeError(w, http.StatusBadRequest, wtErr.Error())
+		return
+	}
+	var matched *WorktreeLink
+	for i := range links {
+		if pathsEqual(links[i].Path, req.Path) {
+			matched = &links[i]
 			break
 		}
 	}
-	if !known {
+	if matched == nil {
 		writeError(w, http.StatusBadRequest, "unknown worktree for workspace")
 		return
 	}
-	args := []string{"worktree", "remove"}
-	if req.Force {
-		args = append(args, "--force")
-	}
-	args = append(args, cleanWT)
-	if out, err := runGit(r.Context(), ws.Path, args...); err != nil {
-		writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+	cleanWT := matched.Path
+
+	if s.hub.HasRunningCWD(cleanWT) {
+		writeErrorCode(w, http.StatusConflict, "session_running", "cannot delete worktree while a session in it is running")
 		return
 	}
+	if !req.Force {
+		if st, statErr := os.Stat(cleanWT); statErr == nil && st.IsDir() {
+			if dirty := worktreeDirtyCount(r.Context(), cleanWT); dirty > 0 {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":      "worktree has uncommitted changes",
+					"code":       "worktree_dirty",
+					"dirtyCount": dirty,
+				})
+				return
+			}
+		}
+	}
+
+	listedIDs, _ := s.hub.ListIDsByCWD(cleanWT)
+
+	_, wtStatErr := os.Stat(cleanWT)
+	if errors.Is(wtStatErr, os.ErrNotExist) && matched.Prunable {
+		if out, rmErr := runGit(r.Context(), ws.Path, "worktree", "prune"); rmErr != nil {
+			writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+			return
+		}
+	} else {
+		args := []string{"worktree", "remove"}
+		if req.Force {
+			args = append(args, "--force")
+		}
+		args = append(args, cleanWT)
+		if out, rmErr := runGit(r.Context(), ws.Path, args...); rmErr != nil {
+			writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
+			return
+		}
+	}
+
+	closedIDs := s.hub.CloseByCWD(cleanWT)
+	archivedIDs := mergeUniqueIDs(closedIDs, listedIDs)
+
+	branchDeleted := false
+	branchDeleteError := ""
+	if req.DeleteBranch && matched.Branch != "" && !matched.Detached {
+		flag := "-d"
+		if req.Force {
+			flag = "-D"
+		}
+		if bOut, bErr := runGit(r.Context(), ws.Path, "branch", flag, matched.Branch); bErr != nil {
+			branchDeleteError = strings.TrimSpace(bOut)
+		} else {
+			branchDeleted = true
+		}
+	}
+
 	_ = s.state.RemoveWorktreeRecord(cleanWT)
-	writeJSON(w, http.StatusOK, map[string]any{"removed": true})
+	_ = s.state.RecordWorktreeTombstone(WorktreeTombstone{
+		WorkspaceID: ws.ID,
+		Branch:      matched.Branch,
+		Path:        cleanWT,
+		DeletedAt:   time.Now().UTC(),
+	})
+	invalidateWorktreeCache(s.state, ws.ID)
+	_ = s.state.ArchiveSessions(archivedIDs)
+
+	resp := map[string]any{
+		"removed":            true,
+		"archivedSessionIds": archivedIDs,
+		"branchDeleted":      branchDeleted,
+	}
+	if branchDeleteError != "" {
+		resp["branchDeleteError"] = branchDeleteError
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
@@ -390,7 +512,7 @@ func (s *Server) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 	nodes := make([]FileNode, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == ".git" || name == "node_modules" {
+		if name == ".git" || name == ".wt" || name == "node_modules" {
 			continue
 		}
 		relPath := name
@@ -907,22 +1029,32 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 		TargetBranch   string `json:"targetBranch"`
 		Squash         bool   `json:"squash"`
 		DeleteWorktree bool   `json:"deleteWorktree"`
+		DeleteBranch   bool   `json:"deleteBranch"`
+		ForceDelete    bool   `json:"forceDelete"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body")
 		return
 	}
+
+	gl := workspaceGitLock(ws.Path)
+	gl.Lock()
+	defer gl.Unlock()
+
 	var (
 		sourceBranch string
 		cleanWT      string
+		matched      *WorktreeLink
 	)
 	if wt := strings.TrimSpace(req.WorktreePath); wt != "" {
-		cleanWT = filepath.Clean(wt)
-		var matched *WorktreeLink
-		for _, link := range s.state.Snapshot().Worktrees {
-			if link.WorkspaceID == ws.ID && filepath.Clean(link.Path) == cleanWT {
-				l := link
-				matched = &l
+		links, wtErr := cachedWorktreesForWorkspaceLocked(r.Context(), s.state, s.agentDir, ws, true)
+		if wtErr != nil {
+			writeError(w, http.StatusBadRequest, wtErr.Error())
+			return
+		}
+		for i := range links {
+			if pathsEqual(links[i].Path, wt) {
+				matched = &links[i]
 				break
 			}
 		}
@@ -930,12 +1062,11 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "unknown worktree for workspace")
 			return
 		}
-		sourceBranch = strings.TrimSpace(req.Branch)
-		if sourceBranch == "" {
-			sourceBranch = strings.TrimSpace(matched.Branch)
-		}
-		if sourceBranch == "" {
-			sourceBranch = gitBranch(r.Context(), cleanWT)
+		cleanWT = matched.Path
+		sourceBranch = gitBranch(r.Context(), cleanWT)
+		if sourceBranch == "" || sourceBranch == "HEAD" {
+			writeError(w, http.StatusBadRequest, "cannot merge detached HEAD worktree")
+			return
 		}
 	} else {
 		sourceBranch = strings.TrimSpace(req.Branch)
@@ -948,13 +1079,34 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if s.hub.HasRunningCWD(ws.Path) {
+		writeErrorCode(w, http.StatusConflict, "session_running", "cannot merge while a session in the main repository is running")
+		return
+	}
+	if req.DeleteWorktree && cleanWT != "" && s.hub.HasRunningCWD(cleanWT) {
+		writeErrorCode(w, http.StatusConflict, "session_running", "cannot delete worktree while a session in it is running")
+		return
+	}
+	if req.DeleteWorktree && cleanWT != "" && !req.ForceDelete {
+		if st, statErr := os.Stat(cleanWT); statErr == nil && st.IsDir() {
+			if dirty := worktreeDirtyCount(r.Context(), cleanWT); dirty > 0 {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":      "worktree has uncommitted changes",
+					"code":       "worktree_dirty",
+					"dirtyCount": dirty,
+				})
+				return
+			}
+		}
+	}
+
 	currentBranch := gitBranch(r.Context(), ws.Path)
 	targetBranch := strings.TrimSpace(req.TargetBranch)
 	if targetBranch == "" {
 		targetBranch = currentBranch
 	}
-	if targetBranch == "" {
-		writeError(w, http.StatusBadRequest, "could not determine target branch")
+	if targetBranch == "" || targetBranch == "HEAD" {
+		writeError(w, http.StatusBadRequest, "cannot merge into detached HEAD; specify a target branch")
 		return
 	}
 	if err := validateGitRef(targetBranch); err != nil {
@@ -970,6 +1122,7 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, strings.TrimSpace(out))
 			return
 		}
+		invalidateWorktreeCache(s.state, ws.ID)
 	}
 
 	var args []string
@@ -993,6 +1146,7 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 			}
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error":     "merge conflict",
+				"code":      "merge_conflict",
 				"conflicts": conflicts,
 			})
 			return
@@ -1014,17 +1168,69 @@ func (s *Server) handleWorkspaceGitMerge(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	if req.DeleteWorktree && cleanWT != "" {
-		if _, rmErr := runGit(r.Context(), ws.Path, "worktree", "remove", cleanWT); rmErr == nil {
-			_ = s.state.RemoveWorktreeRecord(cleanWT)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"merged":       true,
 		"sourceBranch": sourceBranch,
 		"targetBranch": targetBranch,
 		"output":       strings.TrimSpace(out),
-	})
+	}
+	if req.DeleteWorktree && cleanWT != "" {
+		listedIDs, _ := s.hub.ListIDsByCWD(cleanWT)
+		var rmOut string
+		var rmErr error
+		_, wtStatErr := os.Stat(cleanWT)
+		if errors.Is(wtStatErr, os.ErrNotExist) && matched != nil && matched.Prunable {
+			rmOut, rmErr = runGit(r.Context(), ws.Path, "worktree", "prune")
+		} else {
+			rmArgs := []string{"worktree", "remove"}
+			if req.ForceDelete {
+				rmArgs = append(rmArgs, "--force")
+			}
+			rmArgs = append(rmArgs, cleanWT)
+			rmOut, rmErr = runGit(r.Context(), ws.Path, rmArgs...)
+		}
+		if rmErr != nil {
+			resp["worktreeDeleted"] = false
+			resp["worktreeRemoveError"] = strings.TrimSpace(rmOut)
+			resp["archivedSessionIds"] = []string{}
+			resp["branchDeleted"] = false
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+		closedIDs := s.hub.CloseByCWD(cleanWT)
+		archivedIDs := mergeUniqueIDs(closedIDs, listedIDs)
+		_ = s.state.RemoveWorktreeRecord(cleanWT)
+		_ = s.state.RecordWorktreeTombstone(WorktreeTombstone{
+			WorkspaceID: ws.ID,
+			Branch:      sourceBranch,
+			Path:        cleanWT,
+			DeletedAt:   time.Now().UTC(),
+		})
+		invalidateWorktreeCache(s.state, ws.ID)
+		_ = s.state.ArchiveSessions(archivedIDs)
+
+		branchDeleted := false
+		branchDeleteError := ""
+		if req.DeleteBranch {
+			flag := "-d"
+			if req.ForceDelete || req.Squash {
+				flag = "-D"
+			}
+			if bOut, bErr := runGit(r.Context(), ws.Path, "branch", flag, sourceBranch); bErr != nil {
+				branchDeleteError = strings.TrimSpace(bOut)
+			} else {
+				branchDeleted = true
+			}
+		}
+		resp["worktreeDeleted"] = true
+		resp["worktreeRemoveError"] = ""
+		resp["archivedSessionIds"] = archivedIDs
+		resp["branchDeleted"] = branchDeleted
+		if branchDeleteError != "" {
+			resp["branchDeleteError"] = branchDeleteError
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleWorkspaceGitPush(w http.ResponseWriter, r *http.Request) {
@@ -1270,8 +1476,9 @@ type GitCommitSummary struct {
 
 // GitBranchSummary describes one local branch returned by GET /api/workspaces/{id}/git/branches.
 type GitBranchSummary struct {
-	Name    string `json:"name"`
-	Current bool   `json:"current"`
+	Name               string `json:"name"`
+	Current            bool   `json:"current"`
+	CheckedOutWorktree string `json:"checkedOutWorktree,omitempty"`
 }
 
 var skipWalkDirs = map[string]bool{
@@ -1442,7 +1649,7 @@ func (s *Server) handleWorkspaceGitLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWorkspaceGitBranches(w http.ResponseWriter, r *http.Request) {
-	_, root, err := s.resolveWorkspaceRoot(r)
+	ws, root, err := s.resolveWorkspaceRoot(r)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
@@ -1450,6 +1657,20 @@ func (s *Server) handleWorkspaceGitBranches(w http.ResponseWriter, r *http.Reque
 	if !isGitRepo(r.Context(), root) {
 		writeJSON(w, http.StatusOK, map[string]any{"current": "", "branches": []GitBranchSummary{}})
 		return
+	}
+	checkedOut := make(map[string]string)
+	if !pathsEqual(ws.Path, root) {
+		if mainBranch := gitBranch(r.Context(), ws.Path); mainBranch != "" && mainBranch != "HEAD" {
+			checkedOut[mainBranch] = ws.Path
+		}
+	}
+	if wts, wtErr := cachedWorktreesForWorkspace(r.Context(), s.state, s.agentDir, ws, false); wtErr == nil {
+		for _, wt := range wts {
+			if wt.Prunable || wt.Detached || wt.Branch == "" || pathsEqual(wt.Path, root) {
+				continue
+			}
+			checkedOut[wt.Branch] = wt.Path
+		}
 	}
 	current := gitBranch(r.Context(), root)
 	out, err := runGit(r.Context(), root, "branch", "--format=%(HEAD)\t%(refname:short)")
@@ -1467,12 +1688,18 @@ func (s *Server) handleWorkspaceGitBranches(w http.ResponseWriter, r *http.Reque
 			continue
 		}
 		name := strings.TrimSpace(parts[1])
-		if name == "" {
+		if name == "" || strings.HasPrefix(name, "wt/sub-") {
 			continue
 		}
+		headMark := strings.TrimSpace(parts[0])
+		checkedOutWT := checkedOut[name]
+		if checkedOutWT == "" && headMark == "+" {
+			checkedOutWT = "another worktree"
+		}
 		branches = append(branches, GitBranchSummary{
-			Name:    name,
-			Current: strings.TrimSpace(parts[0]) == "*",
+			Name:               name,
+			Current:            headMark == "*",
+			CheckedOutWorktree: checkedOutWT,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1482,13 +1709,21 @@ func (s *Server) handleWorkspaceGitBranches(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleWorkspaceGitCheckout(w http.ResponseWriter, r *http.Request) {
-	_, root, err := s.resolveWorkspaceRoot(r)
+	ws, root, err := s.resolveWorkspaceRoot(r)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	gl := workspaceGitLock(ws.Path)
+	gl.Lock()
+	defer gl.Unlock()
+
 	if !isGitRepo(r.Context(), root) {
 		writeError(w, http.StatusBadRequest, "workspace is not a git repository")
+		return
+	}
+	if s.hub.HasRunningCWD(root) {
+		writeErrorCode(w, http.StatusConflict, "session_running", "cannot switch branch while a session is running")
 		return
 	}
 	var req struct {
@@ -1518,5 +1753,20 @@ func (s *Server) handleWorkspaceGitCheckout(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	invalidateWorktreeCache(s.state, ws.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"branch": gitBranch(r.Context(), root)})
+}
+
+func mergeUniqueIDs(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	out := make([]string, 0)
+	for _, g := range groups {
+		for _, id := range g {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }

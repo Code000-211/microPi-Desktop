@@ -33,6 +33,7 @@ import type {
   WorkflowSnapshot,
   Workspace,
   WorktreeLink,
+  WorktreeTombstone,
 } from './types';
 
 const TOKEN_STORAGE_KEY = 'upi_daemon_token';
@@ -44,8 +45,48 @@ export interface DaemonConnection {
   hostLabel: string;
 }
 
+function getStorage(): Storage | null {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage?.getItem === 'function') {
+      return localStorage;
+    }
+  } catch {
+    // Node v26+ without --localstorage-file or restricted browser contexts may throw on access
+  }
+  return null;
+}
+
+function storageGet(key: string): string | null {
+  try {
+    return getStorage()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function storageSet(key: string, value: string): void {
+  try {
+    const s = getStorage();
+    if (s && typeof s.setItem === 'function') s.setItem(key, value);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function storageRemove(key: string): void {
+  try {
+    const s = getStorage();
+    if (s && typeof s.removeItem === 'function') s.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function initialConnection(): DaemonConnection {
-  if (typeof window !== 'undefined' && window.__UPI_DAEMON__) {
+  if (typeof window === 'undefined') {
+    return { baseUrl: '', token: '', hostLabel: 'Local' };
+  }
+  if (window.__UPI_DAEMON__) {
     return {
       baseUrl: window.__UPI_DAEMON__.baseUrl.replace(/\/$/, ''),
       token: window.__UPI_DAEMON__.token,
@@ -56,20 +97,20 @@ function initialConnection(): DaemonConnection {
   const urlToken = params.get('token');
   const urlBase = params.get('base');
   if (urlToken) {
-    localStorage.setItem(TOKEN_STORAGE_KEY, urlToken);
+    storageSet(TOKEN_STORAGE_KEY, urlToken);
     if (!urlBase) {
-      localStorage.removeItem(BASE_STORAGE_KEY);
+      storageRemove(BASE_STORAGE_KEY);
     }
     params.delete('token');
     const clean = params.toString();
     window.history.replaceState({}, '', window.location.pathname + (clean ? '?' + clean : ''));
   }
   if (urlBase) {
-    localStorage.setItem(BASE_STORAGE_KEY, urlBase.replace(/\/$/, ''));
+    storageSet(BASE_STORAGE_KEY, urlBase.replace(/\/$/, ''));
   }
   return {
-    baseUrl: (urlBase ?? localStorage.getItem(BASE_STORAGE_KEY) ?? '').replace(/\/$/, ''),
-    token: urlToken ?? localStorage.getItem(TOKEN_STORAGE_KEY) ?? '',
+    baseUrl: (urlBase ?? storageGet(BASE_STORAGE_KEY) ?? '').replace(/\/$/, ''),
+    token: urlToken ?? storageGet(TOKEN_STORAGE_KEY) ?? '',
     hostLabel: 'Local',
   };
 }
@@ -93,20 +134,32 @@ export function setConnection(next: Partial<DaemonConnection>): DaemonConnection
   };
   if (conn.hostLabel === 'Local') {
     localConn = { ...conn };
-    if (conn.token) localStorage.setItem(TOKEN_STORAGE_KEY, conn.token);
-    if (conn.baseUrl) localStorage.setItem(BASE_STORAGE_KEY, conn.baseUrl);
-    else localStorage.removeItem(BASE_STORAGE_KEY);
+    if (conn.token) storageSet(TOKEN_STORAGE_KEY, conn.token);
+    if (conn.baseUrl) storageSet(BASE_STORAGE_KEY, conn.baseUrl);
+    else storageRemove(BASE_STORAGE_KEY);
   }
   return conn;
 }
 
+export function normPath(p?: string): string {
+  const s = (p ?? '').trim().replace(/\/+$/, '');
+  return s || (p?.trim().startsWith('/') ? '/' : '');
+}
+
+export interface ApiErrorData extends Record<string, unknown> {
+  error?: string;
+  code?: 'worktree_dirty' | 'session_running' | 'merge_conflict' | 'cli_locked' | 'cwd_missing' | string;
+  dirtyCount?: number;
+  conflicts?: string[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
-  readonly data?: Record<string, unknown>;
-  constructor(status: number, message: string, data?: Record<string, unknown>) {
+  readonly data?: ApiErrorData;
+  constructor(status: number, message: string, data?: ApiErrorData | Record<string, unknown>) {
     super(message);
     this.status = status;
-    this.data = data;
+    this.data = data as ApiErrorData | undefined;
   }
 }
 
@@ -136,7 +189,7 @@ async function request<T>(
   if (!res.ok) {
     const obj =
       typeof parsed === 'object' && parsed !== null
-        ? (parsed as Record<string, unknown>)
+        ? (parsed as ApiErrorData)
         : undefined;
     const msg = obj && 'error' in obj ? String(obj.error) : `HTTP ${res.status}`;
     throw new ApiError(res.status, msg, obj);
@@ -181,8 +234,12 @@ export const api = {
     return request<FSListResponse>('GET', `/api/fs/list${qs ? `?${qs}` : ''}`);
   },
 
-  listWorkspaces: () =>
-    request<{ workspaces: Workspace[]; worktrees: WorktreeLink[] }>('GET', '/api/workspaces'),
+  listWorkspaces: (refresh = false) =>
+    request<{
+      workspaces: Workspace[];
+      worktrees: WorktreeLink[];
+      worktreeTombstones?: WorktreeTombstone[];
+    }>('GET', `/api/workspaces${refresh ? '?refresh=1' : ''}`),
   addWorkspace: (path: string, name?: string) =>
     request<Workspace>('POST', '/api/workspaces', { path, name }),
   updateWorkspace: (
@@ -197,12 +254,23 @@ export const api = {
       `/api/workspaces/${encodeURIComponent(workspaceId)}/worktrees`,
       { branch, baseBranch },
     ),
-  removeWorktree: (workspaceId: string, path: string, force = false) =>
-    request<{ removed: boolean }>(
-      'DELETE',
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/worktrees`,
-      { path, force },
-    ),
+  removeWorktree: (
+    workspaceId: string,
+    path: string,
+    opts?: boolean | { force?: boolean; deleteBranch?: boolean },
+  ) => {
+    const resolved = typeof opts === 'boolean' ? { force: opts } : opts;
+    return request<{
+      removed: boolean;
+      archivedSessionIds?: string[];
+      branchDeleted?: boolean;
+      branchDeleteError?: string;
+    }>('DELETE', `/api/workspaces/${encodeURIComponent(workspaceId)}/worktrees`, {
+      path,
+      force: Boolean(resolved?.force),
+      ...(resolved?.deleteBranch ? { deleteBranch: true } : {}),
+    });
+  },
 
   workspaceTree: (workspaceId: string, relPath = '', worktree?: string) => {
     const q = new URLSearchParams();
@@ -283,13 +351,21 @@ export const api = {
       targetBranch?: string;
       squash?: boolean;
       deleteWorktree?: boolean;
+      deleteBranch?: boolean;
+      forceDelete?: boolean;
     },
   ) =>
-    request<{ merged: boolean; sourceBranch: string; targetBranch: string; output: string }>(
-      'POST',
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/git/merge`,
-      opts,
-    ),
+    request<{
+      merged: boolean;
+      sourceBranch: string;
+      targetBranch: string;
+      output: string;
+      worktreeDeleted?: boolean;
+      worktreeRemoveError?: string;
+      archivedSessionIds?: string[];
+      branchDeleted?: boolean;
+      branchDeleteError?: string;
+    }>('POST', `/api/workspaces/${encodeURIComponent(workspaceId)}/git/merge`, opts),
   gitPush: (
     workspaceId: string,
     opts?: { remote?: string; branch?: string; setUpstream?: boolean },
@@ -363,6 +439,19 @@ export const api = {
     request<{ deleted: boolean; id: string }>('DELETE', `/api/sessions/${encodeURIComponent(id)}`),
   takeoverSession: (id: string) =>
     request<SessionDetail>('POST', `/api/sessions/${encodeURIComponent(id)}/takeover`),
+  forkSession: (
+    id: string,
+    payload: {
+      cwd?: string;
+      createWorktree?: { workspaceId: string; branch: string; baseBranch?: string };
+      uncommittedMode?: 'clean' | 'copy';
+    },
+  ) =>
+    request<{ session: SessionDetail; worktree?: WorktreeLink }>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/fork`,
+      payload,
+    ),
   sendPrompt: (id: string, prompt: string, images?: ImagePayload[]) =>
     request<{ accepted: boolean }>('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, {
       prompt,

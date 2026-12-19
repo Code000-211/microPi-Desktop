@@ -188,6 +188,7 @@ func (s *Server) registerRoutes(webFS fs.FS) {
 	s.mux.HandleFunc("DELETE /api/sessions/{id}", s.handleSessionDelete)
 	s.mux.HandleFunc("PATCH /api/sessions/{id}/meta", s.handleSessionMetaPatch)
 	s.mux.HandleFunc("POST /api/sessions/{id}/takeover", s.handleSessionTakeover)
+	s.mux.HandleFunc("POST /api/sessions/{id}/fork", s.handleSessionFork)
 	s.mux.HandleFunc("POST /api/sessions/{id}/prompt", s.handleSessionPrompt)
 	s.mux.HandleFunc("POST /api/sessions/{id}/steer", s.handleSessionSteer)
 	s.mux.HandleFunc("POST /api/sessions/{id}/followup", s.handleSessionFollowUp)
@@ -399,4 +400,8 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
 }

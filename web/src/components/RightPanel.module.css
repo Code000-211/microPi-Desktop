@@ -256,6 +256,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   background: var(--bg-layer-2);
 }
@@ -855,6 +856,9 @@
 /* Branch switcher popover anchored above gitFooterBar */
 .branchAnchor {
   position: relative;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .branchMenu {
@@ -900,12 +904,110 @@
   cursor: pointer;
   text-align: left;
 }
-.branchItem:hover {
+.branchItem:hover:not(:disabled) {
   background: var(--bg-hover);
 }
+.branchItem:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .branchItem[data-current="true"] {
+  opacity: 1;
   background: var(--accent-soft);
   color: var(--accent);
+}
+.branchWorktreeTag {
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-layer-2);
+  border: 0.5px solid var(--border-l2);
+  color: var(--ink-tertiary);
+  flex: none;
+}
+
+/* Merge worktree popover anchored above gitFooterBar */
+.mergeAnchor {
+  position: relative;
+}
+
+.mergeMenu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: 232px;
+  max-width: calc(100vw - 24px);
+  border-radius: 12px;
+  padding: 6px;
+  background: var(--bg-glass);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  backdrop-filter: blur(28px) saturate(145%);
+  box-shadow: var(--elevation-prominent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 30;
+}
+
+.mergeActionItem {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  cursor: pointer;
+  text-align: left;
+}
+.mergeActionItem:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.mergeActionItem:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.mergeActionDanger {
+  color: var(--red);
+}
+
+.mergeCheckboxRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 3px;
+  margin-top: 2px;
+  border-top: 0.5px solid var(--border-l2);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.mergeDirtyWarn {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 4px;
+}
+
+.mergeDirtyText {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--amber);
+  font-weight: 500;
+}
+
+.mergeDirtyActions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .branchCreateRow {

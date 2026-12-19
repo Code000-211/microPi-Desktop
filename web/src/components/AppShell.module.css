@@ -19,6 +19,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   user-select: none;
   z-index: 20;
 }
@@ -27,6 +28,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: none;
 }
 
 .hostPill {
@@ -38,6 +40,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  overflow: hidden;
   font-size: 12px;
   color: var(--ink-secondary);
   cursor: pointer;
@@ -50,19 +56,32 @@
 .hostWorkspace {
   font-weight: 500;
   color: var(--ink-primary);
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .hostBranch {
   font-family: var(--font-mono);
   color: var(--accent);
   max-width: 220px;
+  min-width: 0;
+  flex: 0 2 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.hostLabel {
+  white-space: nowrap;
+  flex: none;
+}
+
 .sep {
   color: var(--ink-caption);
+  flex: none;
 }
 
 .dot {
@@ -206,6 +225,31 @@
 .sidebarFilterClear:hover {
   background: var(--bg-hover);
   color: var(--ink-primary);
+}
+.sidebarFilterToggle {
+  height: 20px;
+  padding: 0 6px;
+  border: 0.5px solid var(--border-l2);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 10.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+.sidebarFilterToggle:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+.sidebarFilterToggle[data-active="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .sessionList {
@@ -461,14 +505,51 @@
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
 }
 
+.sessBranchPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 78px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-layer-2);
+  border: 0.5px solid var(--border-l2);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.sessBranchPillMissing {
+  opacity: 0.72;
+  border-style: dashed;
+}
+.sessBranchPillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sessMeta {
   font-size: 11px;
   color: var(--ink-caption);
   flex: none;
 }
+.sessRemovedBadge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(242, 90, 90, 0.12);
+  color: var(--red);
+  font-size: 10px;
+  font-weight: 500;
+}
 .sessRowWrap:hover .sessMeta,
 .sessRowWrap:focus-within .sessMeta,
 .sessRowWrap[data-menu-open="true"] .sessMeta,
+.sessRowWrap:hover .sessBranchPill,
+.sessRowWrap:focus-within .sessBranchPill,
+.sessRowWrap[data-menu-open="true"] .sessBranchPill,
 .sessRowWrap:hover .sessLiveDot,
 .sessRowWrap:focus-within .sessLiveDot,
 .sessRowWrap[data-menu-open="true"] .sessLiveDot {
@@ -791,4 +872,18 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .topBar {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .hostPill {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .hostBranch {
+    max-width: 110px;
+  }
 }

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { RightPanel } from './RightPanel';
 
 describe('RightPanel polish: split diff, git log, branch switcher, and multi-file tabs', () => {
@@ -504,3 +504,141 @@ describe('RightPanel polish: split diff, git log, branch switcher, and multi-fil
 });
 
 
+
+describe('RightPanel worktree guards, checkedOutWorktree, and merge popover', () => {
+  const baseRightProps = {
+    sessionId: 's-wt',
+    workspaceId: 'ws-1',
+    cwd: '/tmp/wt-auth',
+    worktreePath: '/tmp/wt-auth',
+    branch: 'feat/auth',
+    isGitRepo: true,
+    activeTab: 'diff' as const,
+    theme: 'dark' as const,
+    diffFiles: [],
+    jobs: [],
+    checksEnabled: false,
+    checksBusy: false,
+    selectedFile: null,
+    onSelectTab: vi.fn(),
+    onClose: vi.fn(),
+    onRefreshDiff: vi.fn(),
+    onInsertRef: vi.fn(),
+    onKillJob: vi.fn(),
+    onMessageJob: vi.fn(),
+    onWorkflowAction: vi.fn(),
+    onSendCommand: vi.fn(),
+    onToast: vi.fn(),
+  };
+
+  it('disables branch switcher when sessionRunning or cwdMissing is true', () => {
+    const { rerender } = render(<RightPanel {...baseRightProps} sessionRunning={true} />);
+    expect(screen.getByRole('button', { name: 'feat/auth' })).toBeDisabled();
+
+    rerender(<RightPanel {...baseRightProps} sessionRunning={false} cwdMissing={true} />);
+    expect(screen.getByRole('button', { name: 'feat/auth' })).toBeDisabled();
+  });
+
+  it('disables branches checked out in another worktree and calls onWorktreesChanged after checkout', async () => {
+    const brSpy = vi.spyOn(api, 'gitBranches').mockResolvedValue({
+      current: 'feat/auth',
+      branches: [
+        { name: 'feat/auth', current: true },
+        { name: 'main', current: false, checkedOutWorktree: '/tmp/repo' },
+        { name: 'feat/free', current: false },
+      ],
+    });
+    const coSpy = vi.spyOn(api, 'gitCheckout').mockResolvedValue({ branch: 'feat/free' });
+    const onWorktreesChanged = vi.fn();
+
+    render(
+      <RightPanel
+        {...baseRightProps}
+        onWorktreesChanged={onWorktreesChanged}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'feat/auth' }));
+
+    const inWtBtn = await screen.findByRole('button', { name: /main/ });
+    expect(inWtBtn).toBeDisabled();
+    expect(inWtBtn).toHaveAttribute('title', 'Checked out in /tmp/repo');
+    expect(screen.getByText('in worktree')).toBeInTheDocument();
+
+    const freeBtn = screen.getByRole('button', { name: 'feat/free' });
+    expect(freeBtn).not.toBeDisabled();
+    fireEvent.click(freeBtn);
+
+    await waitFor(() => {
+      expect(coSpy).toHaveBeenCalledWith('ws-1', 'feat/free', false, '/tmp/wt-auth');
+      expect(onWorktreesChanged).toHaveBeenCalledTimes(1);
+    });
+
+    brSpy.mockRestore();
+    coSpy.mockRestore();
+  });
+
+  it('supports Merge (keep), Merge & delete with local branch checkbox, Shift-click, and inline 409 worktree_dirty retry', async () => {
+    const onMergeWorktree = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <RightPanel
+        {...baseRightProps}
+        onMergeWorktree={onMergeWorktree}
+      />,
+    );
+
+    // 1. Merge (keep worktree)
+    fireEvent.click(screen.getByRole('button', { name: 'Merge worktree' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge (keep worktree)' }));
+    await waitFor(() => {
+      expect(onMergeWorktree).toHaveBeenCalledWith('ws-1', '/tmp/wt-auth', {
+        deleteWorktree: false,
+      });
+    });
+
+    // 2. Shift-click Merge & delete with Delete local branch checked
+    fireEvent.click(screen.getByRole('button', { name: 'Merge worktree' }));
+    fireEvent.click(screen.getByLabelText('Delete local branch'));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge & delete worktree' }), {
+      shiftKey: true,
+    });
+    await waitFor(() => {
+      expect(onMergeWorktree).toHaveBeenCalledWith('ws-1', '/tmp/wt-auth', {
+        deleteWorktree: true,
+        deleteBranch: true,
+        forceDelete: true,
+      });
+    });
+
+    // 3. 409 worktree_dirty -> inline dirty warning -> Force merge & delete retry
+    onMergeWorktree.mockReset();
+    onMergeWorktree
+      .mockRejectedValueOnce(
+        new ApiError(409, 'worktree has uncommitted changes', {
+          code: 'worktree_dirty',
+          dirtyCount: 3,
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Merge worktree' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge & delete worktree' }));
+
+    expect(
+      await screen.findByText('3 uncommitted changes — Force merge & delete?'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Force merge & delete' }));
+    await waitFor(() => {
+      expect(onMergeWorktree).toHaveBeenNthCalledWith(2, 'ws-1', '/tmp/wt-auth', {
+        deleteWorktree: true,
+        deleteBranch: true,
+        forceDelete: true,
+      });
+    });
+    expect(
+      screen.queryByText('3 uncommitted changes — Force merge & delete?'),
+    ).not.toBeInTheDocument();
+  });
+});

@@ -308,4 +308,164 @@ describe('ChatView interleaved thinking and tool timeline', () => {
   });
 });
 
+describe('ChatView worktree branch, Fork CTA, cwdMissing banner, and fork handoff divider', () => {
+  it('shows real branch name (not "Worktree") with path tooltip and header Fork CTA', () => {
+    const onForkSession = vi.fn();
+    renderChat(
+      makeSession({ cwd: '/tmp/wt/auth-fix', running: false }),
+      { branch: 'wt/auth-fix', worktreePath: '/tmp/wt/auth-fix', onForkSession },
+    );
 
+    const branchButtons = screen.getAllByRole('button', { name: 'wt/auth-fix' });
+    expect(branchButtons).toHaveLength(2);
+    for (const btn of branchButtons) {
+      expect(btn).toHaveAttribute('title', 'wt/auth-fix · /tmp/wt/auth-fix');
+    }
+    expect(screen.queryByRole('button', { name: 'Worktree' })).not.toBeInTheDocument();
+
+    const forkBtn = screen.getByRole('button', { name: 'Fork' });
+    expect(forkBtn).not.toBeDisabled();
+    fireEvent.click(forkBtn);
+    expect(onForkSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables header Fork CTA while session is running', () => {
+    renderChat(makeSession({ running: true }), { onForkSession: vi.fn() });
+    expect(screen.getByRole('button', { name: 'Fork' })).toBeDisabled();
+  });
+
+  it('renders distinct cwdMissing banner with Fork to new worktree… (no Take over) vs cli_locked banner', () => {
+    const onForkSession = vi.fn();
+    const { rerender } = render(
+      <ChatView
+        session={makeSession({ readOnly: true, cwdMissing: true, readOnlyReason: 'cwd_missing' })}
+        workspaceName="microPi-Desktop"
+        branch="main"
+        diffFiles={[]}
+        models={[]}
+        modelsLoading={false}
+        commands={[]}
+        streamingText=""
+        streamingThinking=""
+        thinkingActive={false}
+        turnThinkingSec={{}}
+        activeTools={[]}
+        queuedSteering={[]}
+        queuedFollowUp={[]}
+        compacting={false}
+        searchOpen={false}
+        composerRefs={[]}
+        externalDraft={null}
+        collapseThinkingDefault={true}
+        onSyncDraft={vi.fn()}
+        onRemoveRef={vi.fn()}
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onFollowUp={vi.fn()}
+        onAbort={vi.fn()}
+        onRetry={vi.fn()}
+        onCompact={vi.fn()}
+        onToggleSearch={vi.fn()}
+        onTakeover={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectThinking={vi.fn()}
+        onToggleChecks={vi.fn()}
+        onReloadModels={vi.fn()}
+        onManageProviders={vi.fn()}
+        onOpenRight={vi.fn()}
+        onOpenHostModal={vi.fn()}
+        onForkSession={onForkSession}
+        onUIResponse={vi.fn()}
+        onWorkflowAction={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Worktree / directory no longer exists — read-only')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Take over' })).not.toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText('Directory no longer exists — fork to continue in a new worktree…'),
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fork to new worktree…' }));
+    expect(onForkSession).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatView
+        session={makeSession({ readOnly: true, cwdMissing: false, readOnlyReason: 'cli_locked' })}
+        workspaceName="microPi-Desktop"
+        branch="main"
+        diffFiles={[]}
+        models={[]}
+        modelsLoading={false}
+        commands={[]}
+        streamingText=""
+        streamingThinking=""
+        thinkingActive={false}
+        turnThinkingSec={{}}
+        activeTools={[]}
+        queuedSteering={[]}
+        queuedFollowUp={[]}
+        compacting={false}
+        searchOpen={false}
+        composerRefs={[]}
+        externalDraft={null}
+        collapseThinkingDefault={true}
+        onSyncDraft={vi.fn()}
+        onRemoveRef={vi.fn()}
+        onSend={vi.fn()}
+        onSteer={vi.fn()}
+        onFollowUp={vi.fn()}
+        onAbort={vi.fn()}
+        onRetry={vi.fn()}
+        onCompact={vi.fn()}
+        onToggleSearch={vi.fn()}
+        onTakeover={vi.fn()}
+        onSelectModel={vi.fn()}
+        onSelectThinking={vi.fn()}
+        onToggleChecks={vi.fn()}
+        onReloadModels={vi.fn()}
+        onManageProviders={vi.fn()}
+        onOpenRight={vi.fn()}
+        onOpenHostModal={vi.fn()}
+        onForkSession={onForkSession}
+        onUIResponse={vi.fn()}
+        onWorkflowAction={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Active in upi CLI — read-only (live updates via fsnotify)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Take over' })).toBeInTheDocument();
+  });
+
+  it('renders worktree-fork-handoff divider pill for both tagged Custom and flat messages', () => {
+    const session = makeSession({
+      messages: [
+        { role: 'user', content: 'First prompt' },
+        { role: 'assistant', content: [{ type: 'text', text: 'First reply' }] },
+        {
+          Custom: {
+            role: 'custom',
+            customType: 'worktree-fork-handoff',
+            content: '[Automatic microPi-Desktop notice: forked]',
+            details: { sourceBranch: 'main', targetBranch: 'wt/custom-tagged' },
+          },
+        },
+        { role: 'user', content: 'Second prompt' },
+        {
+          role: 'custom',
+          customType: 'worktree-fork-handoff',
+          content: '[Automatic microPi-Desktop notice: forked again]',
+          details: { sourceBranch: 'wt/custom-tagged', targetBranch: 'wt/flat-msg' },
+        },
+      ],
+    });
+
+    renderChat(session);
+
+    expect(screen.getByText('Forked to wt/custom-tagged')).toBeInTheDocument();
+    expect(screen.getByText('Forked to wt/flat-msg')).toBeInTheDocument();
+    expect(screen.queryByText(/Automatic microPi-Desktop notice/)).not.toBeInTheDocument();
+  });
+});

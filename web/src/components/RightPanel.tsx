@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { CONFIRM_BYPASS_HINT, shiftBypassesConfirm } from '../lib/confirm';
 import { escapeHtml, highlightLineByPath } from '../lib/highlight';
 import { renderMarkdown } from '../lib/markdown';
@@ -64,8 +64,15 @@ interface RightPanelProps {
   onSelectTab: (tab: RightTab) => void;
   onResizeWidth?: (px: number) => void;
   onClose: () => void;
+  sessionRunning?: boolean;
+  cwdMissing?: boolean;
   onRefreshDiff: () => void;
-  onMergeWorktree?: (workspaceId: string, wtPath: string) => Promise<void>;
+  onMergeWorktree?: (
+    workspaceId: string,
+    wtPath: string,
+    opts?: { squash?: boolean; deleteWorktree?: boolean; deleteBranch?: boolean; forceDelete?: boolean },
+  ) => Promise<void>;
+  onWorktreesChanged?: () => void | Promise<void>;
   onInsertRef: (ref: string) => void;
   onKillJob: (jobId: string) => void;
   onMessageJob: (jobId: string, text: string) => Promise<void>;
@@ -232,9 +239,12 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   selectedFile,
   onSelectTab,
   onResizeWidth,
+  sessionRunning = false,
+  cwdMissing = false,
   onClose,
   onRefreshDiff,
   onMergeWorktree,
+  onWorktreesChanged,
   onInsertRef,
   onKillJob,
   onMessageJob,
@@ -255,6 +265,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranchSummary[]>([]);
   const [newBranchName, setNewBranchName] = useState('');
+  const [mergeMenuOpen, setMergeMenuOpen] = useState(false);
+  const [mergeDeleteBranch, setMergeDeleteBranch] = useState(false);
+  const [mergeDirtyCount, setMergeDirtyCount] = useState<number | null>(null);
 
   // Files & multi-tab editor state
   const [treePath, setTreePath] = useState('');
@@ -323,7 +336,29 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     setSearchHits(null);
     setLogOpen(false);
     setBranchMenuOpen(false);
+    setMergeMenuOpen(false);
+    setMergeDeleteBranch(false);
+    setMergeDirtyCount(null);
   }, [workspaceId, worktreePath]);
+
+  useEffect(() => {
+    if (sessionRunning || cwdMissing) {
+      setBranchMenuOpen(false);
+    }
+  }, [sessionRunning, cwdMissing]);
+
+  useEffect(() => {
+    if (!branchMenuOpen && !mergeMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setBranchMenuOpen(false);
+        setMergeMenuOpen(false);
+        setMergeDirtyCount(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [branchMenuOpen, mergeMenuOpen]);
 
   useEffect(() => {
     setConfirmDiscardPath(null);
@@ -572,13 +607,14 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
   const runCheckout = async (targetBranch: string, create = false) => {
     const clean = targetBranch.trim();
-    if (!workspaceId || !clean || gitBusy) return;
+    if (!workspaceId || !clean || gitBusy || sessionRunning || cwdMissing) return;
     setGitBusy(true);
     try {
       const res = await api.gitCheckout(workspaceId, clean, create, worktreePath);
       setBranchMenuOpen(false);
       setNewBranchName('');
       onRefreshDiff();
+      void onWorktreesChanged?.();
       onToast(create ? `Created & switched to ${res.branch}` : `Switched to ${res.branch}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Checkout failed', 'error');
@@ -587,11 +623,24 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
     }
   };
 
-  const runMerge = async () => {
+  const runMerge = async (opts: {
+    squash?: boolean;
+    deleteWorktree?: boolean;
+    deleteBranch?: boolean;
+    forceDelete?: boolean;
+  }) => {
     if (!workspaceId || !worktreePath || !onMergeWorktree || gitBusy) return;
     setGitBusy(true);
     try {
-      await onMergeWorktree(workspaceId, worktreePath);
+      await onMergeWorktree(workspaceId, worktreePath, opts);
+      setMergeMenuOpen(false);
+      setMergeDirtyCount(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.data?.code === 'worktree_dirty') {
+        setMergeDirtyCount(typeof err.data.dirtyCount === 'number' ? err.data.dirtyCount : 1);
+      } else {
+        onToast(err instanceof Error ? err.message : 'Merge failed', 'error');
+      }
     } finally {
       setGitBusy(false);
     }
@@ -1208,7 +1257,7 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
 
             {workspaceId && isGitRepo && (
               <div className={styles.gitFooterBar}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="dsh-chip"
@@ -1232,85 +1281,198 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                     <span>Log</span>
                   </button>
                   {worktreePath && onMergeWorktree && (
-                    <button
-                      type="button"
-                      className="dsh-chip"
-                      style={{ height: 23, fontSize: 11.5, color: 'var(--accent)' }}
-                      disabled={gitBusy}
-                      title="Merge worktree branch into base repository"
-                      onClick={() => void runMerge()}
-                    >
-                      <MergeIcon size={11.5} />
-                      <span>Merge worktree</span>
-                    </button>
-                  )}
-                </div>
-                <div className={styles.branchAnchor}>
-                  <button
-                    type="button"
-                    className="dsh-chip mono"
-                    data-on={String(branchMenuOpen)}
-                    style={{ height: 23, fontSize: 11, maxWidth: 160 }}
-                    title="Switch or create Git branch"
-                    onClick={() => setBranchMenuOpen((v) => !v)}
-                  >
-                    <GitBranchIcon size={11} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {branch || (worktreePath ? 'Worktree' : 'Branch')}
-                    </span>
-                  </button>
-                  {branchMenuOpen && (
-                    <div className={styles.branchMenu}>
-                      <div className={`${styles.branchList} dsh-scroll`}>
-                        {branches.length === 0 ? (
-                          <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--ink-tertiary)' }}>
-                            No branches found
-                          </div>
-                        ) : (
-                          branches.map((b) => (
-                            <button
-                              key={b.name}
-                              type="button"
-                              className={styles.branchItem}
-                              data-current={String(b.current)}
-                              disabled={gitBusy || b.current}
-                              onClick={() => void runCheckout(b.name, false)}
-                            >
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {b.name}
-                              </span>
-                              {b.current && <CheckIcon size={11.5} />}
-                            </button>
-                          ))
-                        )}
-                      </div>
-                      <div className={styles.branchCreateRow}>
-                        <input
-                          type="text"
-                          className="dsh-input mono"
-                          style={{ flex: 1, height: 24, fontSize: 11 }}
-                          placeholder="New branch…"
-                          value={newBranchName}
-                          onChange={(e) => setNewBranchName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && newBranchName.trim()) {
-                              void runCheckout(newBranchName, true);
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="dsh-primary-btn"
-                          style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                          disabled={gitBusy || !newBranchName.trim()}
-                          onClick={() => void runCheckout(newBranchName, true)}
-                        >
-                          Create
-                        </button>
-                      </div>
+                    <div className={styles.mergeAnchor}>
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        data-on={String(mergeMenuOpen)}
+                        style={{ height: 23, fontSize: 11.5, color: 'var(--accent)' }}
+                        disabled={gitBusy || cwdMissing}
+                        title="Merge worktree branch into base repository"
+                        onClick={() => {
+                          setBranchMenuOpen(false);
+                          setMergeDirtyCount(null);
+                          setMergeMenuOpen((v) => !v);
+                        }}
+                      >
+                        <MergeIcon size={11.5} />
+                        <span>Merge worktree</span>
+                      </button>
+                      {mergeMenuOpen && (
+                        <div className={styles.mergeMenu} role="dialog" aria-label="Merge worktree options">
+                          {mergeDirtyCount !== null ? (
+                            <div className={styles.mergeDirtyWarn}>
+                              <div className={styles.mergeDirtyText}>
+                                {mergeDirtyCount} uncommitted {mergeDirtyCount === 1 ? 'change' : 'changes'} — Force merge &amp; delete?
+                              </div>
+                              <label className={styles.mergeCheckboxRow}>
+                                <input
+                                  type="checkbox"
+                                  checked={mergeDeleteBranch}
+                                  disabled={gitBusy}
+                                  onChange={(e) => setMergeDeleteBranch(e.target.checked)}
+                                />
+                                <span>Delete local branch</span>
+                              </label>
+                              <div className={styles.mergeDirtyActions}>
+                                <button
+                                  type="button"
+                                  className="dsh-primary-btn"
+                                  style={{ height: 24, fontSize: 11, padding: '0 8px', background: 'var(--red)' }}
+                                  disabled={gitBusy}
+                                  onClick={() =>
+                                    void runMerge({
+                                      deleteWorktree: true,
+                                      deleteBranch: mergeDeleteBranch,
+                                      forceDelete: true,
+                                    })
+                                  }
+                                >
+                                  Force merge &amp; delete
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dsh-chip"
+                                  style={{ height: 24, fontSize: 11 }}
+                                  disabled={gitBusy}
+                                  onClick={() => setMergeDirtyCount(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className={styles.mergeActionItem}
+                                disabled={gitBusy}
+                                onClick={() => void runMerge({ deleteWorktree: false })}
+                              >
+                                Merge (keep worktree)
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.mergeActionItem} ${styles.mergeActionDanger}`}
+                                disabled={gitBusy}
+                                title={`Merge and remove worktree · ${CONFIRM_BYPASS_HINT}`}
+                                onClick={(e) =>
+                                  void runMerge({
+                                    deleteWorktree: true,
+                                    deleteBranch: mergeDeleteBranch,
+                                    forceDelete: shiftBypassesConfirm(e),
+                                  })
+                                }
+                              >
+                                Merge &amp; delete worktree
+                              </button>
+                              <label className={styles.mergeCheckboxRow}>
+                                <input
+                                  type="checkbox"
+                                  checked={mergeDeleteBranch}
+                                  onChange={(e) => setMergeDeleteBranch(e.target.checked)}
+                                />
+                                <span>Delete local branch</span>
+                              </label>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
+                {(() => {
+                  const branchSwitchDisabled = Boolean(gitBusy || sessionRunning || cwdMissing);
+                  return (
+                    <div className={styles.branchAnchor}>
+                      <button
+                        type="button"
+                        className="dsh-chip mono"
+                        data-on={String(branchMenuOpen)}
+                        disabled={branchSwitchDisabled}
+                        style={{ height: 23, fontSize: 11, maxWidth: 160 }}
+                        title={
+                          sessionRunning
+                            ? 'Cannot switch branch while a session is running'
+                            : cwdMissing
+                              ? 'Working directory no longer exists'
+                              : 'Switch or create Git branch'
+                        }
+                        onClick={() => {
+                          setMergeMenuOpen(false);
+                          setMergeDirtyCount(null);
+                          setBranchMenuOpen((v) => !v);
+                        }}
+                      >
+                        <GitBranchIcon size={11} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {branch || (worktreePath ? 'Worktree' : 'Branch')}
+                        </span>
+                      </button>
+                      {branchMenuOpen && (
+                        <div className={styles.branchMenu}>
+                          <div className={`${styles.branchList} dsh-scroll`}>
+                            {branches.length === 0 ? (
+                              <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                No branches found
+                              </div>
+                            ) : (
+                              branches.map((b) => {
+                                const inOtherWorktree = Boolean(b.checkedOutWorktree);
+                                return (
+                                  <button
+                                    key={b.name}
+                                    type="button"
+                                    className={styles.branchItem}
+                                    data-current={String(b.current)}
+                                    data-in-worktree={String(inOtherWorktree)}
+                                    disabled={branchSwitchDisabled || b.current || inOtherWorktree}
+                                    title={inOtherWorktree ? `Checked out in ${b.checkedOutWorktree}` : undefined}
+                                    onClick={() => void runCheckout(b.name, false)}
+                                  >
+                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {b.name}
+                                    </span>
+                                    {b.current ? (
+                                      <CheckIcon size={11.5} />
+                                    ) : inOtherWorktree ? (
+                                      <span className={styles.branchWorktreeTag}>in worktree</span>
+                                    ) : null}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                          <div className={styles.branchCreateRow}>
+                            <input
+                              type="text"
+                              className="dsh-input mono"
+                              style={{ flex: 1, height: 24, fontSize: 11 }}
+                              placeholder="New branch…"
+                              disabled={branchSwitchDisabled}
+                              value={newBranchName}
+                              onChange={(e) => setNewBranchName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && newBranchName.trim() && !branchSwitchDisabled) {
+                                  void runCheckout(newBranchName, true);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="dsh-primary-btn"
+                              style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                              disabled={branchSwitchDisabled || !newBranchName.trim()}
+                              onClick={() => void runCheckout(newBranchName, true)}
+                            >
+                              Create
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </>

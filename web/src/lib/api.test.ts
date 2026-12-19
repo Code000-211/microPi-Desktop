@@ -130,6 +130,26 @@ describe('initialConnection', () => {
       hostLabel: 'Local',
     });
   });
+
+  it('handles missing or non-functional localStorage gracefully on import and setConnection', async () => {
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        return {} as Storage;
+      },
+    });
+    try {
+      const mod = await loadFreshApi();
+      expect(mod.getConnection()).toEqual({ baseUrl: '', token: '', hostLabel: 'Local' });
+      expect(() => mod.setConnection({ baseUrl: 'http://127.0.0.1:7000', token: 't1' })).not.toThrow();
+      expect(() => mod.setConnection({ baseUrl: '' })).not.toThrow();
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, 'localStorage', origDesc);
+      }
+    }
+  });
 });
 
 describe('setConnection, getConnection, and getLocalConnection', () => {
@@ -403,6 +423,106 @@ describe('api methods and localConn routing', () => {
     );
     expect(fetchMock.mock.calls[6]?.[0]).toBe(
       'http://127.0.0.1:7777/api/settings?scope=project&cwd=%2Frepo',
+    );
+  });
+});
+
+describe('normPath', () => {
+  it('strips trailing slashes, trims whitespace, and preserves root slash', async () => {
+    const { normPath } = await loadFreshApi();
+    expect(normPath(undefined)).toBe('');
+    expect(normPath('')).toBe('');
+    expect(normPath('   ')).toBe('');
+    expect(normPath('/')).toBe('/');
+    expect(normPath('///')).toBe('/');
+    expect(normPath('/tmp/wt/')).toBe('/tmp/wt');
+    expect(normPath('  /tmp/wt///  ')).toBe('/tmp/wt');
+    expect(normPath('rel/path/')).toBe('rel/path');
+  });
+});
+
+describe('worktree and fork API helpers', () => {
+  it('preserves structured ApiError data fields like code, dirtyCount, and conflicts', async () => {
+    const mod = await loadFreshApi();
+    mod.setConnection({ baseUrl: 'http://127.0.0.1:7777', token: 'tok' });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse(
+        { error: 'worktree has uncommitted changes', code: 'worktree_dirty', dirtyCount: 3 },
+        409,
+      ),
+    );
+
+    try {
+      await mod.api.removeWorktree('ws1', '/tmp/wt');
+      expect.unreachable('expected ApiError');
+    } catch (err) {
+      expect(err).toBeInstanceOf(mod.ApiError);
+      if (err instanceof mod.ApiError) {
+        expect(err.status).toBe(409);
+        expect(err.data?.code).toBe('worktree_dirty');
+        expect(err.data?.dirtyCount).toBe(3);
+      }
+    }
+  });
+
+  it('supports refresh flag on listWorkspaces', async () => {
+    const mod = await loadFreshApi();
+    mod.setConnection({ baseUrl: 'http://127.0.0.1:7777', token: 'tok' });
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(jsonResponse({ workspaces: [], worktrees: [], worktreeTombstones: [] })));
+
+    await mod.api.listWorkspaces();
+    await mod.api.listWorkspaces(true);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7777/api/workspaces');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:7777/api/workspaces?refresh=1');
+  });
+
+  it('supports opts object and boolean force on removeWorktree', async () => {
+    const mod = await loadFreshApi();
+    mod.setConnection({ baseUrl: 'http://127.0.0.1:7777', token: 'tok' });
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(jsonResponse({ removed: true })));
+
+    await mod.api.removeWorktree('ws1', '/tmp/wt', true);
+    await mod.api.removeWorktree('ws1', '/tmp/wt', { force: true, deleteBranch: true });
+    await mod.api.removeWorktree('ws1', '/tmp/wt', { deleteBranch: false });
+
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe('{"path":"/tmp/wt","force":true}');
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe('{"path":"/tmp/wt","force":true,"deleteBranch":true}');
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe('{"path":"/tmp/wt","force":false}');
+  });
+
+  it('passes deleteBranch and forceDelete in gitMerge and calls forkSession endpoint', async () => {
+    const mod = await loadFreshApi();
+    mod.setConnection({ baseUrl: 'http://127.0.0.1:7777', token: 'tok' });
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(jsonResponse({})));
+
+    await mod.api.gitMerge('ws 1', {
+      worktreePath: '/tmp/wt',
+      deleteWorktree: true,
+      deleteBranch: true,
+      forceDelete: true,
+    });
+    await mod.api.forkSession('sess/1', {
+      createWorktree: { workspaceId: 'ws1', branch: 'wt/feat', baseBranch: 'main' },
+      uncommittedMode: 'copy',
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7777/api/workspaces/ws%201/git/merge');
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
+      '{"worktreePath":"/tmp/wt","deleteWorktree":true,"deleteBranch":true,"forceDelete":true}',
+    );
+
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('http://127.0.0.1:7777/api/sessions/sess%2F1/fork');
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
+      '{"createWorktree":{"workspaceId":"ws1","branch":"wt/feat","baseBranch":"main"},"uncommittedMode":"copy"}',
     );
   });
 });

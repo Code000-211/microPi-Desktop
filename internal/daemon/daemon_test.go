@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -3567,5 +3568,1413 @@ func TestWSPriorityChannelAndAutoApprove(t *testing.T) {
 	}
 	if !ui.Snapshot().AutoApprove {
 		t.Fatalf("expected UISnapshot.AutoApprove = true")
+	}
+}
+
+func TestWorktreesListTreeCheckoutBranchesAndGuards(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	repo := initTestGitRepo(t, true)
+	unbornRepo := initTestGitRepo(t, false)
+
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+
+	// Register unborn and normal workspaces.
+	var wsUnborn Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": unbornRepo}), &wsUnborn)
+
+	var ws Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": repo}), &ws)
+
+	// Unborn repo worktree creation must return 400.
+	unbornWT := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+wsUnborn.ID+"/worktrees", "tok", map[string]string{"branch": "feat/nope"})
+	if unbornWT.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST worktree on unborn repo = %d, want 400", unbornWT.StatusCode)
+	}
+	_ = unbornWT.Body.Close()
+
+	// Invalid branch / baseBranch ref rejected with 400.
+	for _, body := range []map[string]string{
+		{"branch": "--flag"},
+		{"branch": "feat/ok", "baseBranch": "bad..ref"},
+	} {
+		badRef := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", body)
+		if badRef.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST worktree invalid ref %v = %d, want 400", body, badRef.StatusCode)
+		}
+		_ = badRef.Body.Close()
+	}
+
+	// Create outside-repo worktree.
+	wtResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]string{"branch": "feat/outside-api"})
+	if wtResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(wtResp.Body)
+		_ = wtResp.Body.Close()
+		t.Fatalf("POST worktree = %d: %s", wtResp.StatusCode, string(raw))
+	}
+	var wt WorktreeLink
+	decodeJSON(t, wtResp, &wt)
+	expectedRoot := filepath.Join(base, ".micropi", "app", "worktrees")
+	if !isWithinRoot(expectedRoot, wt.Path) {
+		t.Fatalf("expected outside-repo worktree under %s, got %s", expectedRoot, wt.Path)
+	}
+	if statusOut := runTestGit(t, repo, "status", "--porcelain"); statusOut != "" {
+		t.Fatalf("expected main repo clean after outside-repo worktree creation, got %q", statusOut)
+	}
+
+	// Create legacy .wt worktree, external CLI worktree, and ephemeral subagent worktree.
+	legacyWT := filepath.Join(repo, ".wt", "legacy")
+	if err := os.MkdirAll(filepath.Dir(legacyWT), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "worktree", "add", "-b", "feat/legacy", legacyWT)
+
+	cliWT := filepath.Join(base, "cli-worktree")
+	runTestGit(t, repo, "worktree", "add", "-b", "feat/cli", cliWT)
+	cliLink := filepath.Join(base, "cli-worktree-symlink")
+	if err := os.Symlink(cliWT, cliLink); err != nil {
+		t.Fatal(err)
+	}
+
+	subWT := filepath.Join(base, "sub-wt")
+	runTestGit(t, repo, "worktree", "add", "-b", "wt/sub-worker", subWT)
+
+	// Main tree must exclude .wt and .git.
+	treeResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/tree", "tok", nil)
+	if treeResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /tree = %d", treeResp.StatusCode)
+	}
+	var treeOut struct {
+		Entries []FileNode `json:"entries"`
+	}
+	decodeJSON(t, treeResp, &treeOut)
+	for _, entry := range treeOut.Entries {
+		if entry.Name == ".wt" || entry.Name == ".git" {
+			t.Fatalf("expected %s excluded from workspace tree, got %+v", entry.Name, treeOut.Entries)
+		}
+	}
+
+	// GET /api/workspaces?refresh=1 returns live-reconciled worktrees (excluding wt/sub-*) + tombstones.
+	listResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces?refresh=1", "tok", nil)
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /workspaces?refresh=1 = %d", listResp.StatusCode)
+	}
+	var wsList struct {
+		Workspaces         []Workspace         `json:"workspaces"`
+		Worktrees          []WorktreeLink      `json:"worktrees"`
+		WorktreeTombstones []WorktreeTombstone `json:"worktreeTombstones"`
+	}
+	decodeJSON(t, listResp, &wsList)
+	if len(wsList.Worktrees) != 3 {
+		t.Fatalf("expected 3 reconciled worktrees (outside, legacy, cli), got %d: %+v", len(wsList.Worktrees), wsList.Worktrees)
+	}
+	if wsList.WorktreeTombstones == nil || len(wsList.WorktreeTombstones) != 0 {
+		t.Fatalf("expected empty non-nil tombstones, got %+v", wsList.WorktreeTombstones)
+	}
+
+	// resolveWorkspaceRoot accepts CLI worktree even via symlink path.
+	cliTreeResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/tree?worktree="+url.QueryEscape(cliLink), "tok", nil)
+	if cliTreeResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /tree?worktree=cliLink = %d, want 200", cliTreeResp.StatusCode)
+	}
+	_ = cliTreeResp.Body.Close()
+
+	// GET /git/branches populates checkedOutWorktree for branches checked out elsewhere.
+	brResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/git/branches", "tok", nil)
+	var brOut struct {
+		Current  string             `json:"current"`
+		Branches []GitBranchSummary `json:"branches"`
+	}
+	decodeJSON(t, brResp, &brOut)
+	checkedMap := map[string]string{}
+	for _, b := range brOut.Branches {
+		checkedMap[b.Name] = b.CheckedOutWorktree
+	}
+	if checkedMap["main"] != "" {
+		t.Fatalf("expected main checkedOutWorktree empty when inspecting main, got %q", checkedMap["main"])
+	}
+	if !pathsEqual(checkedMap["feat/cli"], cliWT) {
+		t.Fatalf("expected feat/cli checkedOutWorktree=%q, got %q", cliWT, checkedMap["feat/cli"])
+	}
+
+	// Inspecting branches in worktree reports main as checked out in ws.Path.
+	wtBrResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces/"+ws.ID+"/git/branches?worktree="+url.QueryEscape(cliWT), "tok", nil)
+	var wtBrOut struct {
+		Branches []GitBranchSummary `json:"branches"`
+	}
+	decodeJSON(t, wtBrResp, &wtBrOut)
+	wtChecked := map[string]string{}
+	for _, b := range wtBrOut.Branches {
+		wtChecked[b.Name] = b.CheckedOutWorktree
+	}
+	if !pathsEqual(wtChecked["main"], ws.Path) || wtChecked["feat/cli"] != "" {
+		t.Fatalf("unexpected worktree branch checkedOutWorktree map: %+v", wtChecked)
+	}
+
+	// Create session in worktree and session in main.
+	var mainSess, wtSess struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": ws.Path}), &mainSess)
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": wt.Path}), &wtSess)
+
+	// Mark main session running -> git checkout returns 409 session_running.
+	msMain, _ := srv.hub.Get(mainSess.ID)
+	msMain.mu.Lock()
+	msMain.running = true
+	msMain.mu.Unlock()
+
+	coBlocked := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/checkout", "tok", map[string]any{"branch": "feat/new-co", "create": true})
+	if coBlocked.StatusCode != http.StatusConflict {
+		t.Fatalf("POST git/checkout while running = %d, want 409", coBlocked.StatusCode)
+	}
+	var coErr map[string]any
+	decodeJSON(t, coBlocked, &coErr)
+	if coErr["code"] != "session_running" {
+		t.Fatalf("expected code=session_running, got %+v", coErr)
+	}
+	msMain.mu.Lock()
+	msMain.running = false
+	msMain.mu.Unlock()
+
+	// Running session in worktree blocks DELETE /worktrees with 409 session_running.
+	msWT, _ := srv.hub.Get(wtSess.ID)
+	msWT.mu.Lock()
+	msWT.running = true
+	msWT.mu.Unlock()
+	delRunning := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"path": wt.Path})
+	if delRunning.StatusCode != http.StatusConflict {
+		t.Fatalf("DELETE worktree while session running = %d, want 409", delRunning.StatusCode)
+	}
+	var delRunErr map[string]any
+	decodeJSON(t, delRunning, &delRunErr)
+	if delRunErr["code"] != "session_running" {
+		t.Fatalf("expected code=session_running, got %+v", delRunErr)
+	}
+	msWT.mu.Lock()
+	msWT.running = false
+	msWT.mu.Unlock()
+
+	// Dirty worktree without force returns 409 worktree_dirty + dirtyCount.
+	if err := os.WriteFile(filepath.Join(wt.Path, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	delDirty := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"path": wt.Path})
+	if delDirty.StatusCode != http.StatusConflict {
+		t.Fatalf("DELETE dirty worktree = %d, want 409", delDirty.StatusCode)
+	}
+	var dirtyOut map[string]any
+	decodeJSON(t, delDirty, &dirtyOut)
+	if dirtyOut["code"] != "worktree_dirty" || int(dirtyOut["dirtyCount"].(float64)) != 1 {
+		t.Fatalf("expected worktree_dirty with dirtyCount=1, got %+v", dirtyOut)
+	}
+
+	// Force delete + deleteBranch closes live session, archives ID, deletes branch, records tombstone.
+	delForce := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{
+		"path":         wt.Path,
+		"force":        true,
+		"deleteBranch": true,
+	})
+	if delForce.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(delForce.Body)
+		_ = delForce.Body.Close()
+		t.Fatalf("DELETE force worktree = %d: %s", delForce.StatusCode, string(raw))
+	}
+	var delRes struct {
+		Removed            bool     `json:"removed"`
+		ArchivedSessionIDs []string `json:"archivedSessionIds"`
+		BranchDeleted      bool     `json:"branchDeleted"`
+	}
+	decodeJSON(t, delForce, &delRes)
+	if !delRes.Removed || !delRes.BranchDeleted || len(delRes.ArchivedSessionIDs) != 1 || delRes.ArchivedSessionIDs[0] != wtSess.ID {
+		t.Fatalf("unexpected force delete response: %+v", delRes)
+	}
+	if _, stillOpen := srv.hub.Get(wtSess.ID); stillOpen {
+		t.Fatalf("expected session %s closed in hub after worktree removal", wtSess.ID)
+	}
+	_, archivedFlags := srv.state.SessionFlags()
+	if !archivedFlags[wtSess.ID] {
+		t.Fatalf("expected session %s marked archived in state", wtSess.ID)
+	}
+
+	// Tombstone appears in GET /api/workspaces.
+	afterListResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces?refresh=1", "tok", nil)
+	decodeJSON(t, afterListResp, &wsList)
+	if len(wsList.WorktreeTombstones) != 1 || wsList.WorktreeTombstones[0].Branch != "feat/outside-api" {
+		t.Fatalf("expected tombstone for feat/outside-api, got %+v", wsList.WorktreeTombstones)
+	}
+
+	// Prunable worktree (deleted manually on disk) can still be removed via git worktree prune.
+	if err := os.RemoveAll(legacyWT); err != nil {
+		t.Fatal(err)
+	}
+	delPrunable := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"path": legacyWT})
+	if delPrunable.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(delPrunable.Body)
+		_ = delPrunable.Body.Close()
+		t.Fatalf("DELETE prunable worktree = %d: %s", delPrunable.StatusCode, string(raw))
+	}
+	_ = delPrunable.Body.Close()
+}
+
+func TestWorkspaceGitMergeGuardsLiveBranchAndErrors(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	repo := initTestGitRepo(t, true)
+
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	var ws Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": repo}), &ws)
+
+	// Create worktree on feat/orig, then switch inside it to feat/live-renamed with a new commit.
+	var wt WorktreeLink
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]string{"branch": "feat/orig"}), &wt)
+	runTestGit(t, wt.Path, "checkout", "-b", "feat/live-renamed")
+	if err := os.WriteFile(filepath.Join(wt.Path, "feature.txt"), []byte("from live branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, wt.Path, "add", "feature.txt")
+	runTestGit(t, wt.Path, "commit", "-m", "add feature")
+
+	// Detached HEAD worktree merge must be rejected with 400.
+	runTestGit(t, wt.Path, "checkout", "--detach", "HEAD")
+	detachedMerge := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{"worktreePath": wt.Path})
+	if detachedMerge.StatusCode != http.StatusBadRequest {
+		t.Fatalf("merge detached HEAD = %d, want 400", detachedMerge.StatusCode)
+	}
+	_ = detachedMerge.Body.Close()
+	runTestGit(t, wt.Path, "checkout", "feat/live-renamed")
+
+	// Create session in Main and a persisted session in Worktree to test streaming guards & auto-archive.
+	var mainSess, wtSess struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": ws.Path}), &mainSess)
+	wtSvcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: wt.Path, AgentDir: agentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtSM, err := coding.SessionManagerFor(wtSvcs, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wtSM.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("wt persisted msg"), Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wtSess.ID = wtSM.ID()
+	wtSvcs.Close()
+	_ = doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+wtSess.ID, "tok", nil).Body.Close()
+
+	msMain, _ := srv.hub.Get(mainSess.ID)
+	msMain.mu.Lock()
+	msMain.running = true
+	msMain.mu.Unlock()
+	mergeMainRunning := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{"worktreePath": wt.Path})
+	if mergeMainRunning.StatusCode != http.StatusConflict {
+		t.Fatalf("merge while main running = %d, want 409", mergeMainRunning.StatusCode)
+	}
+	var errPayload map[string]any
+	decodeJSON(t, mergeMainRunning, &errPayload)
+	if errPayload["code"] != "session_running" {
+		t.Fatalf("expected session_running, got %+v", errPayload)
+	}
+	msMain.mu.Lock()
+	msMain.running = false
+	msMain.mu.Unlock()
+
+	msWT, _ := srv.hub.Get(wtSess.ID)
+	msWT.mu.Lock()
+	msWT.running = true
+	msWT.mu.Unlock()
+	mergeWTRunning := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath":   wt.Path,
+		"deleteWorktree": true,
+	})
+	if mergeWTRunning.StatusCode != http.StatusConflict {
+		t.Fatalf("merge+delete while wt running = %d, want 409", mergeWTRunning.StatusCode)
+	}
+	decodeJSON(t, mergeWTRunning, &errPayload)
+	if errPayload["code"] != "session_running" {
+		t.Fatalf("expected session_running, got %+v", errPayload)
+	}
+	msWT.mu.Lock()
+	msWT.running = false
+	msWT.mu.Unlock()
+
+	// Dirty worktree with deleteWorktree=true & forceDelete=false -> 409 worktree_dirty.
+	if err := os.WriteFile(filepath.Join(wt.Path, "temp.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mergeDirty := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath":   wt.Path,
+		"deleteWorktree": true,
+	})
+	if mergeDirty.StatusCode != http.StatusConflict {
+		t.Fatalf("merge+delete dirty wt = %d, want 409", mergeDirty.StatusCode)
+	}
+	decodeJSON(t, mergeDirty, &errPayload)
+	if errPayload["code"] != "worktree_dirty" || int(errPayload["dirtyCount"].(float64)) != 1 {
+		t.Fatalf("expected worktree_dirty with dirtyCount=1, got %+v", errPayload)
+	}
+	_ = os.Remove(filepath.Join(wt.Path, "temp.txt"))
+
+	// Merge conflict -> 409 with code: "merge_conflict".
+	var conflictWT WorktreeLink
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]string{"branch": "feat/conflict"}), &conflictWT)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("main side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, repo, "add", "README.md")
+	runTestGit(t, repo, "commit", "-m", "main edit")
+	if err := os.WriteFile(filepath.Join(conflictWT.Path, "README.md"), []byte("wt side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, conflictWT.Path, "add", "README.md")
+	runTestGit(t, conflictWT.Path, "commit", "-m", "wt edit")
+
+	confResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{"worktreePath": conflictWT.Path})
+	if confResp.StatusCode != http.StatusConflict {
+		t.Fatalf("conflicting merge = %d, want 409", confResp.StatusCode)
+	}
+	var confOut struct {
+		Code      string   `json:"code"`
+		Conflicts []string `json:"conflicts"`
+	}
+	decodeJSON(t, confResp, &confOut)
+	if confOut.Code != "merge_conflict" || len(confOut.Conflicts) == 0 || confOut.Conflicts[0] != "README.md" {
+		t.Fatalf("unexpected conflict response: %+v", confOut)
+	}
+
+	// Non-swallowed delete error when worktree is locked (without forceDelete): merge succeeds, worktreeDeleted=false.
+	runTestGit(t, repo, "worktree", "lock", wt.Path)
+	lockedMerge := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath":   wt.Path,
+		"branch":         "feat/orig", // stale branch name; handler must resolve live feat/live-renamed
+		"deleteWorktree": true,
+		"deleteBranch":   true,
+	})
+	if lockedMerge.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(lockedMerge.Body)
+		_ = lockedMerge.Body.Close()
+		t.Fatalf("locked merge = %d: %s", lockedMerge.StatusCode, string(raw))
+	}
+	var lockedOut struct {
+		Merged              bool     `json:"merged"`
+		SourceBranch        string   `json:"sourceBranch"`
+		WorktreeDeleted     bool     `json:"worktreeDeleted"`
+		WorktreeRemoveError string   `json:"worktreeRemoveError"`
+		ArchivedSessionIDs  []string `json:"archivedSessionIds"`
+		BranchDeleted       bool     `json:"branchDeleted"`
+	}
+	decodeJSON(t, lockedMerge, &lockedOut)
+	if !lockedOut.Merged || lockedOut.SourceBranch != "feat/live-renamed" || lockedOut.WorktreeDeleted || lockedOut.WorktreeRemoveError == "" || lockedOut.BranchDeleted {
+		t.Fatalf("expected non-swallowed worktreeRemoveError on locked wt, got %+v", lockedOut)
+	}
+	if len(srv.state.Snapshot().WorktreeTombstones) != 0 {
+		t.Fatalf("expected no tombstone when worktree removal failed")
+	}
+
+	// Now unlock + merge (already merged -> fast-forward/noop) with deleteWorktree & deleteBranch.
+	runTestGit(t, repo, "worktree", "unlock", wt.Path)
+	okMerge := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath":   wt.Path,
+		"deleteWorktree": true,
+		"deleteBranch":   true,
+	})
+	if okMerge.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(okMerge.Body)
+		_ = okMerge.Body.Close()
+		t.Fatalf("merge+delete = %d: %s", okMerge.StatusCode, string(raw))
+	}
+	var okOut struct {
+		Merged             bool     `json:"merged"`
+		SourceBranch       string   `json:"sourceBranch"`
+		WorktreeDeleted    bool     `json:"worktreeDeleted"`
+		ArchivedSessionIDs []string `json:"archivedSessionIds"`
+		BranchDeleted      bool     `json:"branchDeleted"`
+	}
+	decodeJSON(t, okMerge, &okOut)
+	if !okOut.Merged || okOut.SourceBranch != "feat/live-renamed" || !okOut.WorktreeDeleted || !okOut.BranchDeleted || len(okOut.ArchivedSessionIDs) != 1 || okOut.ArchivedSessionIDs[0] != wtSess.ID {
+		t.Fatalf("unexpected successful merge+delete response: %+v", okOut)
+	}
+}
+
+func TestSessionCWDMissingVsCLILocked(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, "agent")
+
+	// 1. Create a persisted session whose CWD will be deleted.
+	missingDir := filepath.Join(base, "deleted-wt")
+	if err := os.MkdirAll(missingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      missingDir,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendSessionInfo("Old WT Session"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("hello before delete"), Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	missingSessID := sm.ID()
+	svcs.Close()
+
+	// 2. Create a CLI-locked session in an existing directory.
+	existingDir := filepath.Join(base, "existing-wt")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svcs2, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      existingDir,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm2, err := coding.SessionManagerFor(svcs2, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm2.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("cli active"), Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cliSessID, cliSessPath := sm2.ID(), sm2.Path()
+	svcs2.Close()
+
+	extLock := flock.New(LockPath(cliSessPath))
+	if locked, err := extLock.TryLock(); err != nil || !locked {
+		t.Fatalf("external lock failed: %v %v", locked, err)
+	}
+	defer func() { _ = extLock.Unlock() }()
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, Token: "tok"})
+
+	// Delete missingDir after server starts; also create an unflushed session whose dir gets deleted.
+	ephemeralDir := filepath.Join(base, "ephemeral-wt")
+	if err := os.MkdirAll(ephemeralDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var ephResp struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": ephemeralDir}), &ephResp)
+
+	if err := os.RemoveAll(missingDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(ephemeralDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open CLI-locked session so it is active in hub.
+	var cliDetail map[string]any
+	decodeJSON(t, doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+cliSessID, "tok", nil), &cliDetail)
+	if cliDetail["readOnly"] != true || cliDetail["cwdMissing"] != false || cliDetail["readOnlyReason"] != "cli_locked" {
+		t.Fatalf("unexpected CLI-locked detail: %+v", cliDetail)
+	}
+
+	// Open missing-CWD session -> readOnly=true, cwdMissing=true, readOnlyReason="cwd_missing".
+	var missingDetail map[string]any
+	decodeJSON(t, doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+missingSessID, "tok", nil), &missingDetail)
+	if missingDetail["readOnly"] != true || missingDetail["cwdMissing"] != true || missingDetail["readOnlyReason"] != "cwd_missing" {
+		t.Fatalf("unexpected missing-CWD detail: %+v", missingDetail)
+	}
+
+	// GET /api/sessions marks persisted missing-dir, unflushed missing-dir, and CLI-locked accurately.
+	var listPayload struct {
+		Sessions []SessionSummary `json:"sessions"`
+	}
+	decodeJSON(t, doReq(t, http.MethodGet, ts.URL+"/api/sessions", "tok", nil), &listPayload)
+	byID := map[string]SessionSummary{}
+	for _, s := range listPayload.Sessions {
+		byID[s.ID] = s
+	}
+	if !byID[missingSessID].CWDMissing || !byID[missingSessID].ReadOnly || byID[missingSessID].ReadOnlyReason != "cwd_missing" {
+		t.Fatalf("unexpected summary for missingSessID: %+v", byID[missingSessID])
+	}
+	if !byID[ephResp.ID].CWDMissing || !byID[ephResp.ID].ReadOnly || byID[ephResp.ID].ReadOnlyReason != "cwd_missing" {
+		t.Fatalf("unexpected summary for unflushed ephResp: %+v", byID[ephResp.ID])
+	}
+	if byID[cliSessID].CWDMissing || !byID[cliSessID].ReadOnly || byID[cliSessID].ReadOnlyReason != "cli_locked" {
+		t.Fatalf("unexpected summary for cliSessID: %+v", byID[cliSessID])
+	}
+
+	// Takeover on cwdMissing must return 400.
+	tkResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+missingSessID+"/takeover", "tok", nil)
+	if tkResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("takeover on cwdMissing = %d, want 400", tkResp.StatusCode)
+	}
+	_ = tkResp.Body.Close()
+
+	// Prompt on cwdMissing returns 423 code="cwd_missing"; prompt on cli_locked returns 423 code="cli_locked".
+	pMissing := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+missingSessID+"/prompt", "tok", map[string]string{"prompt": "hi"})
+	if pMissing.StatusCode != http.StatusLocked {
+		t.Fatalf("prompt on cwdMissing = %d, want 423", pMissing.StatusCode)
+	}
+	var pErr map[string]any
+	decodeJSON(t, pMissing, &pErr)
+	if pErr["code"] != "cwd_missing" {
+		t.Fatalf("expected code=cwd_missing, got %+v", pErr)
+	}
+
+	pCLI := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+cliSessID+"/prompt", "tok", map[string]string{"prompt": "hi"})
+	if pCLI.StatusCode != http.StatusLocked {
+		t.Fatalf("prompt on cli_locked = %d, want 423", pCLI.StatusCode)
+	}
+	decodeJSON(t, pCLI, &pErr)
+	if pErr["code"] != "cli_locked" {
+		t.Fatalf("expected code=cli_locked, got %+v", pErr)
+	}
+
+	// Rename is blocked on cli_locked (423) but allowed on cwdMissing (200).
+	renCLI := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+cliSessID+"/rename", "tok", map[string]string{"name": "nope"})
+	if renCLI.StatusCode != http.StatusLocked {
+		t.Fatalf("rename cli_locked = %d, want 423", renCLI.StatusCode)
+	}
+	_ = renCLI.Body.Close()
+
+	renMissing := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+missingSessID+"/rename", "tok", map[string]string{"name": "Renamed After Delete"})
+	if renMissing.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(renMissing.Body)
+		_ = renMissing.Body.Close()
+		t.Fatalf("rename cwdMissing = %d: %s", renMissing.StatusCode, string(raw))
+	}
+	var renOut map[string]string
+	decodeJSON(t, renMissing, &renOut)
+	if renOut["name"] != "Renamed After Delete" {
+		t.Fatalf("unexpected rename output: %+v", renOut)
+	}
+}
+
+func TestSessionForkEndpoint(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "auth.json"), []byte(`{"anthropic":{"type":"api_key","key":"sk-ant-test-key"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := initTestGitRepo(t, true)
+
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	var ws Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]string{"path": repo}), &ws)
+
+	// Helper to pick an available reasoning model from catalog.
+	var catalog struct {
+		Models []struct {
+			Provider  string `json:"provider"`
+			ID        string `json:"id"`
+			Available bool   `json:"available"`
+			Reasoning bool   `json:"reasoning"`
+		} `json:"models"`
+	}
+	decodeJSON(t, doReq(t, http.MethodGet, ts.URL+"/api/models", "tok", nil), &catalog)
+	var pickedProvider, pickedID string
+	for _, m := range catalog.Models {
+		if m.Available && m.Reasoning {
+			pickedProvider, pickedID = m.Provider, m.ID
+			break
+		}
+	}
+
+	// 1. Create persisted source session in Main with messages and name.
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: repo, AgentDir: agentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendSessionInfo("Auth Flow"); err != nil {
+		t.Fatal(err)
+	}
+	uID, err := sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("kept question"), Timestamp: time.Now().UnixMilli()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create an abandoned sibling branch before adding the kept assistant answer.
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		Assistant: &agent.AssistantMessage{Role: agent.RoleAssistant, Content: []ai.AssistantContentBlock{ai.TextContent{Text: "abandoned answer"}}, StopReason: ai.StopReasonStop, Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.Branch(uID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sm.AppendMessage(agent.AgentMessage{
+		Assistant: &agent.AssistantMessage{Role: agent.RoleAssistant, Content: []ai.AssistantContentBlock{ai.TextContent{Text: "kept answer"}}, StopReason: ai.StopReasonStop, Timestamp: time.Now().UnixMilli()},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srcID := sm.ID()
+	svcs.Close()
+
+	// Wait for background hydration after opening source session.
+	openResp := doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+srcID, "tok", nil)
+	if openResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET source session = %d", openResp.StatusCode)
+	}
+	_ = openResp.Body.Close()
+	srcMS, _ := srv.hub.Get(srcID)
+	if _, err := srcMS.waitHydrated(context.Background()); err != nil {
+		t.Fatalf("waitHydrated: %v", err)
+	}
+
+	// Validation rejections: "move", unknown mode, neither/both targets, copy without createWorktree.
+	for _, bad := range []map[string]any{
+		{"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/x"}, "uncommittedMode": "move"},
+		{"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/x"}, "uncommittedMode": "bogus"},
+		{"uncommittedMode": "clean"},
+		{"cwd": repo, "createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/x"}},
+		{"cwd": repo, "uncommittedMode": "copy"},
+	} {
+		r := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+srcID+"/fork", "tok", bad)
+		if r.StatusCode != http.StatusBadRequest {
+			raw, _ := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			t.Fatalf("expected 400 for %v, got %d: %s", bad, r.StatusCode, string(raw))
+		}
+		_ = r.Body.Close()
+	}
+
+	// Running session returns 409 session_running.
+	srcMS.mu.Lock()
+	srcMS.running = true
+	srcMS.mu.Unlock()
+	runFork := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+srcID+"/fork", "tok", map[string]any{
+		"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/blocked"},
+	})
+	if runFork.StatusCode != http.StatusConflict {
+		t.Fatalf("fork while running = %d, want 409", runFork.StatusCode)
+	}
+	var runErr map[string]any
+	decodeJSON(t, runFork, &runErr)
+	if runErr["code"] != "session_running" {
+		t.Fatalf("expected session_running, got %+v", runErr)
+	}
+	srcMS.mu.Lock()
+	srcMS.running = false
+	srcMS.mu.Unlock()
+
+	// Make uncommitted tracked + untracked edits in Main.
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("modified locally\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "scratch.txt"), []byte("untracked file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Clean fork into new worktree: active branch replayed (no abandoned branch), handoff appended, target clean.
+	cleanResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+srcID+"/fork", "tok", map[string]any{
+		"createWorktree":  map[string]any{"workspaceId": ws.ID, "branch": "feat/clean-fork"},
+		"uncommittedMode": "clean",
+	})
+	if cleanResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(cleanResp.Body)
+		_ = cleanResp.Body.Close()
+		t.Fatalf("clean fork = %d: %s", cleanResp.StatusCode, string(raw))
+	}
+	var cleanOut struct {
+		Session  map[string]any `json:"session"`
+		Worktree *WorktreeLink  `json:"worktree"`
+	}
+	decodeJSON(t, cleanResp, &cleanOut)
+	if cleanOut.Worktree == nil || !pathsEqual(cleanOut.Session["cwd"].(string), cleanOut.Worktree.Path) {
+		t.Fatalf("unexpected clean fork payload: %+v", cleanOut)
+	}
+	if cleanOut.Session["name"] != "Auth Flow (feat/clean-fork)" {
+		t.Fatalf("expected forked session name %q, got %v", "Auth Flow (feat/clean-fork)", cleanOut.Session["name"])
+	}
+	if _, statErr := os.Stat(filepath.Join(cleanOut.Worktree.Path, "scratch.txt")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("clean fork should not copy untracked scratch.txt")
+	}
+	rawCleanMsgs, _ := json.Marshal(cleanOut.Session["messages"])
+	cleanMsgsStr := string(rawCleanMsgs)
+	if !strings.Contains(cleanMsgsStr, "kept answer") || strings.Contains(cleanMsgsStr, "abandoned answer") {
+		t.Fatalf("expected only active branch replayed, got messages: %s", cleanMsgsStr)
+	}
+	if !strings.Contains(cleanMsgsStr, "worktree-fork-handoff") || !strings.Contains(cleanMsgsStr, "feat/clean-fork") {
+		t.Fatalf("expected worktree-fork-handoff message in forked session: %s", cleanMsgsStr)
+	}
+
+	// 3. Copy fork into new worktree: preserves source edits and copies tracked + untracked into target.
+	copyResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+srcID+"/fork", "tok", map[string]any{
+		"createWorktree":  map[string]any{"workspaceId": ws.ID, "branch": "feat/copy-fork"},
+		"uncommittedMode": "copy",
+	})
+	if copyResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(copyResp.Body)
+		_ = copyResp.Body.Close()
+		t.Fatalf("copy fork = %d: %s", copyResp.StatusCode, string(raw))
+	}
+	var copyOut struct {
+		Session  map[string]any `json:"session"`
+		Worktree *WorktreeLink  `json:"worktree"`
+	}
+	decodeJSON(t, copyResp, &copyOut)
+	gotReadme, err := os.ReadFile(filepath.Join(copyOut.Worktree.Path, "README.md"))
+	if err != nil || string(gotReadme) != "modified locally\n" {
+		t.Fatalf("copy fork README.md = %q (%v), want modified locally", string(gotReadme), err)
+	}
+	gotScratch, err := os.ReadFile(filepath.Join(copyOut.Worktree.Path, "scratch.txt"))
+	if err != nil || string(gotScratch) != "untracked file\n" {
+		t.Fatalf("copy fork scratch.txt = %q (%v), want untracked file", string(gotScratch), err)
+	}
+	// Source checkout remains untouched.
+	srcScratch, err := os.ReadFile(filepath.Join(repo, "scratch.txt"))
+	if err != nil || string(srcScratch) != "untracked file\n" {
+		t.Fatalf("source scratch.txt was unexpectedly altered: %v", err)
+	}
+
+	// 4. Empty / unflushed session fork preserves model, thinkingLevel, and name.
+	if pickedProvider != "" {
+		var emptySess struct {
+			ID string `json:"id"`
+		}
+		decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{
+			"cwd":           repo,
+			"provider":      pickedProvider,
+			"modelId":       pickedID,
+			"thinkingLevel": "low",
+		}), &emptySess)
+		_ = doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+emptySess.ID+"/rename", "tok", map[string]string{"name": "Empty Draft"}).Body.Close()
+
+		emptyFork := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+emptySess.ID+"/fork", "tok", map[string]any{
+			"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/empty-fork"},
+		})
+		if emptyFork.StatusCode != http.StatusCreated {
+			raw, _ := io.ReadAll(emptyFork.Body)
+			_ = emptyFork.Body.Close()
+			t.Fatalf("empty fork = %d: %s", emptyFork.StatusCode, string(raw))
+		}
+		var emptyOut struct {
+			Session struct {
+				Name          string `json:"name"`
+				ThinkingLevel string `json:"thinkingLevel"`
+				Model         *struct {
+					Provider string `json:"provider"`
+					ID       string `json:"id"`
+				} `json:"model"`
+			} `json:"session"`
+		}
+		decodeJSON(t, emptyFork, &emptyOut)
+		if emptyOut.Session.Name != "Empty Draft (feat/empty-fork)" || emptyOut.Session.ThinkingLevel != "low" || emptyOut.Session.Model == nil || emptyOut.Session.Model.ID != pickedID {
+			t.Fatalf("empty fork did not preserve metadata: %+v", emptyOut.Session)
+		}
+	}
+
+	// 5. Failed trailing turn skips worktree-fork-handoff notice.
+	svcsFail, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: repo, AgentDir: agentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	smFail, err := coding.SessionManagerFor(svcsFail, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = smFail.AppendMessage(agent.AgentMessage{User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("try this"), Timestamp: time.Now().UnixMilli()}})
+	_, _ = smFail.AppendMessage(agent.AgentMessage{Assistant: &agent.AssistantMessage{Role: agent.RoleAssistant, StopReason: ai.StopReasonError, ErrorMessage: "boom", Timestamp: time.Now().UnixMilli()}})
+	failID := smFail.ID()
+	svcsFail.Close()
+
+	_ = doReq(t, http.MethodGet, ts.URL+"/api/sessions/"+failID, "tok", nil).Body.Close()
+	failMS, _ := srv.hub.Get(failID)
+	_, _ = failMS.waitHydrated(context.Background())
+
+	failFork := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+failID+"/fork", "tok", map[string]any{
+		"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/fail-fork"},
+	})
+	if failFork.StatusCode != http.StatusCreated {
+		t.Fatalf("fail-turn fork = %d, want 201", failFork.StatusCode)
+	}
+	var failOut struct {
+		Session map[string]any `json:"session"`
+	}
+	decodeJSON(t, failFork, &failOut)
+	rawFailMsgs, _ := json.Marshal(failOut.Session["messages"])
+	if strings.Contains(string(rawFailMsgs), "worktree-fork-handoff") {
+		t.Fatalf("expected no worktree-fork-handoff after failed trailing turn, got %s", string(rawFailMsgs))
+	}
+
+	// 6. Legacy v1 session JSONL fork migrates cleanly via coding.LoadSessionFile.
+	sessSubDir := filepath.Dir(failMS.path)
+	v1Path := filepath.Join(sessSubDir, "2025-01-01T00-00-00-000Z_legacy-v1-id.jsonl")
+	v1Content := strings.Join([]string{
+		`{"type":"session","id":"legacy-v1-id","timestamp":"2025-01-01T00:00:00.000Z","cwd":` + string(mustJSONBytes(t, repo)) + `}`,
+		`{"type":"message","timestamp":"2025-01-01T00:00:01.000Z","message":{"role":"user","content":"v1 prompt","timestamp":1735689601000}}`,
+		`{"type":"message","timestamp":"2025-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"v1 reply"}],"stopReason":"stop","timestamp":1735689602000}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(v1Path, []byte(v1Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = doReq(t, http.MethodGet, ts.URL+"/api/sessions/legacy-v1-id", "tok", nil).Body.Close()
+	v1MS, _ := srv.hub.Get("legacy-v1-id")
+	_, _ = v1MS.waitHydrated(context.Background())
+	v1Fork := doReq(t, http.MethodPost, ts.URL+"/api/sessions/legacy-v1-id/fork", "tok", map[string]any{
+		"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/v1-fork"},
+	})
+	if v1Fork.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(v1Fork.Body)
+		_ = v1Fork.Body.Close()
+		t.Fatalf("v1 fork = %d: %s", v1Fork.StatusCode, string(raw))
+	}
+	var v1Out struct {
+		Session map[string]any `json:"session"`
+	}
+	decodeJSON(t, v1Fork, &v1Out)
+	rawV1Msgs, _ := json.Marshal(v1Out.Session["messages"])
+	if !strings.Contains(string(rawV1Msgs), "v1 reply") || !strings.Contains(string(rawV1Msgs), "worktree-fork-handoff") {
+		t.Fatalf("expected v1 messages + handoff in fork, got %s", string(rawV1Msgs))
+	}
+
+	// 7. Forking a cwdMissing session into Main succeeds cleanly (with copy rejected as 400).
+	svcsDead, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{CWD: cleanOut.Worktree.Path, AgentDir: agentDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	smDead, err := coding.SessionManagerFor(svcsDead, coding.SessionStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = smDead.AppendMessage(agent.AgentMessage{User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("before removal"), Timestamp: time.Now().UnixMilli()}})
+	deadID := smDead.ID()
+	svcsDead.Close()
+
+	_ = doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"path": cleanOut.Worktree.Path, "force": true}).Body.Close()
+
+	copyDead := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+deadID+"/fork", "tok", map[string]any{
+		"createWorktree":  map[string]any{"workspaceId": ws.ID, "branch": "feat/nope"},
+		"uncommittedMode": "copy",
+	})
+	if copyDead.StatusCode != http.StatusBadRequest {
+		t.Fatalf("copy fork on cwdMissing = %d, want 400", copyDead.StatusCode)
+	}
+	_ = copyDead.Body.Close()
+
+	reviveResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+deadID+"/fork", "tok", map[string]any{
+		"cwd": repo,
+	})
+	if reviveResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(reviveResp.Body)
+		_ = reviveResp.Body.Close()
+		t.Fatalf("fork cwdMissing into main = %d: %s", reviveResp.StatusCode, string(raw))
+	}
+	var reviveOut struct {
+		Session map[string]any `json:"session"`
+	}
+	decodeJSON(t, reviveResp, &reviveOut)
+	if reviveOut.Session["readOnly"] != false || reviveOut.Session["cwdMissing"] != false || !pathsEqual(reviveOut.Session["cwd"].(string), repo) {
+		t.Fatalf("unexpected revived session detail: %+v", reviveOut.Session)
+	}
+	rawReviveMsgs, _ := json.Marshal(reviveOut.Session["messages"])
+	if !strings.Contains(string(rawReviveMsgs), `"sourceBranch":"deleted"`) {
+		t.Fatalf("expected sourceBranch=deleted in handoff details, got %s", string(rawReviveMsgs))
+	}
+}
+
+func mustJSONBytes(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Regression test for BUG 1: POST /api/sessions/{id}/fork on a persisted session that has not
+// yet been opened/hydrated in SessionHub must succeed instead of rejecting with 409 "still hydrating".
+func TestForkUnopenedPersistedSessionDoesNot409(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	repo := initTestGitRepo(t, true)
+
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      repo,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		svcs.Close()
+		t.Fatal(err)
+	}
+	_, _ = sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("persisted prompt"), Timestamp: time.Now().UnixMilli()},
+	})
+	sessID := sm.ID()
+	svcs.Close()
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	wsResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo})
+	if wsResp.StatusCode != http.StatusCreated {
+		t.Fatalf("add workspace = %d", wsResp.StatusCode)
+	}
+	var ws Workspace
+	decodeJSON(t, wsResp, &ws)
+
+	forkResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+sessID+"/fork", "tok", map[string]any{
+		"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": "feat/unopened-fork"},
+	})
+	if forkResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(forkResp.Body)
+		_ = forkResp.Body.Close()
+		t.Fatalf("POST /api/sessions/%s/fork on unopened persisted session = %d, want 201: %s", sessID, forkResp.StatusCode, string(raw))
+	}
+	_ = forkResp.Body.Close()
+}
+
+// Regression test for BUG 2: concurrent worktree create/delete operations on the same workspace
+// must be serialized so Git's internal .git/worktrees/* scan does not fail with ENOENT on commondir.
+func TestConcurrentWorktreeCreateAndDeleteSameWorkspace(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	repo := initTestGitRepo(t, true)
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	wsResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo})
+	if wsResp.StatusCode != http.StatusCreated {
+		t.Fatalf("add workspace = %d", wsResp.StatusCode)
+	}
+	var ws Workspace
+	decodeJSON(t, wsResp, &ws)
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errCh := make(chan string, workers*3)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			cResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{
+				"branch": fmt.Sprintf("feat/conc-%d", idx),
+			})
+			if cResp.StatusCode != http.StatusCreated {
+				raw, _ := io.ReadAll(cResp.Body)
+				_ = cResp.Body.Close()
+				errCh <- fmt.Sprintf("create %d = %d: %s", idx, cResp.StatusCode, string(raw))
+				return
+			}
+			var wt WorktreeLink
+			_ = json.NewDecoder(cResp.Body).Decode(&wt)
+			_ = cResp.Body.Close()
+
+			// Also exercise concurrent refresh=1 reads during mutations.
+			rResp := doReq(t, http.MethodGet, ts.URL+"/api/workspaces?refresh=1", "tok", nil)
+			if rResp.StatusCode != http.StatusOK {
+				raw, _ := io.ReadAll(rResp.Body)
+				_ = rResp.Body.Close()
+				errCh <- fmt.Sprintf("list %d = %d: %s", idx, rResp.StatusCode, string(raw))
+			} else {
+				_ = rResp.Body.Close()
+			}
+
+			dResp := doReq(t, http.MethodDelete, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{
+				"path":         wt.Path,
+				"force":        true,
+				"deleteBranch": true,
+			})
+			if dResp.StatusCode != http.StatusOK {
+				raw, _ := io.ReadAll(dResp.Body)
+				_ = dResp.Body.Close()
+				errCh <- fmt.Sprintf("delete %d = %d: %s", idx, dResp.StatusCode, string(raw))
+				return
+			}
+			_ = dResp.Body.Close()
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+
+	var errs []string
+	for e := range errCh {
+		errs = append(errs, e)
+	}
+	if len(errs) > 0 {
+		t.Fatalf("concurrent worktree operations failed:\n%s", strings.Join(errs, "\n"))
+	}
+}
+
+// Regression test for BUG 3: GET /api/sessions?cwd=<symlink> must match persisted sessions
+// created with the canonical path (e.g., /home vs /var/home) even when not active in SessionHub.
+func TestSessionsListCWDFilterMatchesSymlinkedPersistedSession(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+
+	realHome := filepath.Join(base, "var", "home", "alice")
+	linkHome := filepath.Join(base, "home", "alice")
+	_ = os.MkdirAll(realHome, 0o755)
+	_ = os.MkdirAll(filepath.Dir(linkHome), 0o755)
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	realRepo := filepath.Join(realHome, "project")
+	linkRepo := filepath.Join(linkHome, "project")
+	_ = os.MkdirAll(realRepo, 0o755)
+	runTestGit(t, realRepo, "init", "-b", "main")
+	runTestGit(t, realRepo, "config", "user.name", "Test")
+	runTestGit(t, realRepo, "config", "user.email", "test@example.com")
+	_ = os.WriteFile(filepath.Join(realRepo, "a.txt"), []byte("a\n"), 0o644)
+	runTestGit(t, realRepo, "add", "a.txt")
+	runTestGit(t, realRepo, "commit", "-m", "init")
+
+	svcs, err := coding.CreateAgentSessionServices(coding.CreateAgentSessionServicesOptions{
+		CWD:      realRepo,
+		AgentDir: agentDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm, err := coding.SessionManagerFor(svcs, coding.SessionStartOptions{})
+	if err != nil {
+		svcs.Close()
+		t.Fatal(err)
+	}
+	_, _ = sm.AppendMessage(agent.AgentMessage{
+		User: &agent.UserMessage{Role: agent.RoleUser, Content: ai.UserText("hello"), Timestamp: time.Now().UnixMilli()},
+	})
+	sessID := sm.ID()
+	svcs.Close()
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	resp := doReq(t, http.MethodGet, ts.URL+"/api/sessions?cwd="+url.QueryEscape(linkRepo), "tok", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sessions?cwd=... = %d", resp.StatusCode)
+	}
+	var out struct {
+		Sessions []SessionSummary `json:"sessions"`
+	}
+	decodeJSON(t, resp, &out)
+	found := false
+	for _, s := range out.Sessions {
+		if s.ID == sessID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected persisted session %q when filtering by symlinked cwd %q, got %+v", sessID, linkRepo, out.Sessions)
+	}
+}
+
+// Regression test for BUG 4: POST /api/workspaces/{id}/git/merge with empty targetBranch when
+// the main repository is in detached HEAD state must reject with 400 rather than merging onto HEAD.
+func TestGitMergeRejectsDetachedHeadTargetBranch(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	repo := initTestGitRepo(t, true)
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	wsResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo})
+	var ws Workspace
+	decodeJSON(t, wsResp, &ws)
+
+	wtResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{
+		"branch": "feat/merge-src",
+	})
+	var wt WorktreeLink
+	decodeJSON(t, wtResp, &wt)
+
+	_ = os.WriteFile(filepath.Join(wt.Path, "feat.txt"), []byte("feat\n"), 0o644)
+	runTestGit(t, wt.Path, "add", "feat.txt")
+	runTestGit(t, wt.Path, "commit", "-m", "feat commit")
+
+	runTestGit(t, repo, "checkout", "--detach", "HEAD")
+
+	mergeResp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/git/merge", "tok", map[string]any{
+		"worktreePath": wt.Path,
+	})
+	raw, _ := io.ReadAll(mergeResp.Body)
+	_ = mergeResp.Body.Close()
+	if mergeResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("merge into detached HEAD target = %d, want 400: %s", mergeResp.StatusCode, string(raw))
+	}
+}
+
+// Regression test for BUG 5: rapid/concurrent blank-branch worktree creations within the same
+// second must disambiguate branch names cleanly instead of failing on ref collision.
+func TestBlankBranchWorktreeCreateAndForkDisambiguates(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	repo := initTestGitRepo(t, true)
+
+	_, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	var ws Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo}), &ws)
+
+	const count = 3
+	var wg sync.WaitGroup
+	branches := make(chan string, count)
+	errCh := make(chan string, count)
+	for range count {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp := doReq(t, http.MethodPost, ts.URL+"/api/workspaces/"+ws.ID+"/worktrees", "tok", map[string]any{"branch": ""})
+			if resp.StatusCode != http.StatusCreated {
+				raw, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				errCh <- fmt.Sprintf("create blank = %d: %s", resp.StatusCode, string(raw))
+				return
+			}
+			var wt WorktreeLink
+			_ = json.NewDecoder(resp.Body).Decode(&wt)
+			_ = resp.Body.Close()
+			branches <- wt.Branch
+		}()
+	}
+	wg.Wait()
+	close(branches)
+	close(errCh)
+
+	for e := range errCh {
+		t.Fatal(e)
+	}
+	seen := map[string]bool{}
+	for b := range branches {
+		if !strings.HasPrefix(b, "wt/") {
+			t.Fatalf("expected generated wt/* branch, got %q", b)
+		}
+		if seen[b] {
+			t.Fatalf("duplicate generated branch %q", b)
+		}
+		seen[b] = true
+	}
+	if len(seen) != count {
+		t.Fatalf("expected %d unique branches, got %d", count, len(seen))
+	}
+
+	// Also verify blank branch in fork disambiguates against existing branch.
+	var sess struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]string{"cwd": repo}), &sess)
+	for i := range 2 {
+		fResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+sess.ID+"/fork", "tok", map[string]any{
+			"createWorktree": map[string]any{"workspaceId": ws.ID, "branch": ""},
+		})
+		if fResp.StatusCode != http.StatusCreated {
+			raw, _ := io.ReadAll(fResp.Body)
+			_ = fResp.Body.Close()
+			t.Fatalf("fork #%d with blank branch = %d: %s", i, fResp.StatusCode, string(raw))
+		}
+		_ = fResp.Body.Close()
+	}
+}
+
+// TestSessionForkAgentWireContextAndToolExecution verifies end-to-end against a mock
+// OpenAI-compatible LLM server what the agent actually receives over the wire after
+// POST /api/sessions/{id}/fork:
+//  1. Updated system prompt section carries the new worktree CWD and branch (not stale Main).
+//  2. Enriched worktree-fork-handoff notice explains old->new CWD/branch, copied-changes state,
+//     fresh shell state, and warns against editing files under the previous checkout.
+//  3. Real bash tool execution inside the forked session runs in the new worktree CWD, on the
+//     new branch, and sees copied uncommitted files while Main remains untouched.
+func TestSessionForkAgentWireContextAndToolExecution(t *testing.T) {
+	base := t.TempDir()
+	agentDir := filepath.Join(base, ".micropi", "agent")
+	statePath := filepath.Join(base, ".micropi", "app", "state.json")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo := initTestGitRepo(t, true)
+	if err := os.WriteFile(filepath.Join(repo, "notes.txt"), []byte("copied-uncommitted-payload\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	type wireReq struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	var (
+		mu       sync.Mutex
+		captured []wireReq
+		callNum  int
+	)
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var req wireReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		callNum++
+		n := callNum
+		captured = append(captured, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeChunk := func(payload string) {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+
+		switch n {
+		case 1:
+			// Turn 1 in Main repo.
+			writeChunk(`{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Planned on main."},"finish_reason":null}]}`)
+			writeChunk(`{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		case 2:
+			// Turn 2a in forked worktree: invoke bash to inspect pwd, branch, and copied file.
+			writeChunk(`{"id":"c2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_wt_check","type":"function","function":{"name":"bash","arguments":"{\"command\":\"pwd && git branch --show-current && cat notes.txt\"}"}}]},"finish_reason":null}]}`)
+			writeChunk(`{"id":"c2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`)
+		default:
+			// Turn 2b after tool result.
+			writeChunk(`{"id":"c3","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Verified in new worktree."},"finish_reason":null}]}`)
+			writeChunk(`{"id":"c3","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer mockLLM.Close()
+
+	modelsJSON := fmt.Sprintf(`{
+  "providers": {
+    "mocklocal": {
+      "baseUrl": %q,
+      "api": "openai-completions",
+      "apiKey": "mock-key",
+      "models": [
+        {"id": "mock-coder", "name": "Mock Coder", "reasoning": false, "contextWindow": 128000, "maxTokens": 4096}
+      ]
+    }
+  }
+}`, mockLLM.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ts := newTestServer(t, Options{AgentDir: agentDir, StatePath: statePath, Token: "tok"})
+	var ws Workspace
+	decodeJSON(t, doReq(t, http.MethodPost, ts.URL+"/api/workspaces", "tok", map[string]any{"path": repo}), &ws)
+
+	// 1. Create session in Main with mocklocal/mock-coder and run Turn 1.
+	var mainSess struct {
+		ID string `json:"id"`
+	}
+	createResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions", "tok", map[string]any{
+		"cwd":      repo,
+		"provider": "mocklocal",
+		"modelId":  "mock-coder",
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(createResp.Body)
+		_ = createResp.Body.Close()
+		t.Fatalf("create main session = %d: %s", createResp.StatusCode, string(raw))
+	}
+	decodeJSON(t, createResp, &mainSess)
+
+	mainMS, ok := srv.hub.Get(mainSess.ID)
+	if !ok {
+		t.Fatal("main session not in hub")
+	}
+	if err := mainMS.liveSession().Prompt(context.Background(), "Discuss architecture on main."); err != nil {
+		t.Fatalf("main turn 1 failed: %v", err)
+	}
+
+	// 2. Fork into a new worktree with uncommittedMode="copy".
+	forkResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+mainSess.ID+"/fork", "tok", map[string]any{
+		"createWorktree":  map[string]any{"workspaceId": ws.ID, "branch": "feat/wire-fork"},
+		"uncommittedMode": "copy",
+	})
+	if forkResp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(forkResp.Body)
+		_ = forkResp.Body.Close()
+		t.Fatalf("fork = %d: %s", forkResp.StatusCode, string(raw))
+	}
+	var forkOut struct {
+		Session struct {
+			ID  string `json:"id"`
+			CWD string `json:"cwd"`
+		} `json:"session"`
+		Worktree *WorktreeLink `json:"worktree"`
+	}
+	decodeJSON(t, forkResp, &forkOut)
+	if forkOut.Worktree == nil {
+		t.Fatal("expected created worktree in fork response")
+	}
+	wtPath := canonicalPath(forkOut.Worktree.Path)
+
+	// 3. Run Turn 2 inside the forked session (triggers bash tool call + follow-up LLM turn).
+	forkMS, ok := srv.hub.Get(forkOut.Session.ID)
+	if !ok {
+		t.Fatal("forked session not in hub")
+	}
+	if err := forkMS.liveSession().Prompt(context.Background(), "Check where you are and continue."); err != nil {
+		t.Fatalf("forked turn 2 failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) < 3 {
+		t.Fatalf("expected at least 3 LLM calls (main turn, fork tool call, fork final), got %d", len(captured))
+	}
+
+	// Verify Call #2 (first LLM request after fork):
+	call2Bytes, _ := json.Marshal(captured[1].Messages)
+	call2Str := string(call2Bytes)
+	for _, want := range []string{
+		wtPath,
+		"feat/wire-fork",
+		"Uncommitted tracked and untracked changes from the source checkout were copied into this worktree",
+		"do not modify files in " + canonicalPath(repo),
+		"fresh shell state",
+		"Planned on main.",
+		"Check where you are and continue.",
+	} {
+		if !strings.Contains(call2Str, want) {
+			t.Errorf("post-fork LLM request missing expected orientation context %q\nfull payload: %s", want, call2Str)
+		}
+	}
+
+	// Verify Call #3 (after bash tool ran in forked session): tool result must show new worktree CWD, branch, and copied file!
+	call3Bytes, _ := json.Marshal(captured[2].Messages)
+	call3Str := string(call3Bytes)
+	for _, want := range []string{
+		wtPath,
+		"feat/wire-fork",
+		"copied-uncommitted-payload",
+	} {
+		if !strings.Contains(call3Str, want) {
+			t.Errorf("post-tool LLM request missing expected bash tool output %q\nfull payload: %s", want, call3Str)
+		}
 	}
 }

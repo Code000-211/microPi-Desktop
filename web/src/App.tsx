@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, api, getConnection, getLocalConnection, setConnection, wsUrl } from './lib/api';
+import { ApiError, api, getConnection, getLocalConnection, normPath, setConnection, wsUrl } from './lib/api';
 import {
   DEFAULT_KEYBINDINGS,
   matchBinding,
@@ -12,6 +12,7 @@ import type {
   ChecksSnapshot,
   DaemonInfo,
   DiffFile,
+  HeroTarget,
   ImagePayload,
   JobSnapshot,
   ModelSummary,
@@ -30,11 +31,13 @@ import type {
   WorkflowSnapshot,
   Workspace,
   WorktreeLink,
+  WorktreeTombstone,
   WSConnectionState,
   WSEnvelope,
 } from './lib/types';
 import { ChatView, type ActiveToolState, type ExternalDraftUpdate } from './components/ChatView';
 import { CommandPalette } from './components/CommandPalette';
+import { ForkSessionModal } from './components/ForkSessionModal';
 import { HeroScreen } from './components/HeroScreen';
 import { HostWorktreeModal } from './components/HostWorktreeModal';
 import { CloseIcon, TerminalIcon } from './components/Icons';
@@ -54,6 +57,14 @@ function resolveTheme(pref?: UIPrefs['theme']): 'dark' | 'light' {
   if (pref === 'light') return 'light';
   if (pref === 'dark') return 'dark';
   return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+interface ForkModalState {
+  open: boolean;
+  session: SessionSummary | SessionDetail;
+  workspace: Workspace;
+  defaultTargetCwd?: string;
+  hasUncommittedChanges: boolean;
 }
 
 function defaultUISnapshot(): UISnapshot {
@@ -79,9 +90,9 @@ export const App: React.FC = () => {
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [worktrees, setWorktrees] = useState<WorktreeLink[]>([]);
+  const [worktreeTombstones, setWorktreeTombstones] = useState<WorktreeTombstone[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [activeWorktreePath, setActiveWorktreePath] = useState<string | undefined>(undefined);
-  const [heroUseWorktree, setHeroUseWorktree] = useState(false);
+  const [heroTarget, setHeroTarget] = useState<HeroTarget>({ mode: 'main' });
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<SessionDetail | null>(null);
@@ -110,6 +121,7 @@ export const App: React.FC = () => {
   const [rightTab, setRightTab] = useState<RightTab>('diff');
   const [selectedRightFile, setSelectedRightFile] = useState<string | null>(null);
   const [modal, setModal] = useState<null | 'settings' | 'host' | 'palette'>(null);
+  const [forkModalState, setForkModalState] = useState<ForkModalState | null>(null);
   const [terminalDragHeight, setTerminalDragHeight] = useState<number | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [settingsScope, setSettingsScope] = useState<'global' | 'project'>('global');
@@ -142,6 +154,7 @@ export const App: React.FC = () => {
   const skipSnapshotRef = useRef<boolean>(false);
   const sessionCacheRef = useRef<Map<string, SessionDetail>>(new Map());
   const openReqSeqRef = useRef<number>(0);
+  const forkOpenSeqRef = useRef<number>(0);
   const startingSessionRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -196,17 +209,72 @@ export const App: React.FC = () => {
     document.documentElement.style.setProperty('--chat-max-width', val);
   }, [prefs.chatWidth]);
 
-  const activeWorkspace = useMemo(
-    () =>
-      workspaces.find((w) => w.id === activeWorkspaceId) ??
-      workspaces.find((w) => !w.archived) ??
-      workspaces[0] ??
-      null,
-    [workspaces, activeWorkspaceId],
+  const activeWorkspace = useMemo(() => {
+    if (activeWorkspaceId) {
+      const found = workspaces.find((w) => w.id === activeWorkspaceId);
+      if (found) return found;
+    }
+    if (screen === 'chat' && activeSession) {
+      return null;
+    }
+    return workspaces.find((w) => !w.archived) ?? workspaces[0] ?? null;
+  }, [workspaces, activeWorkspaceId, screen, activeSession]);
+
+  const activeCwdMissing = Boolean(
+    activeSession?.cwdMissing || activeSession?.readOnlyReason === 'cwd_missing',
   );
 
+  const activeWorktreePath = useMemo(() => {
+    if (screen === 'chat' && activeSession) {
+      if (activeCwdMissing) return undefined;
+      return worktrees.find(
+        (wt) =>
+          wt.workspaceId === activeWorkspace?.id &&
+          normPath(wt.path) === normPath(activeSession.cwd),
+      )?.path;
+    }
+    if (heroTarget.mode === 'existing_worktree') {
+      return worktrees.find(
+        (wt) =>
+          wt.workspaceId === activeWorkspace?.id &&
+          normPath(wt.path) === normPath(heroTarget.path),
+      )?.path;
+    }
+    return undefined;
+  }, [screen, activeSession, activeCwdMissing, worktrees, heroTarget, activeWorkspace?.id]);
+
+  const resolveWorkspaceForCWD = useCallback(
+    (cwd: string): Workspace | undefined => {
+      const normCwd = normPath(cwd);
+      if (!normCwd) return undefined;
+      const direct = workspaces.find((w) => {
+        const nw = normPath(w.path);
+        if (!nw) return false;
+        return normCwd === nw || (nw === '/' ? normCwd.startsWith('/') : normCwd.startsWith(nw + '/'));
+      });
+      if (direct) return direct;
+      const wt = worktrees.find((x) => normPath(x.path) === normCwd);
+      if (wt) return workspaces.find((w) => w.id === wt.workspaceId);
+      const tomb = worktreeTombstones.find((t) => normPath(t.path) === normCwd);
+      if (tomb) return workspaces.find((w) => w.id === tomb.workspaceId);
+      return undefined;
+    },
+    [workspaces, worktrees, worktreeTombstones],
+  );
+
+  const refreshWorkspaces = useCallback(async (refresh = false) => {
+    try {
+      const wsRes = await api.listWorkspaces(refresh);
+      setWorkspaces(wsRes.workspaces ?? []);
+      setWorktrees(wsRes.worktrees ?? []);
+      setWorktreeTombstones(wsRes.worktreeTombstones ?? []);
+    } catch {
+      // Ignore transient errors during refresh
+    }
+  }, []);
+
   const refreshDiff = useCallback(
-    async (wsId?: string | null, wtPath?: string) => {
+    async (wsId?: string | null, wtPath: string | null | undefined = activeWorktreePath) => {
       const targetWs = wsId ?? activeWorkspace?.id;
       if (!targetWs) {
         setIsGitRepo(false);
@@ -214,14 +282,15 @@ export const App: React.FC = () => {
         setBranch('');
         return;
       }
+      const effectiveWT = wtPath === null ? undefined : wtPath;
       try {
-        const res = await api.workspaceDiff(targetWs, wtPath ?? activeWorktreePath);
+        const res = await api.workspaceDiff(targetWs, effectiveWT);
         const git = Boolean(res.isGit);
         setIsGitRepo(git);
         setDiffFiles(res.files ?? []);
         setBranch(res.branch ?? '');
         if (!git) {
-          setHeroUseWorktree(false);
+          setHeroTarget({ mode: 'main' });
         }
       } catch {
         setIsGitRepo(false);
@@ -364,6 +433,7 @@ export const App: React.FC = () => {
       void handleCheckAppUpdate(false, true);
       setWorkspaces(wsRes.workspaces ?? []);
       setWorktrees(wsRes.worktrees ?? []);
+      setWorktreeTombstones(wsRes.worktreeTombstones ?? []);
       setSessions(sessRes.sessions ?? []);
       setSshHosts(sshRes.hosts ?? []);
       setBindings(mergeKeybindings(kbRes.keybindings));
@@ -406,6 +476,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrap();
   }, []);
+
+  useEffect(() => {
+    setHeroTarget({ mode: 'main' });
+  }, [activeWorkspaceId]);
 
   useEffect(() => {
     void refreshDiff(activeWorkspace?.id, activeWorktreePath);
@@ -937,12 +1011,9 @@ export const App: React.FC = () => {
     async (sess: SessionSummary) => {
       const seq = ++openReqSeqRef.current;
       const applyWorkspace = (cwd: string) => {
-        const matchedWs = workspaces.find((w) => cwd === w.path || cwd.startsWith(w.path + '/'));
-        if (matchedWs) {
-          setActiveWorkspaceId(matchedWs.id);
-          const wt = worktrees.find((x) => x.path === cwd);
-          setActiveWorktreePath(wt?.path);
-        }
+        const matchedWs = resolveWorkspaceForCWD(cwd);
+        setActiveWorkspaceId(matchedWs?.id ?? null);
+        setHeroTarget({ mode: 'main' });
       };
 
       const cached = sessionCacheRef.current.get(sess.id);
@@ -981,7 +1052,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [workspaces, worktrees, showToast],
+    [resolveWorkspaceForCWD, showToast],
   );
 
   const startSessionFromHero = useCallback(
@@ -991,13 +1062,26 @@ export const App: React.FC = () => {
         showToast('Please add a workspace first', 'warning');
         return;
       }
+      if (startingSessionRef.current) return;
+      startingSessionRef.current = true;
       setStartingSession(true);
       try {
-        let cwd = activeWorktreePath || activeWorkspace.path;
-        if (heroUseWorktree && isGitRepo) {
-          const wt = await api.createWorktree(activeWorkspace.id, '');
-          setWorktrees((prev) => [...prev, wt]);
-          setActiveWorktreePath(wt.path);
+        let cwd = activeWorkspace.path;
+        if (isGitRepo && heroTarget.mode === 'existing_worktree') {
+          const matched = worktrees.find(
+            (wt) =>
+              wt.workspaceId === activeWorkspace.id &&
+              normPath(wt.path) === normPath(heroTarget.path),
+          );
+          if (!matched) {
+            setHeroTarget({ mode: 'main' });
+            showToast('Selected worktree is no longer available; please choose a target again', 'warning');
+            return;
+          }
+          cwd = matched.path;
+        } else if (isGitRepo && heroTarget.mode === 'new_worktree') {
+          const wt = await api.createWorktree(activeWorkspace.id, heroTarget.branch.trim());
+          setWorktrees((prev) => [...prev.filter((w) => normPath(w.path) !== normPath(wt.path)), wt]);
           cwd = wt.path;
         }
         const created = await api.createSession(cwd, {
@@ -1011,25 +1095,28 @@ export const App: React.FC = () => {
         setThinkingActive(false);
         setTurnThinkingSec({});
         setActiveTools([]);
+        setComposerRefs([]);
         setActiveSession(created);
         setScreen('chat');
+        setHeroTarget({ mode: 'main' });
         await api.sendPrompt(created.id, promptText, images);
         void refreshSessions();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to start session', 'error');
       } finally {
+        startingSessionRef.current = false;
         setStartingSession(false);
       }
     },
     [
       activeWorkspace,
-      activeWorktreePath,
       heroModel,
+      heroTarget,
       heroThinking,
-      heroUseWorktree,
       isGitRepo,
       refreshSessions,
       showToast,
+      worktrees,
     ],
   );
 
@@ -1054,10 +1141,13 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const forkBusyRef = useRef(false);
+
   // Configurable global shortcuts (read from keybindings.json — attached once via ref)
   const keyStateRef = useRef({
     bindings,
     modal,
+    forkModalOpen: Boolean(forkModalState?.open),
     screen,
     activeSession,
     prefs,
@@ -1067,6 +1157,7 @@ export const App: React.FC = () => {
   keyStateRef.current = {
     bindings,
     modal,
+    forkModalOpen: Boolean(forkModalState?.open),
     screen,
     activeSession,
     prefs,
@@ -1078,6 +1169,12 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const s = keyStateRef.current;
       if (matchBinding(e, s.bindings, 'abort')) {
+        if (s.forkModalOpen) {
+          if (forkBusyRef.current) return;
+          e.preventDefault();
+          setForkModalState(null);
+          return;
+        }
         if (s.modal) {
           e.preventDefault();
           setModal(null);
@@ -1185,26 +1282,33 @@ export const App: React.FC = () => {
     void updatePrefs({ rightPanelOpen: true });
   }, [updatePrefs]);
 
-  const handleCreateSessionForWorkspace = useCallback(
-    async (ws: Workspace) => {
+  const handleCreateSessionForWorkspace = useCallback((ws: Workspace) => {
+    setActiveWorkspaceId(ws.id);
+    setHeroTarget({ mode: 'main' });
+    setModal(null);
+    setSelectedRightFile(null);
+    setScreen('hero');
+  }, []);
+
+  const handleStartSessionInDir = useCallback(
+    async (ws: Workspace, wtPath?: string) => {
       if (startingSessionRef.current) return;
+      const targetCwd = wtPath || ws.path;
       startingSessionRef.current = true;
       setStartingSession(true);
-      setModal(null);
-      setActiveWorkspaceId(ws.id);
-      setActiveWorktreePath(undefined);
       try {
-        const chosenModel =
+        const prev = keyStateRef.current.activeSession;
+        const fallbackModel =
           heroModel &&
           models.some(
             (m) => m.provider === heroModel.provider && m.id === heroModel.id && m.available,
           )
             ? heroModel
             : null;
-        const created = await api.createSession(ws.path, {
-          provider: chosenModel?.provider,
-          modelId: chosenModel?.id,
-          thinkingLevel: heroThinking,
+        const created = await api.createSession(targetCwd, {
+          provider: prev?.model?.provider || fallbackModel?.provider,
+          modelId: prev?.model?.id || fallbackModel?.id,
+          thinkingLevel: prev?.thinkingLevel || heroThinking,
         });
         skipSnapshotRef.current = true;
         setStreamingText('');
@@ -1213,6 +1317,8 @@ export const App: React.FC = () => {
         setTurnThinkingSec({});
         setActiveTools([]);
         setComposerRefs([]);
+        setActiveWorkspaceId(ws.id);
+        setHeroTarget({ mode: 'main' });
         setActiveSession(created);
         setScreen('chat');
         setComposerFocusSeq((n) => n + 1);
@@ -1227,74 +1333,20 @@ export const App: React.FC = () => {
     [heroModel, heroThinking, models, refreshSessions, showToast],
   );
 
-  const switchSessionToWorktree = useCallback(
-    async (wsId: string | undefined, wtPath: string | undefined, opts?: { createNew?: boolean }) => {
-      const ws = workspaces.find((w) => w.id === (wsId ?? activeWorkspace?.id));
-      const targetCwd = wtPath || ws?.path;
-      setActiveWorktreePath(wtPath);
-      if (screen !== 'chat' || !activeSession || !targetCwd || activeSession.cwd === targetCwd) {
-        return;
-      }
-      if (!opts?.createNew) {
-        const existing = sessions.find((s) => s.cwd === targetCwd);
-        if (existing) {
-          await openSession(existing);
-          return;
-        }
-      }
-      if (startingSessionRef.current) return;
-      startingSessionRef.current = true;
-      setStartingSession(true);
-      try {
-        const fallbackModel =
-          heroModel &&
-          models.some(
-            (m) => m.provider === heroModel.provider && m.id === heroModel.id && m.available,
-          )
-            ? heroModel
-            : null;
-        const created = await api.createSession(targetCwd, {
-          provider: activeSession.model?.provider || fallbackModel?.provider,
-          modelId: activeSession.model?.id || fallbackModel?.id,
-          thinkingLevel: activeSession.thinkingLevel || heroThinking,
-        });
-        skipSnapshotRef.current = true;
-        setStreamingText('');
-        setStreamingThinking('');
-        setThinkingActive(false);
-        setTurnThinkingSec({});
-        setActiveTools([]);
-        setComposerRefs([]);
-        setActiveSession(created);
-        setScreen('chat');
-        setComposerFocusSeq((n) => n + 1);
-        void refreshSessions();
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to switch session to worktree', 'error');
-      } finally {
-        startingSessionRef.current = false;
-        setStartingSession(false);
-      }
-    },
-    [
-      activeSession,
-      activeWorkspace?.id,
-      heroModel,
-      heroThinking,
-      models,
-      openSession,
-      refreshSessions,
-      screen,
-      sessions,
-      showToast,
-      workspaces,
-    ],
-  );
-
   const handleNewChatSession = useCallback(async () => {
     if (startingSessionRef.current) return;
     const prev = keyStateRef.current.activeSession;
-    const cwd = activeWorktreePath ?? activeWorkspace?.path ?? prev?.cwd;
+    if (prev?.cwdMissing || prev?.readOnlyReason === 'cwd_missing') {
+      if (activeWorkspace) {
+        setActiveWorkspaceId(activeWorkspace.id);
+      }
+      setHeroTarget({ mode: 'main' });
+      setModal(null);
+      setSelectedRightFile(null);
+      setScreen('hero');
+      return;
+    }
+    const cwd = prev?.cwd || activeWorkspace?.path;
     if (!cwd) {
       handleNewSession();
       return;
@@ -1339,8 +1391,7 @@ export const App: React.FC = () => {
       setStartingSession(false);
     }
   }, [
-    activeWorkspace?.path,
-    activeWorktreePath,
+    activeWorkspace,
     handleNewSession,
     heroModel,
     heroThinking,
@@ -1356,7 +1407,7 @@ export const App: React.FC = () => {
         setWorkspaces((prev) => prev.map((w) => (w.id === id ? updated : w)));
         if (patch.archived === true && activeWorkspaceId === id) {
           setActiveWorkspaceId(null);
-          setActiveWorktreePath(undefined);
+          setHeroTarget({ mode: 'main' });
         }
         if (patch.name !== undefined) {
           showToast(`Project renamed: "${updated.name}"`);
@@ -1378,9 +1429,10 @@ export const App: React.FC = () => {
         await api.removeWorkspace(id);
         setWorkspaces((prev) => prev.filter((w) => w.id !== id));
         setWorktrees((prev) => prev.filter((wt) => wt.workspaceId !== id));
+        setWorktreeTombstones((prev) => prev.filter((t) => t.workspaceId !== id));
         if (activeWorkspaceId === id) {
           setActiveWorkspaceId(null);
-          setActiveWorktreePath(undefined);
+          setHeroTarget({ mode: 'main' });
         }
         showToast('Workspace removed');
       } catch (err) {
@@ -1392,13 +1444,11 @@ export const App: React.FC = () => {
 
   const handleOpenWorkspaceHost = useCallback((ws: Workspace) => {
     setActiveWorkspaceId(ws.id);
-    setActiveWorktreePath(undefined);
     setModal('host');
   }, []);
 
   const handleOpenWorkspaceSettings = useCallback((ws: Workspace, tab: 'prompt' | 'extensions') => {
     setActiveWorkspaceId(ws.id);
-    setActiveWorktreePath(undefined);
     setSettingsTab(tab);
     setSettingsScope('project');
     setModal('settings');
@@ -1465,10 +1515,6 @@ export const App: React.FC = () => {
   const handleSelectSession = useCallback((s: SessionSummary) => {
     void openSession(s);
   }, [openSession]);
-
-  const handleToggleHeroWorktree = useCallback(() => {
-    setHeroUseWorktree((v) => !v);
-  }, []);
 
   const handleStartSession = useCallback((prompt: string, images?: ImagePayload[]) => {
     void startSessionFromHero(prompt, images);
@@ -1566,33 +1612,214 @@ export const App: React.FC = () => {
     [updatePrefs],
   );
 
+  const handleWorktreeDeleted = useCallback(
+    async (workspaceId: string, wtPath: string, archivedSessionIds?: string[]) => {
+      const archivedSet = new Set(archivedSessionIds ?? []);
+      for (const id of archivedSet) {
+        sessionCacheRef.current.delete(id);
+      }
+      if (archivedSet.size > 0) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            archivedSet.has(s.id)
+              ? {
+                  ...s,
+                  archived: true,
+                  cwdMissing: true,
+                  readOnly: true,
+                  readOnlyReason: 'cwd_missing',
+                }
+              : s,
+          ),
+        );
+      }
+
+      const normWt = normPath(wtPath);
+      setWorktrees((prev) => prev.filter((w) => normPath(w.path) !== normWt));
+      setHeroTarget((cur) =>
+        cur.mode === 'existing_worktree' && normPath(cur.path) === normWt
+          ? { mode: 'main' }
+          : cur,
+      );
+
+      await refreshWorkspaces(true);
+
+      const curSession = keyStateRef.current.activeSession;
+      const activeWasDeleted =
+        Boolean(curSession) &&
+        (archivedSet.has(curSession!.id) || normPath(curSession!.cwd) === normWt);
+
+      if (activeWasDeleted) {
+        setActiveSession(null);
+        setScreen('hero');
+        if (workspaceId === activeWorkspace?.id) {
+          void refreshDiff(workspaceId, null);
+        }
+      } else if (workspaceId === activeWorkspace?.id) {
+        const nextWtPath =
+          activeWorktreePath && normPath(activeWorktreePath) !== normWt
+            ? activeWorktreePath
+            : null;
+        void refreshDiff(workspaceId, nextWtPath);
+      }
+    },
+    [activeWorkspace?.id, activeWorktreePath, refreshDiff, refreshWorkspaces],
+  );
+
+  const handleRemoveWorktree = useCallback(
+    async (
+      workspaceId: string,
+      wtPath: string,
+      opts?: { force?: boolean; deleteBranch?: boolean },
+    ) => {
+      try {
+        const res = await api.removeWorktree(workspaceId, wtPath, opts);
+        await handleWorktreeDeleted(workspaceId, wtPath, res.archivedSessionIds);
+        if (res.branchDeleteError) {
+          showToast(`Worktree deleted; branch delete failed: ${res.branchDeleteError}`, 'warning');
+        } else {
+          showToast(res.branchDeleted ? 'Worktree and branch deleted' : 'Worktree deleted');
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          if (err.data?.code === 'worktree_dirty') {
+            throw err;
+          }
+          if (err.data?.code === 'session_running') {
+            showToast(err.message, 'warning');
+            return;
+          }
+        }
+        showToast(err instanceof Error ? err.message : 'Delete failed', 'error');
+      }
+    },
+    [handleWorktreeDeleted, showToast],
+  );
+
   const handleMergeWorktree = useCallback(
     async (
       workspaceId: string,
       wtPath: string,
-      opts?: { squash?: boolean; deleteWorktree?: boolean },
+      opts?: {
+        squash?: boolean;
+        deleteWorktree?: boolean;
+        deleteBranch?: boolean;
+        forceDelete?: boolean;
+      },
     ) => {
       try {
         const res = await api.gitMerge(workspaceId, { worktreePath: wtPath, ...opts });
-        if (opts?.deleteWorktree) {
-          setWorktrees((prev) => prev.filter((w) => w.path !== wtPath));
-          if (activeWorktreePath === wtPath) setActiveWorktreePath(undefined);
+        if (res.worktreeDeleted) {
+          await handleWorktreeDeleted(workspaceId, wtPath, res.archivedSessionIds);
+        } else if (workspaceId === activeWorkspace?.id) {
+          void refreshDiff(workspaceId, activeWorktreePath ?? null);
         }
-        void refreshDiff(workspaceId, activeWorktreePath);
-        showToast(`Merged: ${res.sourceBranch} -> ${res.targetBranch}`);
+        if (res.worktreeRemoveError) {
+          showToast(
+            `Merged ${res.sourceBranch} -> ${res.targetBranch}, but worktree removal failed: ${res.worktreeRemoveError}`,
+            'warning',
+          );
+        } else if (res.branchDeleteError) {
+          showToast(
+            `Merged ${res.sourceBranch} -> ${res.targetBranch}; branch delete failed: ${res.branchDeleteError}`,
+            'warning',
+          );
+        } else {
+          showToast(`Merged: ${res.sourceBranch} -> ${res.targetBranch}`);
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
-          const conflicts = Array.isArray(err.data?.conflicts)
-            ? (err.data?.conflicts as unknown[]).filter((c): c is string => typeof c === 'string')
-            : [];
-          const list = conflicts.length > 0 ? `: ${conflicts.slice(0, 4).join(', ')}` : '';
-          showToast(`Merge conflict (automatically aborted)${list}`, 'error');
-        } else {
-          showToast(err instanceof Error ? err.message : 'Merge failed', 'error');
+          if (err.data?.code === 'worktree_dirty') {
+            throw err;
+          }
+          if (err.data?.code === 'session_running') {
+            showToast(err.message, 'warning');
+            return;
+          }
+          if (err.data?.code === 'merge_conflict' || Array.isArray(err.data?.conflicts)) {
+            const conflicts = Array.isArray(err.data?.conflicts)
+              ? err.data.conflicts.filter((c): c is string => typeof c === 'string')
+              : [];
+            const list = conflicts.length > 0 ? `: ${conflicts.slice(0, 4).join(', ')}` : '';
+            showToast(`Merge conflict (automatically aborted)${list}`, 'error');
+            return;
+          }
         }
+        showToast(err instanceof Error ? err.message : 'Merge failed', 'error');
       }
     },
-    [activeWorktreePath, refreshDiff, showToast],
+    [activeWorktreePath, handleWorktreeDeleted, refreshDiff, showToast],
+  );
+
+  const openForkModal = useCallback(
+    async (sess: SessionSummary | SessionDetail, defaultTargetCwd?: string) => {
+      if (sess.running) {
+        showToast('Cannot fork while session is running', 'warning');
+        return;
+      }
+      const ws = resolveWorkspaceForCWD(sess.cwd);
+      if (!ws) {
+        showToast('Session directory is not inside a registered workspace', 'warning');
+        return;
+      }
+      const seq = ++forkOpenSeqRef.current;
+      let hasUncommittedChanges = false;
+      if (!sess.cwdMissing && sess.readOnlyReason !== 'cwd_missing') {
+        if (sess.id === keyStateRef.current.activeSession?.id) {
+          hasUncommittedChanges = diffFiles.length > 0;
+        } else {
+          const matchedWt = worktrees.find((wt) => normPath(wt.path) === normPath(sess.cwd));
+          try {
+            const diffRes = await api.workspaceDiff(ws.id, matchedWt?.path);
+            hasUncommittedChanges = (diffRes.files?.length ?? 0) > 0;
+          } catch {
+            hasUncommittedChanges = false;
+          }
+        }
+      }
+      if (seq !== forkOpenSeqRef.current) return;
+      setForkModalState({
+        open: true,
+        session: sess,
+        workspace: ws,
+        defaultTargetCwd,
+        hasUncommittedChanges,
+      });
+    },
+    [diffFiles.length, resolveWorkspaceForCWD, showToast, worktrees],
+  );
+
+  const handleForkSession = useCallback(
+    async (payload: {
+      cwd?: string;
+      createWorktree?: { workspaceId: string; branch: string; baseBranch?: string };
+      uncommittedMode?: 'clean' | 'copy';
+    }) => {
+      if (!forkModalState) return;
+      const targetWsId = payload.createWorktree?.workspaceId ?? forkModalState.workspace.id;
+      const res = await api.forkSession(forkModalState.session.id, payload);
+      if (res.worktree) {
+        const wt = res.worktree;
+        setWorktrees((prev) => [...prev.filter((w) => normPath(w.path) !== normPath(wt.path)), wt]);
+      }
+      skipSnapshotRef.current = true;
+      setStreamingText('');
+      setStreamingThinking('');
+      setThinkingActive(false);
+      setTurnThinkingSec({});
+      setActiveTools([]);
+      setComposerRefs([]);
+      setActiveWorkspaceId(targetWsId);
+      setHeroTarget({ mode: 'main' });
+      setActiveSession(res.session);
+      setScreen('chat');
+      setComposerFocusSeq((n) => n + 1);
+      setForkModalState(null);
+      setModal(null);
+      void refreshSessions();
+      showToast(res.worktree ? `Forked session into ${res.worktree.branch}` : 'Session forked');
+    },
+    [forkModalState, refreshSessions, showToast],
   );
 
   const handleTakeover = useCallback(() => {
@@ -1794,7 +2021,9 @@ export const App: React.FC = () => {
     (prefs.terminalHeight && prefs.terminalHeight >= 120 && prefs.terminalHeight <= 520
       ? prefs.terminalHeight
       : DEFAULT_TERMINAL_HEIGHT);
-  const terminalCwd = activeWorktreePath || activeSession?.cwd || activeWorkspace?.path || '';
+  const terminalCwd = activeCwdMissing
+    ? (activeWorkspace?.path || '')
+    : (activeWorktreePath || activeSession?.cwd || activeWorkspace?.path || '');
 
   const startTerminalResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1824,11 +2053,31 @@ export const App: React.FC = () => {
 
   const heroRecentSessions = useMemo(() => {
     if (!activeWorkspace) return [];
-    const prefix = activeWorkspace.path.replace(/\/+$/, '');
-    return sessions.filter(
-      (s) => !s.archived && (s.cwd === prefix || s.cwd.startsWith(prefix + '/')),
+    const prefix = normPath(activeWorkspace.path);
+    const wsWorktreePaths = new Set(
+      worktrees
+        .filter((wt) => wt.workspaceId === activeWorkspace.id)
+        .map((wt) => normPath(wt.path)),
     );
-  }, [activeWorkspace, sessions]);
+    const wsTombstonePaths = new Set(
+      worktreeTombstones
+        .filter((t) => t.workspaceId === activeWorkspace.id)
+        .map((t) => normPath(t.path)),
+    );
+    return sessions.filter((s) => {
+      if (s.archived) return false;
+      const normCwd = normPath(s.cwd);
+      if (!normCwd) return false;
+      if (
+        prefix &&
+        (normCwd === prefix ||
+          (prefix === '/' ? normCwd.startsWith('/') : normCwd.startsWith(prefix + '/')))
+      ) {
+        return true;
+      }
+      return wsWorktreePaths.has(normCwd) || wsTombstonePaths.has(normCwd);
+    });
+  }, [activeWorkspace, sessions, worktrees, worktreeTombstones]);
 
   return (
     <div className={styles.stage} data-sidebar-hidden={String(Boolean(prefs.sidebarHidden))}>
@@ -1859,6 +2108,7 @@ export const App: React.FC = () => {
         <Sidebar
           workspaces={workspaces}
           worktrees={worktrees}
+          worktreeTombstones={worktreeTombstones}
           sessions={sessions}
           activeSessionId={activeSession?.id ?? null}
           activeWorkspaceId={activeWorkspace?.id ?? null}
@@ -1876,6 +2126,7 @@ export const App: React.FC = () => {
           onUpdateSessionMeta={handleUpdateSessionMeta}
           onRenameSession={handleRenameSession}
           onDeleteSession={handleDeleteSession}
+          onForkSession={(sess) => void openForkModal(sess)}
           onOpenHostModal={handleOpenHostModal}
           onOpenSettings={handleOpenSettings}
         />
@@ -1891,13 +2142,14 @@ export const App: React.FC = () => {
                   branch={branch}
                   changedFilesCount={diffFiles.length}
                   recentSessions={heroRecentSessions}
-                  useWorktree={heroUseWorktree}
+                  target={heroTarget}
+                  worktrees={worktrees}
                   busy={startingSession}
                   models={models}
                   modelsLoading={modelsLoading}
                   selectedModel={effectiveHeroModel}
                   thinkingLevel={heroThinking}
-                  onToggleWorktree={handleToggleHeroWorktree}
+                  onChangeTarget={setHeroTarget}
                   onOpenHostModal={handleOpenHostModal}
                   onOpenPromptSettings={handleOpenPromptSettings}
                   onSelectModel={handleSelectHeroModel}
@@ -1951,6 +2203,9 @@ export const App: React.FC = () => {
                   onManageProviders={handleOpenModelSettings}
                   onOpenRight={handleOpenRight}
                   onOpenHostModal={handleOpenHostModal}
+                  onForkSession={(defaultTargetCwd) => {
+                    if (activeSession) void openForkModal(activeSession, defaultTargetCwd);
+                  }}
                   onUIResponse={handleUIResponse}
                   onWorkflowAction={handleWorkflowAction}
                   onToast={showToast}
@@ -1962,8 +2217,12 @@ export const App: React.FC = () => {
               <RightPanel
                 sessionId={activeSession?.id ?? null}
                 workspaceId={activeWorkspace?.id ?? null}
-                cwd={activeSession?.cwd || activeWorkspace?.path || ''}
-                worktreePath={activeWorktreePath}
+                cwd={
+                  activeCwdMissing
+                    ? (activeWorkspace?.path || '')
+                    : (activeSession?.cwd || activeWorkspace?.path || '')
+                }
+                worktreePath={activeCwdMissing ? undefined : activeWorktreePath}
                 branch={branch}
                 isGitRepo={isGitRepo}
                 activeTab={rightTab}
@@ -1976,11 +2235,14 @@ export const App: React.FC = () => {
                 checksBusy={Boolean(activeSession?.checksBusy)}
                 checks={activeSession?.checks}
                 selectedFile={selectedRightFile}
+                sessionRunning={Boolean(activeSession?.running)}
+                cwdMissing={activeCwdMissing}
                 onSelectTab={setRightTab}
                 onResizeWidth={handleResizeRightPanel}
                 onClose={handleCloseRight}
                 onRefreshDiff={handleRefreshDiffClick}
                 onMergeWorktree={handleMergeWorktree}
+                onWorktreesChanged={() => refreshWorkspaces(true)}
                 onInsertRef={handleInsertRef}
                 onKillJob={handleKillJob}
                 onMessageJob={handleMessageJob}
@@ -2130,6 +2392,8 @@ export const App: React.FC = () => {
           worktrees={worktrees}
           activeWorkspace={activeWorkspace}
           activeWorktreePath={activeWorktreePath}
+          inChatSession={screen === 'chat' && Boolean(activeSession)}
+          activeSession={activeSession}
           isGitRepo={isGitRepo}
           sshHosts={sshHosts}
           activeHostLabel={hostLabel}
@@ -2139,7 +2403,7 @@ export const App: React.FC = () => {
               const ws = await api.addWorkspace(path, name);
               setWorkspaces((prev) => [...prev.filter((w) => w.id !== ws.id), ws]);
               setActiveWorkspaceId(ws.id);
-              setActiveWorktreePath(undefined);
+              setHeroTarget({ mode: 'main' });
               showToast(`Added workspace "${ws.name}"`);
             } catch (err) {
               showToast(err instanceof Error ? err.message : 'Invalid workspace', 'error');
@@ -2147,32 +2411,32 @@ export const App: React.FC = () => {
           }}
           onSelectWorkspace={(ws) => {
             setActiveWorkspaceId(ws.id);
-            setActiveWorktreePath(undefined);
+            setHeroTarget({ mode: 'main' });
           }}
           onRemoveWorkspace={handleRemoveWorkspace}
           onCreateWorktree={async (wsId, branchName) => {
             try {
               const wt = await api.createWorktree(wsId, branchName);
-              setWorktrees((prev) => [...prev, wt]);
-              await switchSessionToWorktree(wsId, wt.path, { createNew: true });
+              setWorktrees((prev) => [...prev.filter((w) => normPath(w.path) !== normPath(wt.path)), wt]);
+              const ws = workspaces.find((w) => w.id === wsId);
+              if (screen === 'chat' && activeSession && ws) {
+                await handleStartSessionInDir(ws, wt.path);
+              } else {
+                setHeroTarget({ mode: 'existing_worktree', path: wt.path });
+              }
               showToast(`Created worktree ${wt.branch}`);
             } catch (err) {
               showToast(err instanceof Error ? err.message : 'Failed to create worktree', 'error');
             }
           }}
-          onSelectWorktree={(wtPath) => {
-            void switchSessionToWorktree(activeWorkspace?.id, wtPath);
+          onStartSessionInDir={handleStartSessionInDir}
+          onSelectHeroTarget={(wtPath) => {
+            setHeroTarget(wtPath ? { mode: 'existing_worktree', path: wtPath } : { mode: 'main' });
           }}
-          onRemoveWorktree={async (wsId, wtPath) => {
-            try {
-              await api.removeWorktree(wsId, wtPath, true);
-              setWorktrees((prev) => prev.filter((w) => w.path !== wtPath));
-              if (activeWorktreePath === wtPath) setActiveWorktreePath(undefined);
-              showToast('Worktree deleted');
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Delete failed', 'error');
-            }
+          onForkToWorktree={(wtPath) => {
+            if (activeSession) void openForkModal(activeSession, wtPath);
           }}
+          onRemoveWorktree={handleRemoveWorktree}
           onMergeWorktree={handleMergeWorktree}
           onConnectLocal={() => {
             void api
@@ -2184,7 +2448,9 @@ export const App: React.FC = () => {
                 setHostLabel(local.hostLabel);
                 setActiveSession(null);
                 setActiveWorkspaceId(null);
-                setActiveWorktreePath(undefined);
+                setWorktreeTombstones([]);
+                setHeroTarget({ mode: 'main' });
+                setForkModalState(null);
                 setHeroModel(null);
                 setScreen('hero');
                 setModal(null);
@@ -2201,7 +2467,9 @@ export const App: React.FC = () => {
               setHostLabel(ep.hostLabel);
               setActiveSession(null);
               setActiveWorkspaceId(null);
-              setActiveWorktreePath(undefined);
+              setWorktreeTombstones([]);
+              setHeroTarget({ mode: 'main' });
+              setForkModalState(null);
               setHeroModel(null);
               setScreen('hero');
               setModal(null);
@@ -2211,6 +2479,23 @@ export const App: React.FC = () => {
               showToast(err instanceof Error ? err.message : String(err), 'error');
             }
           }}
+        />
+      )}
+
+      {forkModalState?.open && (
+        <ForkSessionModal
+          sourceSession={forkModalState.session}
+          workspace={forkModalState.workspace}
+          worktrees={worktrees}
+          defaultTargetCwd={forkModalState.defaultTargetCwd}
+          hasUncommittedChanges={forkModalState.hasUncommittedChanges}
+          onBusyChange={(busy) => {
+            forkBusyRef.current = busy;
+          }}
+          onClose={() => {
+            if (!forkBusyRef.current) setForkModalState(null);
+          }}
+          onFork={handleForkSession}
         />
       )}
 

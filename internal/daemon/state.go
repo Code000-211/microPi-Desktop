@@ -38,6 +38,18 @@ type WorktreeLink struct {
 	BaseBranch  string    `json:"baseBranch,omitempty"`
 	Path        string    `json:"path"`
 	CreatedAt   time.Time `json:"createdAt"`
+	Detached    bool      `json:"detached,omitempty"`
+	Prunable    bool      `json:"prunable,omitempty"`
+	Legacy      bool      `json:"legacy,omitempty"`
+}
+
+// WorktreeTombstone retains minimal parent-workspace and last-branch metadata
+// after a worktree is deleted so historical sessions remain grouped and labeled.
+type WorktreeTombstone struct {
+	WorkspaceID string    `json:"workspaceId"`
+	Branch      string    `json:"branch"`
+	Path        string    `json:"path"`
+	DeletedAt   time.Time `json:"deletedAt"`
 }
 
 // UIPrefs stores lightweight desktop preferences outside microPi's CLI settings.json.
@@ -55,12 +67,13 @@ type UIPrefs struct {
 
 // AppState is the persisted sidecar state stored under ~/.micropi/app/state.json.
 type AppState struct {
-	Workspaces       []Workspace    `json:"workspaces"`
-	Worktrees        []WorktreeLink `json:"worktrees"`
-	PinnedSessions   []string       `json:"pinnedSessions,omitempty"`
-	ArchivedSessions []string       `json:"archivedSessions,omitempty"`
-	LastHost         string         `json:"lastHost,omitempty"`
-	Prefs            UIPrefs        `json:"prefs"`
+	Workspaces         []Workspace         `json:"workspaces"`
+	Worktrees          []WorktreeLink      `json:"worktrees"`
+	WorktreeTombstones []WorktreeTombstone `json:"worktreeTombstones,omitempty"`
+	PinnedSessions     []string            `json:"pinnedSessions,omitempty"`
+	ArchivedSessions   []string            `json:"archivedSessions,omitempty"`
+	LastHost           string              `json:"lastHost,omitempty"`
+	Prefs              UIPrefs             `json:"prefs"`
 }
 
 // StateStore reads and atomically persists AppState.
@@ -75,8 +88,9 @@ func NewStateStore(path string) (*StateStore, error) {
 	s := &StateStore{
 		path: path,
 		data: AppState{
-			Workspaces: []Workspace{},
-			Worktrees:  []WorktreeLink{},
+			Workspaces:         []Workspace{},
+			Worktrees:          []WorktreeLink{},
+			WorktreeTombstones: []WorktreeTombstone{},
 		},
 	}
 	raw, err := os.ReadFile(path)
@@ -98,6 +112,9 @@ func NewStateStore(path string) (*StateStore, error) {
 	if s.data.Worktrees == nil {
 		s.data.Worktrees = []WorktreeLink{}
 	}
+	if s.data.WorktreeTombstones == nil {
+		s.data.WorktreeTombstones = []WorktreeTombstone{}
+	}
 	return s, nil
 }
 
@@ -108,6 +125,7 @@ func (s *StateStore) Snapshot() AppState {
 	cp := s.data
 	cp.Workspaces = slices.Clone(s.data.Workspaces)
 	cp.Worktrees = slices.Clone(s.data.Worktrees)
+	cp.WorktreeTombstones = slices.Clone(s.data.WorktreeTombstones)
 	cp.PinnedSessions = slices.Clone(s.data.PinnedSessions)
 	cp.ArchivedSessions = slices.Clone(s.data.ArchivedSessions)
 	return cp
@@ -135,7 +153,7 @@ func (s *StateStore) AddWorkspace(dir, name string) (Workspace, error) {
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	for i := range s.data.Workspaces {
-		if s.data.Workspaces[i].Path == abs {
+		if pathsEqual(s.data.Workspaces[i].Path, abs) {
 			s.data.Workspaces[i].LastUsed = now
 			s.data.Workspaces[i].Archived = false
 			if name != "" {
@@ -202,6 +220,9 @@ func (s *StateStore) RemoveWorkspace(id string) (bool, error) {
 	}
 	s.data.Worktrees = slices.DeleteFunc(s.data.Worktrees, func(wt WorktreeLink) bool {
 		return wt.WorkspaceID == id
+	})
+	s.data.WorktreeTombstones = slices.DeleteFunc(s.data.WorktreeTombstones, func(t WorktreeTombstone) bool {
+		return t.WorkspaceID == id
 	})
 	return true, s.saveLocked()
 }
@@ -287,16 +308,49 @@ func (s *StateStore) SessionFlags() (map[string]bool, map[string]bool) {
 	return pinned, archived
 }
 
-// RecordWorktree stores a worktree link for a workspace.
-func (s *StateStore) RecordWorktree(link WorktreeLink) error {
+// ArchiveSessions marks all given session IDs as archived (removing any pinned flag) in one atomic write.
+func (s *StateStore) ArchiveSessions(ids []string) error {
+	seen := make(map[string]bool, len(ids))
+	cleanIDs := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	link.Path = filepath.Clean(link.Path)
+	for _, id := range cleanIDs {
+		if !slices.Contains(s.data.ArchivedSessions, id) {
+			s.data.ArchivedSessions = append(s.data.ArchivedSessions, id)
+		}
+	}
+	s.data.PinnedSessions = slices.DeleteFunc(s.data.PinnedSessions, func(v string) bool {
+		return seen[v]
+	})
+	return s.saveLocked()
+}
+
+// RecordWorktree stores a worktree link for a workspace.
+func (s *StateStore) RecordWorktree(link WorktreeLink) error {
+	trimmed := strings.TrimSpace(link.Path)
+	if trimmed == "" {
+		return errors.New("worktree path is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	link.Path = filepath.Clean(trimmed)
 	if link.CreatedAt.IsZero() {
 		link.CreatedAt = time.Now().UTC()
 	}
 	s.data.Worktrees = slices.DeleteFunc(s.data.Worktrees, func(wt WorktreeLink) bool {
-		return wt.Path == link.Path
+		return pathsEqual(wt.Path, link.Path)
 	})
 	s.data.Worktrees = append(s.data.Worktrees, link)
 	return s.saveLocked()
@@ -304,13 +358,91 @@ func (s *StateStore) RecordWorktree(link WorktreeLink) error {
 
 // RemoveWorktreeRecord drops a worktree metadata entry by path.
 func (s *StateStore) RemoveWorktreeRecord(path string) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	clean := filepath.Clean(path)
+	clean := filepath.Clean(trimmed)
 	s.data.Worktrees = slices.DeleteFunc(s.data.Worktrees, func(wt WorktreeLink) bool {
-		return wt.Path == clean
+		return pathsEqual(wt.Path, clean)
 	})
 	return s.saveLocked()
+}
+
+const maxWorktreeTombstones = 200
+
+// RecordWorktreeTombstone stores a deleted-worktree tombstone, deduplicated by canonical path and capped at 200 entries.
+func (s *StateStore) RecordWorktreeTombstone(t WorktreeTombstone) error {
+	trimmedPath := strings.TrimSpace(t.Path)
+	t.WorkspaceID = strings.TrimSpace(t.WorkspaceID)
+	if trimmedPath == "" || t.WorkspaceID == "" {
+		return errors.New("tombstone workspaceId and path are required")
+	}
+	t.Path = filepath.Clean(trimmedPath)
+	t.Branch = strings.TrimSpace(t.Branch)
+	if t.DeletedAt.IsZero() {
+		t.DeletedAt = time.Now().UTC()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.WorktreeTombstones = slices.DeleteFunc(s.data.WorktreeTombstones, func(existing WorktreeTombstone) bool {
+		return pathsEqual(existing.Path, t.Path)
+	})
+	s.data.WorktreeTombstones = append(s.data.WorktreeTombstones, t)
+	if len(s.data.WorktreeTombstones) > maxWorktreeTombstones {
+		start := len(s.data.WorktreeTombstones) - maxWorktreeTombstones
+		trimmed := make([]WorktreeTombstone, maxWorktreeTombstones)
+		copy(trimmed, s.data.WorktreeTombstones[start:])
+		s.data.WorktreeTombstones = trimmed
+	}
+	return s.saveLocked()
+}
+
+// canonicalPath normalizes a path to an absolute, cleaned, symlink-resolved path.
+// If the leaf path does not exist, it resolves symlinks on the deepest existing ancestor
+// and appends the remaining relative segments.
+func canonicalPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	} else {
+		abs = filepath.Clean(abs)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+
+	cur := abs
+	var missing []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			slices.Reverse(missing)
+			parts := append([]string{resolved}, missing...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+	return abs
+}
+
+// pathsEqual reports whether two non-empty paths refer to the same canonical filesystem location.
+func pathsEqual(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	return canonicalPath(a) == canonicalPath(b)
 }
 
 // UpdatePrefs updates UIPrefs and persists them.
