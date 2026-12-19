@@ -1951,7 +1951,7 @@ func (s *Server) handleSessionFork(w http.ResponseWriter, r *http.Request) {
 		if !ms.cwdMissing {
 			belongs := pathsEqual(ms.cwd, ws.Path)
 			if !belongs {
-				wts, _ := cachedWorktreesForWorkspaceLocked(r.Context(), s.state, ws)
+				wts, _ := cachedWorktreesForWorkspaceLocked(r.Context(), s.state, s.agentDir, ws, false)
 				for _, wt := range wts {
 					if pathsEqual(ms.cwd, wt.Path) {
 						belongs = true
@@ -2294,7 +2294,12 @@ func (s *Server) handleSessionRename(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.hub.locker != nil {
-			if err := s.hub.locker.TryAcquire(ms.path); err != nil {
+			locked, lockErr := s.hub.locker.TryAcquire(ms.path)
+			if lockErr != nil {
+				writeError(w, http.StatusInternalServerError, lockErr.Error())
+				return
+			}
+			if !locked {
 				writeErrorCode(w, http.StatusLocked, "cli_locked", "session is currently active in upi CLI (read-only)")
 				return
 			}
