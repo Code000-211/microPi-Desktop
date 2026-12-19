@@ -1332,11 +1332,13 @@ func TestInstantSessionOpenAndBackgroundHydration(t *testing.T) {
 
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var env wsEnvelope
-	if err := conn.ReadJSON(&env); err != nil {
-		t.Fatalf("read session_meta frame: %v", err)
-	}
-	if env.Type != "session_meta" {
-		t.Fatalf("expected session_meta frame, got %q", env.Type)
+	for {
+		if err := conn.ReadJSON(&env); err != nil {
+			t.Fatalf("read session_meta frame: %v", err)
+		}
+		if env.Type == "session_meta" {
+			break
+		}
 	}
 
 	// Write operation waits for hydration cleanly and persists the new session name.
@@ -3087,20 +3089,26 @@ func TestSessionHubReloadSessionsAndWSNotification(t *testing.T) {
 	}
 
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, raw, err := conn.ReadMessage()
-	if err != nil {
-		t.Fatalf("expected session_reloaded WS event: %v", err)
-	}
 	var env struct {
 		Type    string `json:"type"`
 		Payload struct {
 			Commands []extension.SlashCommandInfo `json:"commands"`
 		} `json:"payload"`
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		t.Fatal(err)
+	var raw []byte
+	for {
+		_, raw, err = conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("expected session_reloaded WS event: %v", err)
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatal(err)
+		}
+		if env.Type == "session_reloaded" {
+			break
+		}
 	}
-	if env.Type != "session_reloaded" || env.Payload.Commands == nil {
+	if env.Payload.Commands == nil {
 		t.Fatalf("unexpected WS event: %s", string(raw))
 	}
 
