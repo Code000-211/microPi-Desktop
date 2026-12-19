@@ -1208,6 +1208,70 @@ export const App: React.FC = () => {
     [heroModel, heroThinking, models, refreshSessions, showToast],
   );
 
+  const switchSessionToWorktree = useCallback(
+    async (wsId: string | undefined, wtPath: string | undefined, opts?: { createNew?: boolean }) => {
+      const ws = workspaces.find((w) => w.id === (wsId ?? activeWorkspace?.id));
+      const targetCwd = wtPath || ws?.path;
+      setActiveWorktreePath(wtPath);
+      if (screen !== 'chat' || !activeSession || !targetCwd || activeSession.cwd === targetCwd) {
+        return;
+      }
+      if (!opts?.createNew) {
+        const existing = sessions.find((s) => s.cwd === targetCwd);
+        if (existing) {
+          await openSession(existing);
+          return;
+        }
+      }
+      if (startingSessionRef.current) return;
+      startingSessionRef.current = true;
+      setStartingSession(true);
+      try {
+        const fallbackModel =
+          heroModel &&
+          models.some(
+            (m) => m.provider === heroModel.provider && m.id === heroModel.id && m.available,
+          )
+            ? heroModel
+            : null;
+        const created = await api.createSession(targetCwd, {
+          provider: activeSession.model?.provider || fallbackModel?.provider,
+          modelId: activeSession.model?.id || fallbackModel?.id,
+          thinkingLevel: activeSession.thinkingLevel || heroThinking,
+        });
+        skipSnapshotRef.current = true;
+        setStreamingText('');
+        setStreamingThinking('');
+        setThinkingActive(false);
+        setTurnThinkingSec({});
+        setActiveTools([]);
+        setComposerRefs([]);
+        setActiveSession(created);
+        setScreen('chat');
+        setComposerFocusSeq((n) => n + 1);
+        void refreshSessions();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to switch session to worktree', 'error');
+      } finally {
+        startingSessionRef.current = false;
+        setStartingSession(false);
+      }
+    },
+    [
+      activeSession,
+      activeWorkspace?.id,
+      heroModel,
+      heroThinking,
+      models,
+      openSession,
+      refreshSessions,
+      screen,
+      sessions,
+      showToast,
+      workspaces,
+    ],
+  );
+
   const handleNewChatSession = useCallback(async () => {
     if (startingSessionRef.current) return;
     const prev = keyStateRef.current.activeSession;
@@ -2071,13 +2135,15 @@ export const App: React.FC = () => {
             try {
               const wt = await api.createWorktree(wsId, branchName);
               setWorktrees((prev) => [...prev, wt]);
-              setActiveWorktreePath(wt.path);
+              await switchSessionToWorktree(wsId, wt.path, { createNew: true });
               showToast(`Created worktree ${wt.branch}`);
             } catch (err) {
               showToast(err instanceof Error ? err.message : 'Failed to create worktree', 'error');
             }
           }}
-          onSelectWorktree={(wtPath) => setActiveWorktreePath(wtPath)}
+          onSelectWorktree={(wtPath) => {
+            void switchSessionToWorktree(activeWorkspace?.id, wtPath);
+          }}
           onRemoveWorktree={async (wsId, wtPath) => {
             try {
               await api.removeWorktree(wsId, wtPath, true);
