@@ -290,6 +290,17 @@ func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	if branch == "" {
 		branch = "wt/" + time.Now().Format("20060102-150405")
 	}
+	if err := validateGitRef(branch); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid branch name: "+err.Error())
+		return
+	}
+	base := strings.TrimSpace(req.BaseBranch)
+	if base != "" {
+		if err := validateGitRef(base); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid base branch name: "+err.Error())
+			return
+		}
+	}
 	slug := sanitizeSlug(branch)
 	wtDir := filepath.Join(ws.Path, ".wt", slug)
 	if err := os.MkdirAll(filepath.Dir(wtDir), 0o755); err != nil {
@@ -298,7 +309,7 @@ func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	args := []string{"worktree", "add", "-b", branch, wtDir}
-	if base := strings.TrimSpace(req.BaseBranch); base != "" {
+	if base != "" {
 		args = append(args, base)
 	}
 	if out, err := runGit(r.Context(), ws.Path, args...); err != nil {
@@ -478,6 +489,12 @@ func (s *Server) handleWorkspaceFilePut(w http.ResponseWriter, r *http.Request) 
 	if len(req.Content) > maxEditableFileBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "file exceeds 2 MiB limit")
 		return
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(filepath.Clean(req.Path)), "/") {
+		if seg == ".git" {
+			writeError(w, http.StatusBadRequest, "writing inside .git is not allowed")
+			return
+		}
 	}
 	full, err := safeSubpath(root, req.Path)
 	if err != nil {

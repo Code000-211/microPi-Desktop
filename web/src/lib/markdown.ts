@@ -21,7 +21,7 @@ renderer.html = ({ text }) => escapeHtml(text);
 renderer.link = ({ href, title, text }) => {
   const safeHref = href && /^(https?:\/\/|mailto:)/i.test(href) ? href : '#';
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-  return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`;
+  return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${escapeHtml(text)}</a>`;
 };
 
 renderer.codespan = ({ text }) => {

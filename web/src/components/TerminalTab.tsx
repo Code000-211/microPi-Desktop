@@ -9,8 +9,33 @@ interface TerminalTabProps {
   theme: 'dark' | 'light';
 }
 
+const terminalTheme = (theme: 'dark' | 'light') =>
+  theme === 'dark'
+    ? {
+        background: '#191a1d',
+        foreground: '#e5e7eb',
+        cursor: '#7aaaff',
+        selectionBackground: 'rgba(122, 170, 255, 0.25)',
+      }
+    : {
+        background: '#f9fafb',
+        foreground: '#0f1115',
+        cursor: '#4176e6',
+        selectionBackground: 'rgba(65, 118, 230, 0.20)',
+      };
+
 export const TerminalTab: React.FC<TerminalTabProps> = ({ cwd, theme }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (term) {
+      term.options.theme = terminalTheme(theme);
+    }
+  }, [theme]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -21,25 +46,17 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ cwd, theme }) => {
       fontSize: 12,
       lineHeight: 1.35,
       fontFamily: "'SF Mono', 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace",
-      theme:
-        theme === 'dark'
-          ? {
-              background: '#191a1d',
-              foreground: '#e5e7eb',
-              cursor: '#7aaaff',
-              selectionBackground: 'rgba(122, 170, 255, 0.25)',
-            }
-          : {
-              background: '#f9fafb',
-              foreground: '#0f1115',
-              cursor: '#4176e6',
-              selectionBackground: 'rgba(65, 118, 230, 0.20)',
-            },
+      theme: terminalTheme(themeRef.current),
     });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    fit.fit();
+    try {
+      fit.fit();
+    } catch {
+      // Container may be hidden or zero-sized on initial mount.
+    }
 
     const url = wsUrl('/ws/pty', {
       cwd: cwd || '',
@@ -77,7 +94,11 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ cwd, theme }) => {
     });
 
     const ro = new ResizeObserver(() => {
-      fit.fit();
+      try {
+        fit.fit();
+      } catch {
+        return;
+      }
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
       }
@@ -88,9 +109,10 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ cwd, theme }) => {
       ro.disconnect();
       disp.dispose();
       ws.close();
+      if (termRef.current === term) termRef.current = null;
       term.dispose();
     };
-  }, [cwd, theme]);
+  }, [cwd]);
 
   return <div ref={hostRef} style={{ width: '100%', height: '100%' }} />;
 };

@@ -453,9 +453,9 @@ func stopProcess(cmd *exec.Cmd) {
 }
 
 // RemoteStopDaemonScript returns a POSIX shell command that gracefully stops any running
-// upi-daemon recorded in ~/.micropi/app/daemon.json so the next connection boots the updated binary.
+// upi-daemon recorded in ~/.micropi/app/remote-daemon.json so the next connection boots the updated binary.
 func RemoteStopDaemonScript() string {
-	return `sh -c 'DISC="$HOME/.micropi/app/daemon.json"; ` +
+	return `sh -c 'DISC="$HOME/.micropi/app/remote-daemon.json"; ` +
 		`if [ -f "$DISC" ]; then ` +
 		`  PID=$(sed -n "s/.*\"pid\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$DISC" | head -n 1); ` +
 		`  if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then ` +
