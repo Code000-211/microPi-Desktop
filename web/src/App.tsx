@@ -638,7 +638,10 @@ export const App: React.FC = () => {
           });
           api
             .getSessionCommands(activeSessionId)
-            .then((res) => setSessionCommands(res.commands ?? []))
+            .then((res) => {
+              if (disposed) return;
+              setSessionCommands(res.commands ?? []);
+            })
             .catch(() => {});
           break;
         }
@@ -743,7 +746,10 @@ export const App: React.FC = () => {
             setCompacting(false);
             api
               .getSession(activeSessionId)
-              .then((fresh) => setActiveSession(fresh))
+              .then((fresh) => {
+                if (disposed) return;
+                setActiveSession((prev) => (prev && prev.id === activeSessionId ? fresh : prev));
+              })
               .catch(() => {});
           } else if (kind === 'agent_end') {
             finishThinking();
@@ -761,8 +767,16 @@ export const App: React.FC = () => {
             setQueuedFollowUp([]);
             api
               .getSession(activeSessionId)
-              .then((fresh) => setActiveSession(fresh))
-              .catch(() => setActiveSession((prev) => (prev ? { ...prev, running: false } : prev)));
+              .then((fresh) => {
+                if (disposed) return;
+                setActiveSession((prev) => (prev && prev.id === activeSessionId ? fresh : prev));
+              })
+              .catch(() => {
+                if (disposed) return;
+                setActiveSession((prev) =>
+                  prev && prev.id === activeSessionId ? { ...prev, running: false } : prev,
+                );
+              });
             void deps.refreshDiff();
             void deps.refreshSessions();
             deps.notifyDesktop('microPi', 'Agent turn finished');
@@ -777,19 +791,21 @@ export const App: React.FC = () => {
           break;
         }
         case 'job_event': {
-          const payload = env.payload as { event: string; job: JobSnapshot };
+          const payload = env.payload as { event: string; job?: JobSnapshot };
+          if (!payload?.job?.id) break;
+          const job = payload.job;
           setActiveSession((prev) => {
             if (!prev) return prev;
             const existing = prev.jobs ?? [];
-            const idx = existing.findIndex((j) => j.id === payload.job.id);
+            const idx = existing.findIndex((j) => j.id === job.id);
             const next =
               idx >= 0
-                ? existing.map((j, i) => (i === idx ? payload.job : j))
-                : [...existing, payload.job];
+                ? existing.map((j, i) => (i === idx ? job : j))
+                : [...existing, job];
             return { ...prev, jobs: next };
           });
           if (payload.event === 'end') {
-            deps.notifyDesktop('microPi Hub', `${payload.job.id} finished (${payload.job.status})`);
+            deps.notifyDesktop('microPi Hub', `${job.id} finished (${job.status})`);
           }
           break;
         }
@@ -801,7 +817,10 @@ export const App: React.FC = () => {
         case 'readonly_updated': {
           api
             .getSession(activeSessionId)
-            .then((fresh) => setActiveSession(fresh))
+            .then((fresh) => {
+              if (disposed) return;
+              setActiveSession((prev) => (prev && prev.id === activeSessionId ? fresh : prev));
+            })
             .catch(() => {});
           break;
         }

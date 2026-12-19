@@ -314,14 +314,14 @@ func (s *Server) handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	branch := strings.TrimSpace(req.Branch)
 	if branch != "" {
 		if err := validateGitRef(branch); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeError(w, http.StatusBadRequest, "invalid branch name: "+err.Error())
 			return
 		}
 	}
 	base := strings.TrimSpace(req.BaseBranch)
 	if base != "" {
 		if err := validateGitRef(base); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			writeError(w, http.StatusBadRequest, "invalid base branch name: "+err.Error())
 			return
 		}
 	}
@@ -610,6 +610,12 @@ func (s *Server) handleWorkspaceFilePut(w http.ResponseWriter, r *http.Request) 
 	if len(req.Content) > maxEditableFileBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "file exceeds 2 MiB limit")
 		return
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(filepath.Clean(req.Path)), "/") {
+		if seg == ".git" {
+			writeError(w, http.StatusBadRequest, "writing inside .git is not allowed")
+			return
+		}
 	}
 	full, err := safeSubpath(root, req.Path)
 	if err != nil {

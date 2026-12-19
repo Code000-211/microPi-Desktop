@@ -304,15 +304,18 @@ func (s *Server) handleWorkspaceMemoryIngest(w http.ResponseWriter, r *http.Requ
 				writeError(w, http.StatusBadRequest, "filePath or content is required")
 				return
 			}
-			absRoot, err := filepath.Abs(root)
+			fullPath, err := safeSubpath(root, relPath)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
+				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			fullPath := filepath.Clean(filepath.Join(absRoot, relPath))
-			rel, err := filepath.Rel(absRoot, fullPath)
-			if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-				writeError(w, http.StatusBadRequest, "filePath escapes workspace root")
+			info, err := os.Stat(fullPath)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "read file: "+err.Error())
+				return
+			}
+			if info.IsDir() {
+				writeError(w, http.StatusBadRequest, "filePath must be a file, not a directory")
 				return
 			}
 			raw, err := os.ReadFile(fullPath)
@@ -324,7 +327,7 @@ func (s *Server) handleWorkspaceMemoryIngest(w http.ResponseWriter, r *http.Requ
 				raw = raw[:maxIngestFileBytes]
 			}
 			content = string(raw)
-			relPath = filepath.ToSlash(rel)
+			relPath = filepath.ToSlash(filepath.Clean(relPath))
 		}
 		writeJSON(w, http.StatusOK, map[string]string{
 			"prompt": memoryext.BuildDocumentIngestPrompt(target, relPath, content),
