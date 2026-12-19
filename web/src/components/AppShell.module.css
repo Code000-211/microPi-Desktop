@@ -658,7 +658,11 @@
 .contextMenu {
   position: fixed;
   z-index: 90;
-  min-width: 188px;
+  min-width: 196px;
+  max-width: min(268px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: 5px;
   border-radius: 11px;
   background: var(--bg-glass);
@@ -670,13 +674,46 @@
   gap: 1px;
 }
 .contextMenuHeader {
-  padding: 4px 8px 5px;
+  padding: 5px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.contextMenuTitle {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.contextMenuBranch {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 15px;
+  color: var(--accent);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.contextMenuBranch svg {
+  margin-top: 2px;
+  flex: none;
+}
+.contextMenuBranchMissing {
+  color: var(--ink-tertiary);
+}
+.contextMenuPath {
+  font-size: 10.5px;
+  line-height: 14px;
   color: var(--ink-caption);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 210px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .contextMenuItem {
   width: 100%;
