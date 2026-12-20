@@ -2296,6 +2296,9 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                 <div className={styles.wfCardHead}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span className={styles.wfTitle}>Teamwork Board</span>
+                    {tw.paused && !tw.active && (
+                      <span className={styles.hubBadge}>Paused</span>
+                    )}
                     {tw.orchestratorId && (
                       <span className={styles.hubBadge}>{tw.orchestratorId}</span>
                     )}
@@ -2310,6 +2313,28 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         onClick={() => onWorkflowAction('teamwork_nudge')}
                       >
                         Nudge
+                      </button>
+                    )}
+                    {tw.active && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11 }}
+                        title="Pause teamwork without losing board, gates, or worktrees"
+                        onClick={() => onWorkflowAction('teamwork_pause')}
+                      >
+                        Pause
+                      </button>
+                    )}
+                    {!tw.active && tw.paused && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--accent)' }}
+                        title="Resume paused teamwork session"
+                        onClick={() => onWorkflowAction('teamwork_resume')}
+                      >
+                        Resume
                       </button>
                     )}
                     {tw.active && (
@@ -2585,6 +2610,28 @@ export const RightPanel: React.FC<RightPanelProps> = memo(({
                         onClick={() => onWorkflowAction('swarm_retry_failed')}
                       >
                         Retry Failed ({failedCount})
+                      </button>
+                    )}
+                    {sw.active && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11 }}
+                        title="Pause swarm without losing board, results, or worktrees"
+                        onClick={() => onWorkflowAction('swarm_pause')}
+                      >
+                        Pause
+                      </button>
+                    )}
+                    {!sw.active && sw.paused && (
+                      <button
+                        type="button"
+                        className="dsh-chip"
+                        style={{ height: 22, fontSize: 11, color: 'var(--accent)' }}
+                        title="Resume paused swarm run"
+                        onClick={() => onWorkflowAction('swarm_resume')}
+                      >
+                        Resume
                       </button>
                     )}
                     {sw.active && (

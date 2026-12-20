@@ -309,6 +309,7 @@ export interface TeamTaskSnapshot {
 
 export interface TeamworkSnapshot {
   active: boolean;
+  paused?: boolean;
   originalObjective?: string;
   objective?: string;
   orchestratorId?: string;
@@ -340,6 +341,7 @@ export interface SwarmUnitSnapshot {
 
 export interface SwarmSnapshot {
   active: boolean;
+  paused?: boolean;
   originalObjective?: string;
   objective?: string;
   maxConcurrent?: number;
