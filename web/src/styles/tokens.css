@@ -1,29 +1,33 @@
 /* DSH design tokens (Light & Dark) — 100% WebKitGTK-safe standard CSS. */
 :root {
+  --shell-frame: rgb(240, 240, 242);
+  --shell-card-inset: 6px;
+  --shell-card-radius: 10px;
+
   --bg-base: rgb(255, 255, 255);
-  --bg-sidebar: rgb(247, 248, 250);
+  --bg-sidebar: var(--shell-frame);
   --bg-layer-1: rgb(255, 255, 255);
-  --bg-layer-2: rgb(247, 248, 250);
+  --bg-layer-2: rgb(246, 246, 248);
   --bg-card-settings: rgb(255, 255, 255);
-  --bg-code: rgb(249, 250, 251);
+  --bg-code: rgb(248, 248, 250);
   --bg-bubble: rgb(237, 243, 254);
   --bg-input: rgb(255, 255, 255);
-  --bg-elevated-btn: rgba(255, 255, 255, 0.85);
-  --bg-elevated-btn-hover: rgb(241, 243, 245);
-  --bg-selector: rgb(243, 245, 248);
-  --bg-hover: rgba(38, 49, 72, 0.055);
-  --bg-active: rgb(235, 238, 242);
-  --bg-card-tile: rgb(246, 247, 249);
-  --bg-glass: rgba(252, 253, 254, 0.88);
+  --bg-elevated-btn: rgba(255, 255, 255, 0.9);
+  --bg-elevated-btn-hover: rgb(236, 236, 239);
+  --bg-selector: rgb(242, 242, 245);
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-active: rgba(0, 0, 0, 0.075);
+  --bg-card-tile: rgb(246, 246, 248);
+  --bg-glass: rgba(252, 252, 253, 0.9);
   --bg-mask: rgba(15, 17, 21, 0.24);
 
-  --wash-top: rgba(122, 155, 240, 0.13);
-  --wash-top-clear: rgba(122, 155, 240, 0);
-  --wash-bot-clear: rgba(143, 137, 184, 0);
-  --wash-bot: rgba(143, 137, 184, 0.10);
+  --wash-top: rgba(0, 0, 0, 0);
+  --wash-top-clear: rgba(0, 0, 0, 0);
+  --wash-bot-clear: rgba(0, 0, 0, 0);
+  --wash-bot: rgba(0, 0, 0, 0);
 
   --border-l1: rgba(0, 0, 0, 0.05);
-  --border-l2: rgba(0, 0, 0, 0.08);
+  --border-l2: rgba(0, 0, 0, 0.075);
   --border-l3: rgba(0, 0, 0, 0.11);
   --border-l4: rgba(0, 0, 0, 0.15);
 
@@ -74,37 +78,39 @@
 }
 
 :root[data-theme="dark"] {
-  --bg-base: rgb(21, 21, 23);
-  --bg-sidebar: rgb(26, 27, 30);
-  --bg-layer-1: rgb(31, 32, 35);
-  --bg-layer-2: rgb(30, 31, 35);
-  --bg-card-settings: rgb(37, 38, 42);
-  --bg-code: rgb(25, 26, 29);
-  --bg-bubble: rgb(42, 44, 50);
-  --bg-input: rgb(38, 39, 43);
-  --bg-elevated-btn: rgba(53, 55, 61, 0.72);
-  --bg-elevated-btn-hover: rgb(62, 65, 72);
-  --bg-selector: rgb(52, 54, 59);
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-active: rgba(255, 255, 255, 0.09);
-  --bg-card-tile: rgba(255, 255, 255, 0.045);
-  --bg-glass: rgba(34, 35, 39, 0.90);
-  --bg-mask: rgba(0, 0, 0, 0.44);
+  --shell-frame: rgb(15, 15, 17);
 
-  --wash-top: rgba(114, 152, 245, 0.13);
-  --wash-top-clear: rgba(114, 152, 245, 0);
-  --wash-bot-clear: rgba(143, 137, 184, 0);
-  --wash-bot: rgba(143, 137, 184, 0.10);
+  --bg-base: rgb(21, 21, 23);
+  --bg-sidebar: var(--shell-frame);
+  --bg-layer-1: rgb(27, 27, 30);
+  --bg-layer-2: rgb(25, 25, 28);
+  --bg-card-settings: rgb(32, 32, 36);
+  --bg-code: rgb(18, 18, 20);
+  --bg-bubble: rgb(38, 39, 44);
+  --bg-input: rgb(27, 27, 31);
+  --bg-elevated-btn: rgba(255, 255, 255, 0.06);
+  --bg-elevated-btn-hover: rgba(255, 255, 255, 0.1);
+  --bg-selector: rgb(42, 42, 46);
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --bg-card-tile: rgba(255, 255, 255, 0.04);
+  --bg-glass: rgba(24, 24, 27, 0.92);
+  --bg-mask: rgba(0, 0, 0, 0.48);
+
+  --wash-top: rgba(0, 0, 0, 0);
+  --wash-top-clear: rgba(0, 0, 0, 0);
+  --wash-bot-clear: rgba(0, 0, 0, 0);
+  --wash-bot: rgba(0, 0, 0, 0);
 
   --border-l1: rgba(255, 255, 255, 0.05);
-  --border-l2: rgba(255, 255, 255, 0.085);
-  --border-l3: rgba(255, 255, 255, 0.125);
-  --border-l4: rgba(255, 255, 255, 0.17);
+  --border-l2: rgba(255, 255, 255, 0.075);
+  --border-l3: rgba(255, 255, 255, 0.12);
+  --border-l4: rgba(255, 255, 255, 0.16);
 
-  --ink-primary: rgb(245, 247, 250);
-  --ink-secondary: rgb(176, 181, 189);
-  --ink-tertiary: rgb(138, 144, 154);
-  --ink-caption: rgb(100, 105, 114);
+  --ink-primary: rgb(237, 237, 239);
+  --ink-secondary: rgb(185, 185, 194);
+  --ink-tertiary: rgb(138, 138, 148);
+  --ink-caption: rgb(95, 95, 104);
   --ink-on-color: rgb(255, 255, 255);
 
   --accent: rgb(122, 170, 255);

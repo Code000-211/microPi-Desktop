@@ -53,36 +53,41 @@
 }
 
 .dockTab {
-  height: 26px;
+  position: relative;
+  height: 40px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: 0;
   border: 0;
   background: transparent;
   color: var(--ink-tertiary);
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   cursor: pointer;
   white-space: nowrap;
+  transition: color 100ms ease;
 }
 .dockTab:hover {
-  background: var(--bg-hover);
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
 }
 .dockTab[data-active="true"] {
-  background: var(--bg-hover);
   color: var(--ink-primary);
-  font-weight: 500;
+}
+.dockTab[data-active="true"]::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 999px;
+  background: var(--ink-primary);
 }
 
 .tabSep {
-  width: 1px;
-  height: 12px;
-  background: linear-gradient(to bottom, transparent, var(--ink-caption) 50%, transparent);
-  opacity: 0.45;
-  flex: none;
-  margin: 0 2px;
+  display: none;
 }
 
 .toolbar {

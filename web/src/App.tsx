@@ -39,6 +39,8 @@ import { HeroScreen } from './components/HeroScreen';
 import { HostWorktreeModal } from './components/HostWorktreeModal';
 import { CloseIcon, TerminalIcon } from './components/Icons';
 import type { SelectedModelRef } from './components/ModelPicker';
+import { ActivityRail, type RailView } from './components/ActivityRail';
+import { InboxView } from './components/InboxView';
 import { RightPanel } from './components/RightPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
@@ -48,6 +50,7 @@ import styles from './components/AppShell.module.css';
 const TerminalTab = lazy(() => import('./components/TerminalTab'));
 const DEFAULT_TERMINAL_HEIGHT = 220;
 const EMPTY_JOBS: JobSnapshot[] = [];
+const EMPTY_PENDING_UI: UIRequest[] = [];
 const WS_RECONNECT_BACKOFF_MS = [800, 1600, 3200, 6000, 10000];
 
 function resolveTheme(pref?: UIPrefs['theme']): 'dark' | 'light' {
@@ -130,6 +133,7 @@ export const App: React.FC = () => {
   const [startingSession, setStartingSession] = useState(false);
   const [wsReconnectSeq, setWsReconnectSeq] = useState(0);
   const [wsState, setWsState] = useState<WSConnectionState>('idle');
+  const [railView, setRailView] = useState<RailView>('workspace');
 
   const [toastState, setToastState] = useState<{
     visible: boolean;
@@ -1775,32 +1779,53 @@ export const App: React.FC = () => {
     );
   }, [activeWorkspace, sessions]);
 
+  const pendingUI = activeSession?.ui?.pending ?? EMPTY_PENDING_UI;
+  const needsCount = pendingUI.length;
+
   return (
     <div className={styles.stage} data-sidebar-hidden={String(Boolean(prefs.sidebarHidden))}>
       <TopBar
         sidebarHidden={Boolean(prefs.sidebarHidden)}
         rightOpen={rightOpen}
         terminalOpen={terminalOpen}
+        theme={resolvedTheme}
         workspaceName={activeWorkspace?.name ?? ''}
         branch={branch}
         hostLabel={hostLabel}
         isRemote={hostLabel !== 'Local'}
         runningJobs={runningJobs}
+        needsCount={needsCount}
         wsState={wsState}
         appUpdate={appUpdate}
         bindings={bindings}
         onToggleSidebar={handleToggleSidebar}
         onOpenCommandPalette={handleOpenCommandPalette}
         onOpenHostModal={handleOpenHostModal}
+        onOpenInbox={() => setRailView((v) => (v === 'inbox' ? 'workspace' : 'inbox'))}
         onOpenJobs={handleOpenJobs}
         onOpenAppUpdate={handleOpenAppUpdate}
         onReconnectWS={handleReconnectWS}
+        onToggleTheme={handleToggleTheme}
         onToggleTerminal={handleToggleTerminal}
         onToggleRight={handleToggleRight}
         onOpenSettings={handleOpenSettings}
       />
 
       <div className={styles.body}>
+        <ActivityRail
+          activeView={railView}
+          needsCount={needsCount}
+          terminalOpen={terminalOpen}
+          onSelectView={setRailView}
+          onOpenMemory={() => {
+            setRailView('workspace');
+            setRightTab('memory');
+            void updatePrefs({ rightPanelOpen: true });
+          }}
+          onToggleTerminal={handleToggleTerminal}
+          onOpenSettings={handleOpenSettings}
+        />
+
         <Sidebar
           workspaces={workspaces}
           worktrees={worktrees}
@@ -1811,9 +1836,18 @@ export const App: React.FC = () => {
           activeCheckErrors={activeCheckErrors}
           agentDir={daemonInfo?.agentDir ?? '~/.micropi/agent'}
           creatingSession={startingSession}
-          onNewSession={handleNewSession}
-          onNewSessionInWorkspace={handleCreateSessionForWorkspace}
-          onSelectSession={handleSelectSession}
+          onNewSession={() => {
+            setRailView('workspace');
+            handleNewSession();
+          }}
+          onNewSessionInWorkspace={(wsId) => {
+            setRailView('workspace');
+            return handleCreateSessionForWorkspace(wsId);
+          }}
+          onSelectSession={(s) => {
+            setRailView('workspace');
+            handleSelectSession(s);
+          }}
           onUpdateWorkspace={handleUpdateWorkspace}
           onRemoveWorkspace={handleRemoveWorkspace}
           onOpenWorkspaceHost={handleOpenWorkspaceHost}
@@ -1828,7 +1862,21 @@ export const App: React.FC = () => {
         <div className={styles.workspaceShell}>
           <div className={styles.workspaceMainRow}>
             <main className={styles.mainCol}>
-              {screen === 'hero' || !activeSession ? (
+              {railView === 'inbox' ? (
+                <InboxView
+                  sessions={sessions}
+                  activeSessionId={activeSession?.id ?? null}
+                  pendingUI={pendingUI}
+                  onSelectSession={(s) => {
+                    setRailView('workspace');
+                    handleSelectSession(s);
+                  }}
+                  onJumpToActiveChat={() => {
+                    setRailView('workspace');
+                    if (activeSession) setScreen('chat');
+                  }}
+                />
+              ) : screen === 'hero' || !activeSession ? (
                 <HeroScreen
                   theme={resolvedTheme}
                   workspace={activeWorkspace}
@@ -1992,6 +2040,38 @@ export const App: React.FC = () => {
           )}
         </div>
       </div>
+
+      <footer className={styles.statusBar}>
+        <div className={styles.statusLeft}>
+          <span className={styles.statusItem}>
+            <span
+              className={styles.dot}
+              style={{
+                background:
+                  wsState === 'offline'
+                    ? 'var(--red)'
+                    : wsState === 'reconnecting'
+                      ? 'var(--amber)'
+                      : 'var(--green)',
+              }}
+            />
+            <span>
+              {wsState === 'offline'
+                ? 'offline'
+                : wsState === 'reconnecting'
+                  ? 'reconnecting'
+                  : 'daemon'}
+            </span>
+          </span>
+          {daemonInfo?.microPiVersion && (
+            <span className="mono">v{daemonInfo.microPiVersion}</span>
+          )}
+        </div>
+        <div className={`${styles.statusRight} mono`}>
+          {runningJobs > 0 && <span>{runningJobs} running</span>}
+          {branch && <span>{branch}</span>}
+        </div>
+      </footer>
 
       {modal === 'palette' && (
         <CommandPalette

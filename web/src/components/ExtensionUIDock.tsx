@@ -134,52 +134,48 @@ const AskQuestionsCard: React.FC<{
     });
   };
 
+  const contextText = [req.message, cur.context && cur.context !== req.message ? cur.context : '']
+    .filter(Boolean)
+    .join('\n');
+  const canSubmit = Boolean(writeInDraft.trim() || (curAns.selected?.length ?? 0) > 0);
+  const submitLabel = step + 1 >= questions.length ? 'Submit' : 'Next';
+
   return (
-    <div className={styles.extCard}>
-      <div className={styles.extCardHead}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <span className={styles.extBadge}>
-            {questions.length > 1 ? `Question ${step + 1}/${questions.length}` : 'ask_question'}
+    <div className={styles.askCard}>
+      <div className={styles.askHead}>
+        <div className={styles.askMetaRow}>
+          <span className={styles.askMetaLabel}>
+            <span className={styles.askMetaDot} />
+            <span>Question</span>
+            {questions.length > 1 && (
+              <span style={{ color: 'var(--ink-caption)' }}>
+                · {step + 1} of {questions.length}
+              </span>
+            )}
           </span>
-          <span style={{ fontSize: 12.5, fontWeight: 500 }}>{req.title || cur.question}</span>
+          <button type="button" className="dsh-icon-btn" title="Cancel (Esc)" onClick={cancel}>
+            <CloseIcon size={12} />
+          </button>
         </div>
-        <button type="button" className="dsh-icon-btn" title="Cancel (Esc)" onClick={cancel}>
-          <CloseIcon size={12} />
-        </button>
+
+        <div className={styles.askQuestion}>{req.title || cur.question}</div>
+
+        {req.title && req.title !== cur.question && (
+          <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: '18px' }}>
+            {cur.question}
+          </div>
+        )}
+
+        {contextText && <div className={styles.askContext}>{contextText}</div>}
+
+        {cur.multiSelect && (
+          <div style={{ fontSize: 11.5, color: 'var(--ink-caption)' }}>
+            Select one or more options, then {submitLabel.toLowerCase()}.
+          </div>
+        )}
       </div>
 
-      {(req.message || cur.context) && (
-        <div
-          style={{
-            fontSize: 12,
-            color: 'var(--ink-secondary)',
-            lineHeight: '17px',
-            padding: '6px 9px',
-            borderLeft: '2px solid var(--border-l2)',
-            background: 'var(--bg-layer-1)',
-            borderRadius: 4,
-            whiteSpace: 'pre-wrap',
-          }}
-        >
-          {[req.message, cur.context && cur.context !== req.message ? cur.context : '']
-            .filter(Boolean)
-            .join('\n')}
-        </div>
-      )}
-
-      {req.title && req.title !== cur.question && (
-        <div style={{ fontSize: 12.5, color: 'var(--ink-primary)', lineHeight: '18px' }}>
-          {cur.question}
-        </div>
-      )}
-
-      {cur.multiSelect && (
-        <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
-          Multi-select enabled — select options and submit.
-        </div>
-      )}
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      <div className={styles.askOptions}>
         {cur.options.map((opt, idx) => {
           const isSelected = (curAns.selected ?? []).includes(opt.label);
           return (
@@ -190,85 +186,77 @@ const AskQuestionsCard: React.FC<{
               data-selected={String(isSelected)}
               onClick={() => toggleOption(opt.label)}
             >
-              <span className={styles.askOptionIndex}>
-                {cur.multiSelect ? (isSelected ? '[x]' : '[ ]') : `${idx + 1}`}
+              <span className={styles.askRadio} data-multi={String(Boolean(cur.multiSelect))}>
+                <span className={styles.askRadioDot} />
               </span>
-              <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flex: 1 }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 500 }}>{opt.label}</span>
                   {opt.recommended && <span className={styles.askRecBadge}>Recommended</span>}
                 </span>
                 {opt.description && (
-                  <span style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>{opt.description}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--ink-tertiary)', lineHeight: '16px' }}>
+                    {opt.description}
+                  </span>
                 )}
               </span>
+              {!cur.multiSelect && <span className={styles.askOptionIndex}>{idx + 1}</span>}
             </button>
           );
         })}
       </div>
 
-      {cur.allowWriteIn !== false && (
-        <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+      <div className={styles.askFooter}>
+        {step > 0 && (
+          <button
+            type="button"
+            className="dsh-chip"
+            onClick={() => {
+              setStep(step - 1);
+              setWriteInDraft(answers[step - 1]?.writeIn ?? '');
+            }}
+          >
+            Back
+          </button>
+        )}
+
+        {cur.allowWriteIn !== false ? (
           <input
             type="text"
-            className="dsh-input"
-            style={{ flex: 1 }}
-            placeholder="Type a custom answer..."
+            className={styles.askInput}
+            placeholder="Other — write a custom answer..."
             value={writeInDraft}
             onChange={(e) => setWriteInDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && (writeInDraft.trim() || (curAns.selected?.length ?? 0) > 0)) {
+              if (e.key === 'Enter' && canSubmit) {
                 e.preventDefault();
                 submitCurrent();
               }
               if (e.key === 'Escape') cancel();
             }}
           />
+        ) : (
+          <div style={{ flex: 1 }} />
+        )}
+
+        <button
+          type="button"
+          className="dsh-chip"
+          onClick={() => commitAnswer({ id: cur.id, question: cur.question, skipped: true })}
+        >
+          Skip
+        </button>
+
+        {(cur.allowWriteIn !== false || cur.multiSelect) && (
           <button
             type="button"
-            className="dsh-primary-btn"
-            disabled={!writeInDraft.trim() && (curAns.selected?.length ?? 0) === 0}
+            className={styles.askSubmitBtn}
+            disabled={!canSubmit}
             onClick={submitCurrent}
           >
-            {step + 1 >= questions.length ? 'Submit' : 'Next'}
+            {submitLabel}
           </button>
-        </div>
-      )}
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
-        <div style={{ display: 'flex', gap: 6 }}>
-          {step > 0 && (
-            <button
-              type="button"
-              className="dsh-chip"
-              onClick={() => {
-                setStep(step - 1);
-                setWriteInDraft(answers[step - 1]?.writeIn ?? '');
-              }}
-            >
-              Back
-            </button>
-          )}
-        </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button
-            type="button"
-            className="dsh-chip"
-            onClick={() => commitAnswer({ id: cur.id, question: cur.question, skipped: true })}
-          >
-            Skip
-          </button>
-          {cur.multiSelect && cur.allowWriteIn === false && (
-            <button
-              type="button"
-              className="dsh-primary-btn"
-              disabled={(curAns.selected?.length ?? 0) === 0}
-              onClick={submitCurrent}
-            >
-              {step + 1 >= questions.length ? 'Submit' : 'Next'}
-            </button>
-          )}
-        </div>
+        )}
       </div>
     </div>
   );

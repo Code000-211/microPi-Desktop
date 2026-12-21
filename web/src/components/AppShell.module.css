@@ -5,22 +5,20 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background:
-    radial-gradient(460px 260px at 0% 0%, var(--wash-top), var(--wash-top-clear) 72%),
-    radial-gradient(360px 300px at 0% 100%, var(--wash-bot), var(--wash-bot-clear) 74%),
-    var(--bg-sidebar);
+  background: var(--shell-frame);
 }
 
 /* 38px unified top bar */
 .topBar {
   height: 38px;
   flex: none;
-  padding: 0 12px;
+  padding: 0 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   user-select: none;
   z-index: 20;
+  border-bottom: 0.5px solid var(--border-l2);
 }
 
 .topLeft, .topRight {
@@ -47,14 +45,20 @@
   background: var(--bg-hover);
 }
 
-.hostWorkspace {
-  font-weight: 500;
+.hostBrand {
+  font-weight: 600;
   color: var(--ink-primary);
+}
+
+.hostWorkspace {
+  font-weight: 400;
+  color: var(--ink-secondary);
 }
 
 .hostBranch {
   font-family: var(--font-mono);
-  color: var(--accent);
+  color: var(--ink-primary);
+  font-weight: 500;
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -63,6 +67,14 @@
 
 .sep {
   color: var(--ink-caption);
+}
+
+.topDivider {
+  width: 1px;
+  height: 14px;
+  background: var(--border-l2);
+  margin: 0 2px;
+  flex: none;
 }
 
 .dot {
@@ -81,27 +93,40 @@
 
 .quickOpenBtn {
   height: 24px;
+  min-width: 210px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 0.5px solid var(--border-l2);
-  background: var(--bg-layer-2);
+  background: var(--bg-hover);
   color: var(--ink-tertiary);
   font-size: 11.5px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 16px;
   cursor: pointer;
   transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
 }
 .quickOpenBtn:hover {
-  background: var(--bg-hover);
+  background: var(--bg-active);
   color: var(--ink-primary);
   border-color: var(--border-l3);
+}
+.quickOpenLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .quickOpenKbd {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--ink-caption);
+}
+
+@media (max-width: 780px) {
+  .quickOpenBtn {
+    display: none;
+  }
 }
 
 /* Main 2/3-column shell */
@@ -142,7 +167,7 @@
 .newSessionBtn {
   height: 34px;
   width: 100%;
-  border-radius: 10px;
+  border-radius: 6px;
   border: 0.5px solid var(--border-l3);
   background: var(--bg-elevated-btn);
   color: var(--ink-primary);
@@ -226,7 +251,7 @@
 .projHeader {
   position: relative;
   height: 30px;
-  border-radius: 10px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   width: 100%;
@@ -249,7 +274,7 @@
   line-height: 18px;
   background: transparent;
   border: 0;
-  border-radius: 10px;
+  border-radius: 6px;
   text-align: left;
   cursor: pointer;
   color: var(--ink-secondary);
@@ -394,7 +419,7 @@
 .sessRowWrap {
   position: relative;
   height: 30px;
-  border-radius: 10px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   width: 100%;
@@ -422,7 +447,7 @@
   flex: 1;
   min-width: 0;
   height: 100%;
-  border-radius: 10px;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   font-size: 13px;
@@ -646,7 +671,7 @@
   white-space: nowrap;
 }
 
-/* Nested rounded workspace shell */
+/* Nested rounded floating workspace card (Orca shell inset) */
 .workspaceShell {
   flex: 1;
   min-width: 0;
@@ -654,14 +679,15 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--bg-base);
-  border-top-left-radius: 16px;
+  margin: var(--shell-card-inset) var(--shell-card-inset) var(--shell-card-inset) 0;
+  border-radius: var(--shell-card-radius);
+  border: 0.5px solid var(--border-l2);
   box-shadow: var(--elevation-canvas);
-  transition: border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: margin 220ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .stage[data-sidebar-hidden="true"] .workspaceShell {
-  border-top-left-radius: 0;
-  box-shadow: 0 -0.5px 0 0 var(--border-l2);
+  margin-left: var(--shell-card-inset);
 }
 
 .workspaceMainRow {
@@ -792,3 +818,177 @@
   flex-direction: column;
   gap: 12px;
 }
+
+/* Far-left 40px Activity Rail */
+.activityRail {
+  width: 40px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  border-right: 0.5px solid var(--border-l2);
+  background: var(--shell-frame);
+}
+
+.railInboxBtn {
+  position: relative;
+}
+
+.railBadgeDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--amber);
+}
+
+.railSpacer {
+  flex: 1;
+}
+
+/* Needs-You Inbox inside floating workspace card */
+.inboxView {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.inboxHeader {
+  height: 40px;
+  padding: 0 20px;
+  border-bottom: 0.5px solid var(--border-l2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+}
+
+.inboxTitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.inboxMeta {
+  font-size: 11.5px;
+  color: var(--ink-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.inboxSection {
+  display: flex;
+  flex-direction: column;
+}
+
+.inboxSectionLabel {
+  padding: 10px 20px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+}
+
+.inboxRow {
+  width: 100%;
+  border: 0;
+  border-bottom: 0.5px solid var(--border-l1);
+  background: transparent;
+  padding: 10px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 100ms ease;
+}
+.inboxRow:hover {
+  background: var(--bg-hover);
+}
+
+.inboxRowLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.inboxRowText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inboxRowTitle {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inboxRowSub {
+  font-size: 11px;
+  color: var(--ink-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inboxStatusWarn {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--amber);
+  flex: none;
+}
+
+.inboxStatusMuted {
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.inboxEmpty {
+  padding: 36px 20px;
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+  text-align: center;
+}
+
+/* Bottom 24px Status Bar */
+.statusBar {
+  height: 24px;
+  flex: none;
+  padding: 0 12px;
+  border-top: 0.5px solid var(--border-l2);
+  background: var(--shell-frame);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-caption);
+  user-select: none;
+}
+
+.statusLeft, .statusRight {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.statusItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
