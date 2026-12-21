@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>microPi-Desktop</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .shell {
+      --frame: #0f0f11;
+      --canvas: #0a0a0b;
+      --card: #151517;
+      --surface: #1b1b1e;
+      --elevated: #202024;
+      --hover: rgba(255, 255, 255, 0.05);
+      --active: rgba(255, 255, 255, 0.09);
+      --border: rgba(255, 255, 255, 0.075);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --fg: #ededef;
+      --fg-2: #b9b9c2;
+      --muted: #8a8a94;
+      --faint: #5f5f68;
+      --accent: #7c83f7;
+      --accent-soft: rgba(124, 131, 247, 0.13);
+      --warn: #e09f3e;
+      --warn-soft: rgba(224, 159, 62, 0.12);
+      --ok: #3fb97a;
+      --ok-soft: rgba(63, 185, 122, 0.12);
+      --err: #e06c75;
+      --err-soft: rgba(224, 108, 117, 0.12);
+      --info: #6cb6ff;
+      --composer-bg: #1b1b1f;
+      --composer-shadow: 0 12px 30px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.085);
+      --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 10px 28px rgba(0, 0, 0, 0.36);
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .shell.light {
+      --frame: #f0f0f2;
+      --canvas: #fafafa;
+      --card: #ffffff;
+      --surface: #f6f6f8;
+      --elevated: #ececef;
+      --hover: rgba(0, 0, 0, 0.04);
+      --active: rgba(0, 0, 0, 0.07);
+      --border: rgba(0, 0, 0, 0.075);
+      --border-strong: rgba(0, 0, 0, 0.14);
+      --fg: #141416;
+      --fg-2: #3d3d44;
+      --muted: #66666f;
+      --faint: #92929c;
+      --accent: #5b62e8;
+      --accent-soft: rgba(91, 98, 232, 0.10);
+      --warn: #c27803;
+      --warn-soft: rgba(194, 120, 3, 0.10);
+      --ok: #1f8a52;
+      --ok-soft: rgba(31, 138, 82, 0.10);
+      --err: #c93b47;
+      --err-soft: rgba(201, 59, 71, 0.09);
+      --info: #1d6fd6;
+      --composer-bg: #ffffff;
+      --composer-shadow: 0 10px 26px rgba(0, 0, 0, 0.07), 0 0 0 1px rgba(0, 0, 0, 0.09);
+      --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+    .mono { font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace; }
+    .tabnum { font-variant-numeric: tabular-nums; }
+    .scroll-thin::-webkit-scrollbar { width: 5px; height: 5px; }
+    .scroll-thin::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+    .scroll-thin:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
+    .scroll-thin::-webkit-scrollbar-track { background: transparent; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 0.9s linear infinite; }
+
+    /* Shared micro chrome */
+    .icon-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .icon-btn:hover { background: var(--hover); color: var(--fg); }
+    .icon-btn[data-active="true"] { background: var(--active); color: var(--fg); }
+
+    .wt-row {
+      width: 100%;
+      text-align: left;
+      padding: 6px 8px;
+      border-radius: 6px;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      transition: background 100ms ease;
+    }
+    .wt-row:hover { background: var(--hover); }
+    .wt-row[data-active="true"] { background: var(--active); }
+
+    .tab-btn {
+      position: relative;
+      height: 36px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 100ms ease;
+    }
+    .tab-btn:hover { color: var(--fg); }
+    .tab-btn[data-active="true"] { color: var(--fg); }
+    .tab-btn[data-active="true"]::after {
+      content: '';
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      bottom: 0;
+      height: 1.5px;
+      border-radius: 999px;
+      background: var(--fg);
+    }
+
+    /* Exact microPi-Desktop bubbleless chat styles */
+    .mp-user-prompt {
+      background: transparent;
+      border: 0;
+      border-left: 2px solid var(--accent);
+      padding: 2px 0 2px 12px;
+      font-size: 13.5px;
+      font-weight: 500;
+      line-height: 21px;
+      color: var(--fg);
+    }
+    .mp-work-body {
+      margin: 4px 0 2px 6px;
+      padding: 2px 0 2px 12px;
+      border-left: 1px solid var(--border-strong);
+    }
+    .mp-composer {
+      background: var(--composer-bg);
+      border-radius: 24px;
+      box-shadow: var(--composer-shadow);
+      transition: box-shadow 140ms ease;
+    }
+    .mp-composer:focus-within {
+      box-shadow: 0 0 0 1px var(--accent), var(--composer-shadow);
+    }
+    .mp-code {
+      font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--hover);
+      color: var(--fg);
+    }
+
+    /* Approved ask_question card */
+    .ask-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .ask-opt {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      transition: background 110ms ease, border-color 110ms ease;
+    }
+    .ask-opt:hover { background: var(--hover); }
+    .ask-opt[data-selected="true"] {
+      background: var(--accent-soft);
+      border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+    .ask-radio {
+      width: 15px;
+      height: 15px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border-strong);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+      transition: border-color 110ms ease, background 110ms ease;
+    }
+    .ask-opt[data-selected="true"] .ask-radio {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+    .ask-radio-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: #fff;
+      opacity: 0;
+      transform: scale(0.6);
+      transition: opacity 110ms ease, transform 110ms ease;
+    }
+    .ask-opt[data-selected="true"] .ask-radio-dot {
+      opacity: 1;
+      transform: scale(1);
+    }
+    .ask-input {
+      flex: 1;
+      min-width: 0;
+      background: transparent;
+      border: 0;
+      outline: none;
+      font-size: 12.5px;
+      color: var(--fg);
+    }
+    .ask-input::placeholder { color: var(--faint); }
+
+    /* Hairline inspector sections (no boxy card stacking) */
+    .insp-section {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body class="m-0 p-2 sm:p-3 bg-[var(--background)]">
+  <div id="app" class="shell rounded-xl overflow-hidden max-w-[1440px] mx-auto" style="background: var(--frame); color: var(--fg); border: 1px solid var(--border-strong); box-shadow: 0 24px 60px rgba(0,0,0,0.45);">
+
+    <!-- Window Titlebar (38px, quiet monochrome chrome) -->
+    <header class="h-[38px] px-2.5 flex items-center justify-between gap-3 select-none" style="border-bottom: 1px solid var(--border);">
+      <div class="flex items-center gap-1.5 min-w-0">
+        <button id="btn-sidebar" class="icon-btn" title="Toggle sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <div class="flex items-center gap-2 pl-1 min-w-0">
+          <span class="text-xs font-semibold tracking-tight" style="color: var(--fg);">µPi</span>
+          <span style="color: var(--faint);">/</span>
+          <span id="titlebar-project" class="text-xs truncate" style="color: var(--muted);">microPi-Desktop</span>
+          <span style="color: var(--faint);">/</span>
+          <span id="titlebar-title" class="text-xs font-medium truncate" style="color: var(--fg);">Orca shell redesign</span>
+        </div>
+      </div>
+
+      <!-- Center Quick Jump -->
+      <button class="hidden md:flex items-center justify-between gap-8 h-[24px] px-2.5 rounded-md text-xs w-[230px]" style="background: var(--hover); border: 1px solid var(--border); color: var(--muted);">
+        <span class="flex items-center gap-1.5">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          Jump to worktree...
+        </span>
+        <kbd class="mono text-xs" style="color: var(--faint);">⌘K</kbd>
+      </button>
+
+      <!-- Right Actions (minimal icons + subtle counter) -->
+      <div class="flex items-center gap-1 shrink-0">
+        <button id="btn-needs" class="h-[24px] px-2 rounded-md flex items-center gap-1.5 text-xs font-medium transition" style="color: var(--fg-2); background: transparent; border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">
+          <span class="w-1.5 h-1.5 rounded-full" style="background: var(--warn);"></span>
+          <span id="needs-count" class="tabnum">2</span>
+        </button>
+        <div class="w-px h-3.5 mx-0.5" style="background: var(--border);"></div>
+        <button id="btn-theme" class="icon-btn" title="Toggle theme"></button>
+        <button id="btn-inspector" class="icon-btn" title="Toggle inspector">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workbench -->
+    <div class="flex h-[680px]">
+
+      <!-- Far Left Activity Rail (40px) -->
+      <nav class="w-10 shrink-0 py-2 flex flex-col items-center gap-1" style="border-right: 1px solid var(--border);">
+        <button data-rail="workspace" class="rail-btn icon-btn" title="Worktrees">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-6 3-12 7"/></svg>
+        </button>
+        <button data-rail="inbox" class="rail-btn icon-btn relative" title="Inbox">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M22 12h-5l-2 3h-6l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          <span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full" style="background: var(--warn);"></span>
+        </button>
+        <button data-rail="autopilots" class="rail-btn icon-btn" title="Autopilots">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 1.8"/></svg>
+        </button>
+        <button data-rail="memory" class="rail-btn icon-btn" title="Memory & Skills">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        </button>
+        <div class="flex-1"></div>
+        <button class="icon-btn" title="Settings">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </nav>
+
+      <!-- Worktree Sidebar (238px, flat dense IDE list) -->
+      <aside id="sidebar" class="hidden sm:flex w-[238px] shrink-0 flex-col overflow-hidden">
+        <div class="h-9 px-3 flex items-center justify-between shrink-0">
+          <span class="text-xs font-medium" style="color: var(--muted);">Worktrees</span>
+          <button class="icon-btn" title="New worktree">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div id="worktree-list" class="flex-1 overflow-y-auto scroll-thin px-2 pb-3 space-y-3"></div>
+      </aside>
+
+      <!-- Floating Workspace Card (Orca 6px inset) -->
+      <main class="flex-1 min-w-0 p-1.5 flex">
+        <div class="flex-1 min-w-0 rounded-[10px] flex flex-col overflow-hidden" style="background: var(--card); border: 1px solid var(--border); box-shadow: var(--card-shadow);">
+
+          <!-- Underline Tab Strip (36px, zero clutter) -->
+          <div id="tab-strip" class="h-9 px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto" style="border-bottom: 1px solid var(--border);">
+            <div class="flex items-center gap-1 min-w-0">
+              <button data-tab="chat" class="tab-btn">Chat</button>
+              <button data-tab="diff" class="tab-btn">Changes</button>
+              <button data-tab="preview" class="tab-btn">Preview</button>
+              <button data-tab="terminal" class="tab-btn">Terminal</button>
+              <button data-tab="teamwork" class="tab-btn">Board</button>
+            </div>
+            <div class="flex items-center gap-2.5 shrink-0 text-xs">
+              <span id="active-branch-badge" class="hidden md:inline-flex items-center gap-1 mono" style="color: var(--faint);"></span>
+              <span id="active-diff-badge" class="hidden md:inline-flex items-center gap-1 mono tabnum"></span>
+            </div>
+          </div>
+
+          <!-- Content Area -->
+          <div id="main-content" class="flex-1 min-h-0 flex flex-col overflow-hidden"></div>
+        </div>
+      </main>
+
+      <!-- Right Inspector (244px, flat hairline sections — no nested cards) -->
+      <aside id="inspector" class="hidden lg:flex w-[244px] shrink-0 flex-col overflow-y-auto scroll-thin" style="border-left: 1px solid var(--border);">
+        <div class="insp-section space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium" style="color: var(--muted);">Session</span>
+            <span id="insp-status" class="flex items-center gap-1.5 text-xs" style="color: var(--fg-2);"></span>
+          </div>
+          <div class="space-y-1.5 text-xs">
+            <div class="flex justify-between"><span style="color: var(--faint);">Model</span><span class="mono" style="color: var(--fg-2);">claude-opus-4</span></div>
+            <div class="flex justify-between"><span style="color: var(--faint);">Thinking</span><span style="color: var(--fg-2);">high</span></div>
+            <div class="flex justify-between"><span style="color: var(--faint);">Context</span><span class="mono tabnum" style="color: var(--fg-2);">82k / 200k</span></div>
+          </div>
+          <div class="h-[3px] rounded-full overflow-hidden" style="background: var(--active);">
+            <div class="h-full rounded-full" style="width: 41%; background: var(--accent);"></div>
+          </div>
+        </div>
+
+        <div class="insp-section space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium" style="color: var(--muted);">Agents</span>
+            <button id="btn-pause-tw" class="text-xs font-medium px-1.5 py-0.5 rounded transition" style="color: var(--muted); background: transparent; border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)';this.style.color='var(--fg)'" onmouseout="this.style.background='transparent';this.style.color='var(--muted)'">Pause</button>
+          </div>
+          <div class="space-y-1.5 text-xs">
+            <div class="flex items-center justify-between py-0.5">
+              <span class="flex items-center gap-2 min-w-0">
+                <span class="w-2.5 h-2.5 rounded-full border-[1.5px] spin shrink-0" style="border-color: var(--warn); border-top-color: transparent;"></span>
+                <span class="truncate" style="color: var(--fg);">orchestrator</span>
+              </span>
+              <span class="mono" style="color: var(--faint);">sub1</span>
+            </div>
+            <div class="flex items-center justify-between py-0.5">
+              <span class="flex items-center gap-2 min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full shrink-0 ml-0.5 mr-0.5" style="background: var(--accent);"></span>
+                <span class="truncate" style="color: var(--fg-2);">ui-implementer</span>
+              </span>
+              <span class="mono" style="color: var(--faint);">sub2</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="insp-section space-y-2" style="border-bottom: 0;">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium" style="color: var(--muted);">Changed files</span>
+            <span class="mono text-xs tabnum" style="color: var(--faint);">2</span>
+          </div>
+          <div class="space-y-0.5 text-xs mono">
+            <button class="w-full flex items-center justify-between px-1.5 py-1 rounded transition" style="background: transparent; border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">
+              <span class="truncate" style="color: var(--fg-2);">AppShell.module.css</span>
+              <span class="tabnum" style="color: var(--ok);">+28</span>
+            </button>
+            <button class="w-full flex items-center justify-between px-1.5 py-1 rounded transition" style="background: transparent; border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">
+              <span class="truncate" style="color: var(--fg-2);">Sidebar.tsx</span>
+              <span class="tabnum" style="color: var(--ok);">+14</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Status Bar (24px, real daemon info only) -->
+    <footer class="h-6 px-3 flex items-center justify-between text-xs select-none" style="border-top: 1px solid var(--border); color: var(--faint);">
+      <div class="flex items-center gap-3">
+        <span class="flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full" style="background: var(--ok);"></span>
+          daemon
+        </span>
+        <span class="mono">v0.5.11</span>
+      </div>
+      <div class="flex items-center gap-3 mono tabnum">
+        <span>2 running</span>
+        <span id="footer-branch">feat/orca-shell</span>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const state = {
+      light: false,
+      rail: 'workspace',
+      tab: 'chat',
+      sidebarOpen: true,
+      inspectorOpen: true,
+      workOpen: false,
+      paused: false,
+      selectedId: 'wt-desktop',
+      selectedOption: 0,
+      askWriteIn: '',
+      askStatus: 'open',
+      projects: [
+        {
+          name: 'microPi-Desktop',
+          collapsed: false,
+          items: [
+            { id: 'wt-desktop', title: 'Orca shell redesign', branch: 'feat/orca-shell', status: 'question', statusLabel: 'Waiting', add: 42, del: 8, time: 'now', previewUrl: 'http://localhost:5173' },
+            { id: 'wt-preview', title: 'Embedded preview tab', branch: 'feat/browser-tab', status: 'working', statusLabel: 'Running', add: 118, del: 4, time: '2m', previewUrl: 'http://localhost:4177' },
+          ]
+        },
+        {
+          name: 'microPi',
+          collapsed: false,
+          items: [
+            { id: 'wt-steer', title: 'Subagent steer interrupt', branch: 'PiG', status: 'done', statusLabel: 'Done', add: 308, del: 24, time: '14m', previewUrl: 'http://localhost:8080' },
+            { id: 'wt-nyan', title: 'showNyanCat setting', branch: 'feat/nyan-setting', status: 'question', statusLabel: 'Waiting', add: 94, del: 3, time: '28m', previewUrl: 'http://localhost:8080' },
+            { id: 'wt-tw', title: 'Pause / resume teamwork', branch: 'wt/tw-pause', status: 'idle', statusLabel: 'Paused', add: 758, del: 4, time: '1h', previewUrl: 'http://localhost:4177' },
+          ]
+        }
+      ],
+      autopilots: [
+        { id: 'ap1', name: 'Nightly CI & spec audit', cron: '0 3 * * *', repo: 'microPi', last: '4h ago', ok: true },
+        { id: 'ap2', name: 'Dependency check', cron: '0 9 * * 1', repo: 'microPi-Desktop', last: '2d ago', ok: true },
+      ]
+    };
+
+    const allItems = () => state.projects.flatMap(p => p.items.map(i => ({ ...i, project: p.name })));
+    const activeItem = () => allItems().find(i => i.id === state.selectedId) || allItems()[0];
+
+    function esc(str) {
+      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function dotHtml(status) {
+      if (status === 'question') return `<span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--warn);"></span>`;
+      if (status === 'working') return `<span class="w-2.5 h-2.5 rounded-full border-[1.5px] spin shrink-0" style="border-color: var(--accent); border-top-color: transparent;"></span>`;
+      if (status === 'done') return `<span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--info);"></span>`;
+      return `<span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--faint); opacity: 0.5;"></span>`;
+    }
+
+    const themeIcons = {
+      sun: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`,
+      moon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>`
+    };
+
+    const branchIcon = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-6 3-12 7"/></svg>`;
+
+    function renderSidebar() {
+      const el = document.getElementById('worktree-list');
+      el.innerHTML = state.projects.map((p, pi) => `
+        <div>
+          <button data-proj="${pi}" class="proj-toggle w-full flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition" style="color: var(--muted); background: transparent; border: 0; cursor: pointer;" onmouseover="this.style.color='var(--fg)'" onmouseout="this.style.color='var(--muted)'">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(${p.collapsed ? '-90' : '0'}deg); transition: transform 120ms ease;"><path d="m6 9 6 6 6-6"/></svg>
+            <span class="truncate">${p.name}</span>
+            <span class="ml-auto mono tabnum" style="color: var(--faint);">${p.items.length}</span>
+          </button>
+          ${p.collapsed ? '' : `
+            <div class="mt-0.5 space-y-0.5">
+              ${p.items.map(item => {
+                const active = item.id === state.selectedId && state.rail === 'workspace';
+                return `
+                  <button data-wt="${item.id}" class="wt-row" data-active="${active}">
+                    <span class="mt-1.5 w-2.5 flex items-center justify-center shrink-0">${dotHtml(item.status)}</span>
+                    <span class="min-w-0 flex-1">
+                      <span class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-medium truncate" style="color: ${active ? 'var(--fg)' : 'var(--fg-2)'};">${item.title}</span>
+                        <span class="text-xs tabnum shrink-0" style="color: var(--faint);">${item.time}</span>
+                      </span>
+                      <span class="block text-xs mono truncate" style="color: var(--faint);">${item.branch}</span>
+                    </span>
+                  </button>`;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `).join('');
+
+      el.querySelectorAll('.proj-toggle').forEach(b => b.addEventListener('click', () => {
+        const idx = Number(b.dataset.proj);
+        state.projects[idx].collapsed = !state.projects[idx].collapsed;
+        renderSidebar();
+      }));
+      el.querySelectorAll('.wt-btn, .wt-row').forEach(b => b.addEventListener('click', () => {
+        state.selectedId = b.dataset.wt;
+        state.rail = 'workspace';
+        render();
+      }));
+    }
+
+    function renderChat(item) {
+      const options = [
+        {
+          label: 'Keep current µPi bubbleless chat + floating 24px composer',
+          desc: 'Leaves ChatView.tsx and Chat.module.css untouched.',
+          recommended: true,
+        },
+        {
+          label: 'Tighten composer corner radius to match Orca (12px)',
+          desc: 'Closer match to the outer card frame, minor CSS tweak.',
+          recommended: false,
+        },
+      ];
+
+      const askHtml = state.askStatus !== 'open' ? `
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs" style="background: var(--surface); border: 1px solid var(--border); color: var(--muted);">
+          <span>${state.askStatus === 'skipped'
+            ? 'Question skipped'
+            : `Answered: <span style="color: var(--fg); font-weight: 500;">${esc(state.askWriteIn.trim() || options[state.selectedOption].label)}</span>`}</span>
+          <button id="ask-reopen" class="text-xs font-medium" style="color: var(--accent); background: transparent; border: 0; cursor: pointer;">Change</button>
+        </div>
+      ` : `
+        <div class="ask-card">
+          <div class="px-4 pt-3.5 pb-2.5 space-y-1">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2" style="color: var(--muted);">
+                <span class="w-1.5 h-1.5 rounded-full" style="background: var(--accent);"></span>
+                <span class="font-medium">Question</span>
+                <span style="color: var(--faint);">· 1 of 1</span>
+              </div>
+              <span class="mono" style="color: var(--faint);">${item.branch}</span>
+            </div>
+            <div class="text-sm font-medium pt-0.5" style="color: var(--fg);">Which composer &amp; chat layout should we keep?</div>
+            <p class="text-xs leading-relaxed" style="color: var(--muted);">Keeping Chat.module.css unchanged avoids regression risk to streaming, diff cards, or tool folding.</p>
+          </div>
+
+          <div class="px-2 pb-2 space-y-0.5">
+            ${options.map((opt, idx) => {
+              const sel = idx === state.selectedOption && !state.askWriteIn.trim();
+              return `
+                <button data-opt="${idx}" class="opt-btn ask-opt" data-selected="${sel}">
+                  <span class="ask-radio"><span class="ask-radio-dot"></span></span>
+                  <span class="min-w-0 flex-1 space-y-0.5">
+                    <span class="flex items-center gap-2 flex-wrap">
+                      <span class="text-xs font-medium" style="color: var(--fg);">${opt.label}</span>
+                      ${opt.recommended ? `<span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background: var(--accent-soft); color: var(--accent);">Recommended</span>` : ''}
+                    </span>
+                    <span class="block text-xs" style="color: var(--muted);">${opt.desc}</span>
+                  </span>
+                  <kbd class="hidden sm:inline-flex items-center justify-center w-5 h-5 rounded text-xs mono shrink-0 mt-0.5" style="background: var(--hover); color: var(--faint); border: 1px solid var(--border);">${idx + 1}</kbd>
+                </button>`;
+            }).join('')}
+          </div>
+
+          <div class="px-3.5 py-2.5 flex items-center gap-2" style="border-top: 1px solid var(--border); background: color-mix(in srgb, var(--card) 55%, var(--surface));">
+            <input id="ask-writein" type="text" class="ask-input" placeholder="Other — write a custom answer..." value="${esc(state.askWriteIn)}" />
+            <button id="ask-skip" class="h-7 px-2.5 rounded-lg text-xs font-medium transition" style="color: var(--muted); background: transparent; border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">Skip</button>
+            <button id="ask-submit" class="h-7 px-3 rounded-lg text-xs font-medium" style="background: var(--fg); color: var(--canvas); border: 0; cursor: pointer;">Submit</button>
+          </div>
+        </div>
+      `;
+
+      return `
+        <div class="flex-1 min-h-0 flex flex-col">
+          <div class="flex-1 overflow-y-auto scroll-thin px-6 sm:px-10 py-6">
+            <div class="max-w-[740px] mx-auto space-y-6">
+
+              <div class="mp-user-prompt">
+                Give microPi-Desktop Orca's outer shell and worktree sidebar, while keeping our bubbleless chat design and floating composer card.
+              </div>
+
+              <div class="space-y-1">
+                <button id="toggle-work" class="flex items-center gap-1.5 text-xs w-full text-left transition" style="color: var(--muted); background: transparent; border: 0; cursor: pointer;">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transform: rotate(${state.workOpen ? '90' : '0'}deg); transition: transform 110ms ease;"><path d="m9 6 6 6-6 6"/></svg>
+                  <span class="font-medium" style="color: var(--fg-2);">Worked</span>
+                  <span>· 3 tools · 1.4s —</span>
+                  <span class="truncate" style="color: var(--faint);">read AppShell.module.css, Chat.module.css, main.css</span>
+                </button>
+                ${state.workOpen ? `
+                  <div class="mp-work-body space-y-1.5 text-xs mono" style="color: var(--muted);">
+                    <div><span style="color: var(--ok);">read</span> web/src/components/Chat.module.css</div>
+                    <div><span style="color: var(--ok);">read</span> web/src/components/AppShell.module.css</div>
+                    <div><span style="color: var(--accent);">plan</span> Apply Orca shell tokens only to the outer frame; keep ChatView intact.</div>
+                  </div>
+                ` : ''}
+              </div>
+
+              <div class="space-y-2.5 text-[13.5px] leading-[1.62]" style="color: var(--fg);">
+                <p>
+                  The inner thread stays identical to <span class="mp-code">ChatView</span>: left-accented prompt,
+                  collapsible <span class="mp-code">Worked</span> row, bubbleless prose, and the floating composer.
+                </p>
+                <p style="color: var(--fg-2);">
+                  The outer frame uses Orca's single neutral chrome, a <span class="mp-code">6px</span> inset workspace card,
+                  underline tabs, and flat hairline inspector sections.
+                </p>
+              </div>
+
+              ${askHtml}
+            </div>
+          </div>
+
+          <!-- Floating 24px microPi-Desktop Composer -->
+          <div class="px-4 sm:px-8 pb-4 pt-2 shrink-0" style="background: linear-gradient(to top, var(--card) 78%, transparent);">
+            <div class="max-w-[740px] mx-auto">
+              <div class="mp-composer px-4 pt-3 pb-2.5 space-y-2">
+                <div class="text-[13px]" style="color: var(--faint);">Ask anything, steer running agents, or type /</div>
+                <div class="flex items-center justify-between gap-2 pt-0.5">
+                  <div class="flex items-center gap-1">
+                    <button class="h-6 px-2 rounded-full text-xs mono transition" style="background: transparent; color: var(--muted); border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">claude-opus-4</button>
+                    <span style="color: var(--border-strong);">·</span>
+                    <button class="h-6 px-2 rounded-full text-xs transition" style="background: transparent; color: var(--muted); border: 0; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">high</button>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="hidden sm:inline text-xs mono tabnum" style="color: var(--faint);">41%</span>
+                    <button class="w-7 h-7 rounded-full flex items-center justify-center transition" style="background: var(--fg); color: var(--canvas); border: 0; cursor: pointer;" title="Send">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOtherTab(item) {
+      if (state.tab === 'diff') {
+        return `
+          <div class="flex-1 overflow-y-auto scroll-thin text-xs mono">
+            <div class="px-5 py-2.5 flex items-center justify-between" style="border-bottom: 1px solid var(--border); background: var(--surface);">
+              <span style="color: var(--fg);">web/src/components/AppShell.module.css</span>
+              <span class="tabnum"><span style="color: var(--ok);">+${item.add}</span> <span style="color: var(--err);">-${item.del}</span></span>
+            </div>
+            <div class="py-2 leading-6">
+              <div class="px-5" style="color: var(--faint);">@@ -14,6 +14,8 @@ .stage</div>
+              <div class="px-5" style="color: var(--muted);">  display: flex;</div>
+              <div class="px-5" style="background: var(--err-soft); color: var(--err);">- background: var(--bg-canvas);</div>
+              <div class="px-5" style="background: var(--ok-soft); color: var(--ok);">+ background: var(--shell-frame);</div>
+              <div class="px-5" style="background: var(--ok-soft); color: var(--ok);">+ padding: 6px;</div>
+              <div class="px-5" style="background: var(--ok-soft); color: var(--ok);">+ border-radius: 10px;</div>
+              <div class="px-5" style="color: var(--muted);">  min-width: 0;</div>
+            </div>
+          </div>
+        `;
+      }
+      if (state.tab === 'preview') {
+        return `
+          <div class="flex-1 flex flex-col">
+            <div class="h-10 px-3 flex items-center gap-2" style="border-bottom: 1px solid var(--border);">
+              <span class="flex-1 h-7 px-2.5 rounded-md flex items-center mono text-xs truncate" style="background: var(--surface); border: 1px solid var(--border); color: var(--muted);">${item.previewUrl}</span>
+              <button class="icon-btn" title="Reload">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+              </button>
+            </div>
+            <div class="flex-1 flex items-center justify-center p-8" style="background: var(--canvas);">
+              <div class="text-center space-y-1">
+                <div class="text-xs font-medium" style="color: var(--fg);">${item.project}</div>
+                <div class="text-xs mono" style="color: var(--faint);">${item.branch} · ${item.previewUrl}</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+      if (state.tab === 'terminal') {
+        return `
+          <div class="flex-1 p-5 mono text-xs space-y-1.5" style="background: var(--canvas);">
+            <div style="color: var(--muted);">${item.project} (${item.branch}) $ go test ./coding/workflows/</div>
+            <div style="color: var(--ok);">ok  github.com/MichaelKinsy/PiG/coding/workflows  3.575s</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="flex-1 overflow-y-auto scroll-thin">
+          <div class="px-5 py-3 flex items-center justify-between" style="border-bottom: 1px solid var(--border);">
+            <span class="text-xs font-medium" style="color: var(--fg);">Board · <span style="color: var(--muted);">${state.paused ? 'Paused' : 'Active'}</span></span>
+            <button id="tw-pause" class="h-6 px-2.5 rounded-md text-xs font-medium" style="background: var(--hover); border: 1px solid var(--border); color: var(--fg); cursor: pointer;">${state.paused ? 'Resume' : 'Pause'}</button>
+          </div>
+          <div class="divide-y text-xs" style="border-color: var(--border);">
+            <div class="px-5 py-2.5 flex items-center justify-between" style="border-bottom: 1px solid var(--border);">
+              <span style="color: var(--fg-2);"><span class="mono mr-2" style="color: var(--faint);">T1</span>Apply Orca shell tokens around ChatView</span>
+              <span style="color: var(--ok);">done</span>
+            </div>
+            <div class="px-5 py-2.5 flex items-center justify-between">
+              <span style="color: var(--fg);"><span class="mono mr-2" style="color: var(--faint);">T2</span>Add Needs-You inbox view</span>
+              <span style="color: var(--muted);">${state.paused ? 'pending' : 'running'}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const app = document.getElementById('app');
+      app.classList.toggle('light', state.light);
+      document.getElementById('btn-theme').innerHTML = state.light ? themeIcons.moon : themeIcons.sun;
+      document.getElementById('sidebar').style.display = state.sidebarOpen ? '' : 'none';
+      document.getElementById('inspector').style.display = state.inspectorOpen ? '' : 'none';
+      document.getElementById('btn-sidebar').dataset.active = String(state.sidebarOpen);
+      document.getElementById('btn-inspector').dataset.active = String(state.inspectorOpen);
+      document.getElementById('btn-pause-tw').textContent = state.paused ? 'Resume' : 'Pause';
+      document.getElementById('needs-count').textContent = String(allItems().filter(i => i.status === 'question').length);
+      document.getElementById('tab-strip').style.display = state.rail === 'workspace' ? '' : 'none';
+
+      document.querySelectorAll('.rail-btn').forEach(b => {
+        b.dataset.active = String(b.dataset.rail === state.rail);
+      });
+
+      renderSidebar();
+
+      const item = activeItem();
+      document.getElementById('titlebar-project').textContent = item.project;
+      document.getElementById('titlebar-title').textContent = item.title;
+      document.getElementById('active-branch-badge').innerHTML = `${branchIcon}<span>${item.branch}</span>`;
+      document.getElementById('active-diff-badge').innerHTML = `<span style="color: var(--ok);">+${item.add}</span><span style="color: var(--err);">-${item.del}</span>`;
+      document.getElementById('insp-status').innerHTML = `${dotHtml(item.status)}<span>${item.statusLabel}</span>`;
+      document.getElementById('footer-branch').textContent = item.branch;
+
+      document.querySelectorAll('.tab-btn').forEach(b => {
+        b.dataset.active = String(b.dataset.tab === state.tab);
+      });
+
+      const content = document.getElementById('main-content');
+      if (state.rail === 'inbox') {
+        const items = allItems().filter(i => i.status === 'question' || i.status === 'done');
+        content.innerHTML = `
+          <div class="flex-1 overflow-y-auto scroll-thin">
+            <div class="px-6 py-3 text-xs font-medium" style="border-bottom: 1px solid var(--border); color: var(--muted);">Inbox</div>
+            ${items.map(i => `
+              <button data-jump="${i.id}" class="jump-btn w-full text-left px-6 py-3 flex items-center justify-between transition" style="border-bottom: 1px solid var(--border); background: transparent; cursor: pointer;" onmouseover="this.style.background='var(--hover)'" onmouseout="this.style.background='transparent'">
+                <span class="flex items-center gap-3 min-w-0">
+                  ${dotHtml(i.status)}
+                  <span class="min-w-0">
+                    <span class="block text-xs font-medium truncate" style="color: var(--fg);">${i.title}</span>
+                    <span class="block text-xs mono truncate" style="color: var(--faint);">${i.project} · ${i.branch}</span>
+                  </span>
+                </span>
+                <span class="text-xs shrink-0" style="color: ${i.status === 'question' ? 'var(--warn)' : 'var(--muted)'};">${i.statusLabel}</span>
+              </button>`).join('')}
+          </div>
+        `;
+        content.querySelectorAll('.jump-btn').forEach(b => b.addEventListener('click', () => {
+          state.selectedId = b.dataset.jump; state.rail = 'workspace'; state.tab = 'chat'; render();
+        }));
+      } else if (state.rail === 'autopilots') {
+        content.innerHTML = `
+          <div class="flex-1 overflow-y-auto scroll-thin">
+            <div class="px-6 py-3 text-xs font-medium" style="border-bottom: 1px solid var(--border); color: var(--muted);">Autopilots</div>
+            ${state.autopilots.map(a => `
+              <div class="px-6 py-3 flex items-center justify-between text-xs" style="border-bottom: 1px solid var(--border);">
+                <div>
+                  <div class="font-medium" style="color: var(--fg);">${a.name}</div>
+                  <div class="mono" style="color: var(--faint);">${a.cron} · ${a.repo} · ${a.last}</div>
+                </div>
+                <span style="color: var(--ok);">Active</span>
+              </div>`).join('')}
+          </div>
+        `;
+      } else if (state.rail === 'memory') {
+        content.innerHTML = `
+          <div class="px-6 py-5 space-y-1 text-xs">
+            <div class="font-medium" style="color: var(--fg);">Memory &amp; Skills</div>
+            <p style="color: var(--muted);">Existing MemoryTab mounts inside the floating workspace card.</p>
+          </div>
+        `;
+      } else if (state.tab === 'chat') {
+        content.innerHTML = renderChat(item);
+        content.querySelector('#toggle-work')?.addEventListener('click', () => { state.workOpen = !state.workOpen; render(); });
+        content.querySelectorAll('.opt-btn').forEach(b => b.addEventListener('click', () => {
+          state.selectedOption = Number(b.dataset.opt);
+          state.askWriteIn = '';
+          render();
+        }));
+        const writeIn = content.querySelector('#ask-writein');
+        writeIn?.addEventListener('input', (e) => {
+          state.askWriteIn = e.target.value;
+          content.querySelectorAll('.opt-btn').forEach(btn => {
+            btn.dataset.selected = String(Number(btn.dataset.opt) === state.selectedOption && !state.askWriteIn.trim());
+          });
+        });
+        writeIn?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && state.askWriteIn.trim()) { state.askStatus = 'submitted'; render(); }
+        });
+        content.querySelector('#ask-skip')?.addEventListener('click', () => { state.askStatus = 'skipped'; render(); });
+        content.querySelector('#ask-submit')?.addEventListener('click', () => { state.askStatus = 'submitted'; render(); });
+        content.querySelector('#ask-reopen')?.addEventListener('click', () => { state.askStatus = 'open'; render(); });
+      } else {
+        content.innerHTML = renderOtherTab(item);
+        content.querySelector('#tw-pause')?.addEventListener('click', () => { state.paused = !state.paused; render(); });
+      }
+    }
+
+    document.getElementById('btn-theme').addEventListener('click', () => { state.light = !state.light; render(); });
+    document.getElementById('btn-sidebar').addEventListener('click', () => { state.sidebarOpen = !state.sidebarOpen; render(); });
+    document.getElementById('btn-inspector').addEventListener('click', () => { state.inspectorOpen = !state.inspectorOpen; render(); });
+    document.getElementById('btn-needs').addEventListener('click', () => { state.rail = 'inbox'; render(); });
+    document.getElementById('btn-pause-tw').addEventListener('click', () => { state.paused = !state.paused; render(); });
+    document.querySelectorAll('.rail-btn').forEach(b => b.addEventListener('click', () => { state.rail = b.dataset.rail; render(); }));
+    document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => { state.tab = b.dataset.tab; render(); }));
+    render();
+  </script>
+</body>
+</html>

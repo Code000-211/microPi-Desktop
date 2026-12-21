@@ -8,6 +8,7 @@ Applies Orca-inspired neutral outer shell chrome, floating workspace card layout
 
 - **Branch:** `feat/orca-shell` (branched from `release-v0.2.1`)
 - **Implementation commit:** `4a25836` (`feat(ui): apply Orca shell design, activity rail, inbox, and redesigned ask_question card`)
+- **Visual reference prototype:** [`docs/prototypes/orca-shell-prototype.html`](docs/prototypes/orca-shell-prototype.html) — standalone interactive HTML prototype (Dark & Light modes, activity rail, worktree sidebar, floating workspace card, underline tabs, hairline inspector, inbox, bubbleless µPi chat, and redesigned `ask_question` card)
 
 ## Completed Changes
 
