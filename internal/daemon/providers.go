@@ -22,6 +22,18 @@ const (
 	defaultCustomMaxTokens     = 8192
 )
 
+func defaultReasoningThinkingLevelMap() map[string]any {
+	return map[string]any{
+		"off":     "none",
+		"minimal": nil,
+		"low":     "low",
+		"medium":  "medium",
+		"high":    "high",
+		"xhigh":   "xhigh",
+		"max":     "max",
+	}
+}
+
 // CustomModelConfig represents one model entry under a custom/local provider in models.json.
 type CustomModelConfig struct {
 	ID            string `json:"id"`
@@ -158,10 +170,15 @@ func inferReasoningFromModelID(id string) bool {
 	lower := strings.ToLower(id)
 	for _, token := range []string{
 		"deepseek-r1",
+		"deepseek-v4",
+		"deepseek-v3.2",
 		"-r1",
 		":r1",
 		"qwq",
 		"qwen3",
+		"kimi-k2",
+		"kimi-k3",
+		"glm-5",
 		"thinking",
 		"reasoner",
 		"reasoning",
@@ -382,6 +399,11 @@ func (s *Server) handleCustomProviderPut(w http.ResponseWriter, r *http.Request)
 		mm["reasoning"] = m.Reasoning
 		mm["contextWindow"] = m.ContextWindow
 		mm["maxTokens"] = m.MaxTokens
+		if m.Reasoning {
+			if _, hasMap := mm["thinkingLevelMap"]; !hasMap {
+				mm["thinkingLevelMap"] = defaultReasoningThinkingLevelMap()
+			}
+		}
 		serializedModels = append(serializedModels, mm)
 	}
 
@@ -675,6 +697,10 @@ func parseDiscoveredModels(body []byte, ollamaTags bool) ([]CustomModelConfig, b
 	for _, entry := range items {
 		mm, ok := entry.(map[string]any)
 		if !ok {
+			continue
+		}
+		// Filter out synthetic local alias entries such as Radiance's "local-current" (owned_by: "local-alias").
+		if ownedBy, _ := mm["owned_by"].(string); strings.EqualFold(strings.TrimSpace(ownedBy), "local-alias") {
 			continue
 		}
 		id, _ := mm["id"].(string)
