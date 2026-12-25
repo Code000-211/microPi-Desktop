@@ -24,11 +24,12 @@ const (
 
 // CustomModelConfig represents one model entry under a custom/local provider in models.json.
 type CustomModelConfig struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Reasoning     bool   `json:"reasoning"`
-	ContextWindow int    `json:"contextWindow"`
-	MaxTokens     int    `json:"maxTokens"`
+	ID               string             `json:"id"`
+	Name             string             `json:"name"`
+	Reasoning        bool               `json:"reasoning"`
+	ThinkingLevelMap map[string]*string `json:"thinkingLevelMap,omitempty"`
+	ContextWindow    int                `json:"contextWindow"`
+	MaxTokens        int                `json:"maxTokens"`
 }
 
 // CustomProviderSummary describes a configured provider from ~/.micropi/agent/models.json
@@ -158,6 +159,9 @@ func inferReasoningFromModelID(id string) bool {
 	lower := strings.ToLower(id)
 	for _, token := range []string{
 		"deepseek-r1",
+		"deepseek-v4",
+		"deepseek-v4p1",
+		"deepseek-flash",
 		"-r1",
 		":r1",
 		"qwq",
@@ -176,6 +180,145 @@ func inferReasoningFromModelID(id string) bool {
 		}
 	}
 	return false
+}
+
+func isDeepSeekV4ModelID(id string) bool {
+	lower := strings.ToLower(id)
+	return strings.Contains(lower, "deepseek-v4") ||
+		strings.Contains(lower, "deepseek-v4p1") ||
+		strings.Contains(lower, "deepseek-flash")
+}
+
+func defaultCustomThinkingLevelMap() map[string]*string {
+	return map[string]*string{
+		"off":   new("none"),
+		"xhigh": new("xhigh"),
+		"max":   new("max"),
+	}
+}
+
+func cloneThinkingLevelMap(in map[string]*string) map[string]*string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*string, len(in))
+	for k, v := range in {
+		if v != nil {
+			out[k] = new(*v)
+		} else {
+			out[k] = nil
+		}
+	}
+	return out
+}
+
+func parseThinkingLevelMapAny(raw any) map[string]*string {
+	m, ok := raw.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]*string, len(m))
+	for k, v := range m {
+		if v == nil {
+			out[k] = nil
+			continue
+		}
+		if s, ok := v.(string); ok {
+			out[k] = new(s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stringSliceFromAny(raw any) ([]string, bool) {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out, true
+}
+
+func thinkingLevelMapFromEfforts(efforts []string) (map[string]*string, bool) {
+	allowed := make(map[string]string, len(efforts))
+	for _, raw := range efforts {
+		wire := strings.ToLower(strings.TrimSpace(raw))
+		switch wire {
+		case "none", "off":
+			if _, exists := allowed["off"]; !exists {
+				allowed["off"] = wire
+			}
+		case "minimal", "low", "medium", "high", "xhigh", "max":
+			allowed[wire] = wire
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, false
+	}
+	levels := []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+	tlm := make(map[string]*string, len(levels))
+	hasReasoning := false
+	for _, lvl := range levels {
+		if wire, ok := allowed[lvl]; ok {
+			tlm[lvl] = new(wire)
+			if lvl != "off" {
+				hasReasoning = true
+			}
+		} else {
+			tlm[lvl] = nil
+		}
+	}
+	return tlm, hasReasoning
+}
+
+func extractReasoningAndThinkingMap(mm map[string]any, id string) (bool, map[string]*string) {
+	for _, key := range []string{"supported_reasoning_efforts", "reasoning_efforts", "thinking_levels"} {
+		if efforts, present := stringSliceFromAny(mm[key]); present {
+			if len(efforts) == 0 {
+				return false, nil
+			}
+			if tlm, hasReasoning := thinkingLevelMapFromEfforts(efforts); len(tlm) > 0 {
+				return hasReasoning, tlm
+			}
+		}
+	}
+	for _, key := range []string{"reasoning", "supports_reasoning"} {
+		if flag, ok := mm[key].(bool); ok {
+			if flag {
+				return true, defaultCustomThinkingLevelMap()
+			}
+			return false, nil
+		}
+	}
+	if caps, ok := mm["capabilities"].(map[string]any); ok {
+		for _, key := range []string{"reasoning", "thinking"} {
+			if flag, ok := caps[key].(bool); ok {
+				if flag {
+					return true, defaultCustomThinkingLevelMap()
+				}
+				return false, nil
+			}
+		}
+	} else if capsList, ok := stringSliceFromAny(mm["capabilities"]); ok {
+		for _, c := range capsList {
+			lc := strings.ToLower(strings.TrimSpace(c))
+			if lc == "thinking" || lc == "reasoning" {
+				return true, defaultCustomThinkingLevelMap()
+			}
+		}
+	}
+	if inferReasoningFromModelID(id) {
+		return true, defaultCustomThinkingLevelMap()
+	}
+	return false, nil
 }
 
 func sanitizeCustomModels(in []CustomModelConfig) ([]CustomModelConfig, error) {
@@ -203,11 +346,12 @@ func sanitizeCustomModels(in []CustomModelConfig) ([]CustomModelConfig, error) {
 			maxTok = ctxWin
 		}
 		out = append(out, CustomModelConfig{
-			ID:            id,
-			Name:          name,
-			Reasoning:     m.Reasoning,
-			ContextWindow: ctxWin,
-			MaxTokens:     maxTok,
+			ID:               id,
+			Name:             name,
+			Reasoning:        m.Reasoning,
+			ThinkingLevelMap: cloneThinkingLevelMap(m.ThinkingLevelMap),
+			ContextWindow:    ctxWin,
+			MaxTokens:        maxTok,
 		})
 	}
 	if len(out) == 0 {
@@ -261,11 +405,12 @@ func (s *Server) listCustomProvidersLocked() ([]CustomProviderSummary, error) {
 				maxTok = defaultCustomMaxTokens
 			}
 			models = append(models, CustomModelConfig{
-				ID:            mid,
-				Name:          name,
-				Reasoning:     reasoning,
-				ContextWindow: ctxWin,
-				MaxTokens:     maxTok,
+				ID:               mid,
+				Name:             name,
+				Reasoning:        reasoning,
+				ThinkingLevelMap: parseThinkingLevelMapAny(mm["thinkingLevelMap"]),
+				ContextWindow:    ctxWin,
+				MaxTokens:        maxTok,
 			})
 		}
 		if api == "" {
@@ -372,16 +517,37 @@ func (s *Server) handleCustomProviderPut(w http.ResponseWriter, r *http.Request)
 	serializedModels := make([]any, 0, len(models))
 	for _, m := range models {
 		mm := map[string]any{}
+		hasExistingThinkingMap := false
 		if prev, ok := existingModels[m.ID]; ok {
 			for k, v := range prev {
 				mm[k] = v
 			}
+			_, hasExistingThinkingMap = prev["thinkingLevelMap"]
 		}
 		mm["id"] = m.ID
 		mm["name"] = m.Name
 		mm["reasoning"] = m.Reasoning
 		mm["contextWindow"] = m.ContextWindow
 		mm["maxTokens"] = m.MaxTokens
+		if !hasExistingThinkingMap {
+			if len(m.ThinkingLevelMap) > 0 {
+				mm["thinkingLevelMap"] = m.ThinkingLevelMap
+			} else if m.Reasoning {
+				mm["thinkingLevelMap"] = defaultCustomThinkingLevelMap()
+			}
+		}
+		if m.Reasoning && isDeepSeekV4ModelID(m.ID) {
+			compat := map[string]any{}
+			if prevCompat, ok := mm["compat"].(map[string]any); ok {
+				for k, v := range prevCompat {
+					compat[k] = v
+				}
+			}
+			if _, exists := compat["requiresReasoningContentOnAssistantMessages"]; !exists {
+				compat["requiresReasoningContentOnAssistantMessages"] = true
+			}
+			mm["compat"] = compat
+		}
 		serializedModels = append(serializedModels, mm)
 	}
 
@@ -677,6 +843,9 @@ func parseDiscoveredModels(body []byte, ollamaTags bool) ([]CustomModelConfig, b
 		if !ok {
 			continue
 		}
+		if ownedBy, _ := mm["owned_by"].(string); strings.EqualFold(strings.TrimSpace(ownedBy), "local-alias") {
+			continue
+		}
 		id, _ := mm["id"].(string)
 		if strings.TrimSpace(id) == "" {
 			id, _ = mm["name"].(string)
@@ -709,12 +878,14 @@ func parseDiscoveredModels(body []byte, ollamaTags bool) ([]CustomModelConfig, b
 		if maxTok > ctxWin {
 			maxTok = ctxWin
 		}
+		reasoning, thinkingMap := extractReasoningAndThinkingMap(mm, id)
 		out = append(out, CustomModelConfig{
-			ID:            id,
-			Name:          name,
-			Reasoning:     inferReasoningFromModelID(id),
-			ContextWindow: ctxWin,
-			MaxTokens:     maxTok,
+			ID:               id,
+			Name:             name,
+			Reasoning:        reasoning,
+			ThinkingLevelMap: thinkingMap,
+			ContextWindow:    ctxWin,
+			MaxTokens:        maxTok,
 		})
 	}
 	slices.SortFunc(out, func(a, b CustomModelConfig) int {
@@ -790,6 +961,9 @@ func (s *Server) enrichOllamaContextWindows(ctx context.Context, origin string, 
 				for _, c := range caps {
 					if s, ok := c.(string); ok && strings.EqualFold(s, "thinking") {
 						models[idx].Reasoning = true
+						if len(models[idx].ThinkingLevelMap) == 0 {
+							models[idx].ThinkingLevelMap = defaultCustomThinkingLevelMap()
+						}
 					}
 				}
 			}
