@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -49,6 +48,7 @@ type Server struct {
 	hub                   *SessionHub
 	sshTunnels            *SSHTunnelManager
 	oauthFlows            *oauthFlowManager
+	authSessions          *authSessionManager
 	settingsMu            sync.Mutex
 	updateMu              sync.Mutex
 	updateCacheMu         sync.Mutex
@@ -91,6 +91,7 @@ func NewServer(opts Options) (*Server, error) {
 		locker:        locker,
 		hub:           NewSessionHub(agentDir, locker),
 		sshTunnels:    NewSSHTunnelManager(),
+		authSessions:  newAuthSessionManager(),
 		httpClient:    &http.Client{Timeout: 15 * time.Second},
 		mux:           http.NewServeMux(),
 		allowedHosts:  map[string]bool{},
@@ -129,8 +130,10 @@ func (s *Server) Close() {
 }
 
 func (s *Server) registerRoutes(webFS fs.FS) {
-	// Health, runtime info, app self-update, notifications & SSH remote tunnel
+	// Health, auth bootstrap, runtime info, app self-update, notifications & SSH remote tunnel
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /auth/bootstrap", s.handleAuthBootstrap)
+	s.mux.HandleFunc("POST /api/auth/bootstrap", s.handleAuthBootstrapIssue)
 	s.mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.mux.HandleFunc("GET /api/app/update", s.handleAppUpdateGet)
 	s.mux.HandleFunc("POST /api/app/update", s.handleAppUpdatePost)
@@ -301,8 +304,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		got := extractToken(r)
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+		if !s.isAuthorized(r) {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}

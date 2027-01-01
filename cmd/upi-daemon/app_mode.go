@@ -90,18 +90,52 @@ func isChromiumBinary(path string) bool {
 	return false
 }
 
-func buildAppURL(boundTCP, token string) string {
+func buildAppURL(boundTCP, bootstrapNonce string) string {
 	u := url.URL{
 		Scheme: "http",
 		Host:   boundTCP,
 		Path:   "/",
 	}
-	if token != "" {
+	if bootstrapNonce != "" {
+		u.Path = "/auth/bootstrap"
 		q := u.Query()
-		q.Set("token", token)
+		q.Set("nonce", bootstrapNonce)
 		u.RawQuery = q.Encode()
 	}
 	return u.String()
+}
+
+// requestBootstrapNonce exchanges the daemon bearer token (in the Authorization header,
+// never in the URL or CLI args) for a short-lived, single-use bootstrap nonce.
+func requestBootstrapNonce(addr, token string) (string, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" || token == "" {
+		return "", nil
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/api/auth/bootstrap", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("bootstrap nonce request returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return "", err
+	}
+	if payload.Nonce == "" {
+		return "", errors.New("bootstrap nonce response was empty")
+	}
+	return payload.Nonce, nil
 }
 
 func buildBrowserArgs(browser browserLaunch, appURL, profileDir string) []string {

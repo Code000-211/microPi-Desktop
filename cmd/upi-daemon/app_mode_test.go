@@ -29,14 +29,74 @@ func TestIsChromiumBinary(t *testing.T) {
 	}
 }
 
-func TestBuildAppURL(t *testing.T) {
+func TestAppModeBuildURL(t *testing.T) {
 	got := buildAppURL("127.0.0.1:4242", "abc+123=")
-	if got != "http://127.0.0.1:4242/?token=abc%2B123%3D" {
-		t.Fatalf("buildAppURL with token = %q", got)
+	if got != "http://127.0.0.1:4242/auth/bootstrap?nonce=abc%2B123%3D" {
+		t.Fatalf("buildAppURL with nonce = %q", got)
 	}
-	noTok := buildAppURL("127.0.0.1:4242", "")
-	if noTok != "http://127.0.0.1:4242/" {
-		t.Fatalf("buildAppURL without token = %q", noTok)
+	if strings.Contains(got, "token=") {
+		t.Fatalf("buildAppURL must not include token query parameter: %q", got)
+	}
+	noNonce := buildAppURL("127.0.0.1:4242", "")
+	if noNonce != "http://127.0.0.1:4242/" {
+		t.Fatalf("buildAppURL without nonce = %q", noNonce)
+	}
+}
+
+func TestAppModeURLNeverContainsBearerToken(t *testing.T) {
+	const bearerToken = "deadbeef-long-lived-daemon-bearer-token"
+	const bootstrapNonce = "one-time-nonce-012345"
+
+	appURL := buildAppURL("127.0.0.1:4242", bootstrapNonce)
+	if strings.Contains(appURL, bearerToken) || strings.Contains(appURL, "token=") {
+		t.Fatalf("appURL leaked bearer token: %q", appURL)
+	}
+	args := buildBrowserArgs(
+		browserLaunch{bin: "/usr/bin/chromium", isChromium: true},
+		appURL,
+		"/tmp/upi-profile",
+	)
+	for _, arg := range args {
+		if strings.Contains(arg, bearerToken) || strings.Contains(arg, "token=") {
+			t.Fatalf("browser arg leaked bearer token: %q", arg)
+		}
+	}
+	if args[0] != "--app=http://127.0.0.1:4242/auth/bootstrap?nonce="+bootstrapNonce {
+		t.Fatalf("unexpected --app arg: %q", args[0])
+	}
+}
+
+func TestAppModeRequestBootstrapNonce(t *testing.T) {
+	const bearerToken = "tok-secret"
+	const wantNonce = "nonce-xyz"
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/auth/bootstrap" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.RawQuery != "" {
+			t.Errorf("requestBootstrapNonce must not send query params, got %q", r.URL.RawQuery)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+bearerToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"nonce":"` + wantNonce + `"}`))
+	}))
+	defer ts.Close()
+
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	got, err := requestBootstrapNonce(addr, bearerToken)
+	if err != nil || got != wantNonce {
+		t.Fatalf("requestBootstrapNonce = (%q, %v), want (%q, nil)", got, err, wantNonce)
+	}
+	if _, err := requestBootstrapNonce(addr, "wrong"); err == nil {
+		t.Fatalf("expected error for unauthorized token")
+	}
+	if got, err := requestBootstrapNonce(addr, ""); err != nil || got != "" {
+		t.Fatalf("requestBootstrapNonce(empty token) = (%q, %v), want (\"\", nil)", got, err)
 	}
 }
 
@@ -84,13 +144,13 @@ func TestBuildBrowserArgsFlatpakAndNative(t *testing.T) {
 	}
 	fpArgs := buildBrowserArgs(
 		browserLaunch{bin: "/usr/bin/flatpak", flatpakAppID: "com.google.Chrome", isChromium: true},
-		"http://127.0.0.1:4242/?token=abc",
+		"http://127.0.0.1:4242/auth/bootstrap?nonce=abc",
 		"/tmp/upi-profile",
 	)
 	joined := strings.Join(fpArgs, " ")
 	for _, want := range []string{
 		"run --filesystem=/tmp/upi-profile com.google.Chrome",
-		"--app=http://127.0.0.1:4242/?token=abc",
+		"--app=http://127.0.0.1:4242/auth/bootstrap?nonce=abc",
 		"--user-data-dir=/tmp/upi-profile",
 		"--class=microPi",
 		"--name=microPi",

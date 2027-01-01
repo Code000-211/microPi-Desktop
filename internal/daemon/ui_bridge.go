@@ -32,9 +32,70 @@ type UIRequest struct {
 	Message     string                      `json:"message,omitempty"`
 	Options     []string                    `json:"options,omitempty"`
 	Questions   []extension.AskQuestionItem `json:"questions,omitempty"`
-	Placeholder *string                     `json:"placeholder,omitempty"`
-	Prefill     *string                     `json:"prefill,omitempty"`
-	TimeoutMs   *float64                    `json:"timeoutMs,omitempty"`
+	Placeholder  *string                     `json:"placeholder,omitempty"`
+	Prefill      *string                     `json:"prefill,omitempty"`
+	TimeoutMs    *float64                    `json:"timeoutMs,omitempty"`
+	RequireHuman bool                        `json:"requireHuman,omitempty"`
+}
+
+const (
+	// DefaultNoSubscriberGrace is how long ask() waits for a WebSocket UI client
+	// to connect before failing closed when no subscribers are attached.
+	DefaultNoSubscriberGrace = 5 * time.Second
+	// DefaultMaxDialogTimeout is the upper bound for blocking UI dialogs,
+	// preventing unattended sessions from hanging indefinitely.
+	DefaultMaxDialogTimeout = 10 * time.Minute
+)
+
+type requireHumanKey struct{}
+
+// WithRequireHuman returns a context marking confirmation dialogs invoked with ctx
+// as requiring explicit human interaction (never bypassed by AutoApprove or drained
+// by SetAutoApprove).
+func WithRequireHuman(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, requireHumanKey{}, true)
+}
+
+func requiresHumanFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(requireHumanKey{}).(bool)
+	return v
+}
+
+// WebUIOption configures optional WebUIContext behavior.
+type WebUIOption func(*WebUIContext)
+
+// WithHasSubscribers registers a callback reporting whether at least one WebSocket
+// UI client is currently attached to the session. When provided, blocking dialogs
+// fail closed after the no-subscriber grace window if no client is connected.
+func WithHasSubscribers(fn func() bool) WebUIOption {
+	return func(u *WebUIContext) {
+		u.hasSubscribers = fn
+	}
+}
+
+// WithNoSubscriberGrace overrides how long ask() waits for a WebSocket client to
+// connect before failing closed when hasSubscribers reports false.
+func WithNoSubscriberGrace(d time.Duration) WebUIOption {
+	return func(u *WebUIContext) {
+		if d > 0 {
+			u.noSubGrace = d
+		}
+	}
+}
+
+// WithMaxDialogTimeout overrides the maximum lifetime of a blocking UI dialog.
+func WithMaxDialogTimeout(d time.Duration) WebUIOption {
+	return func(u *WebUIContext) {
+		if d > 0 {
+			u.maxTimeout = d
+		}
+	}
 }
 
 // UIResponse is the answer sent back over WebSocket by a frontend client.
@@ -73,6 +134,9 @@ type WebUIContext struct {
 	widgets         map[string]UIWidgetState
 	pending         map[string]pendingUIDialog
 	tuiNoticeIssued bool
+	hasSubscribers  func() bool
+	noSubGrace      time.Duration
+	maxTimeout      time.Duration
 }
 
 type pendingUIDialog struct {
@@ -81,15 +145,23 @@ type pendingUIDialog struct {
 }
 
 // NewWebUIContext creates a structured UIContext bridge emitting events through emit.
-func NewWebUIContext(emit func(msgType string, payload any)) *WebUIContext {
-	return &WebUIContext{
+func NewWebUIContext(emit func(msgType string, payload any), opts ...WebUIOption) *WebUIContext {
+	u := &WebUIContext{
 		UIContext:      extension.NoopUIContext,
 		emit:           emit,
 		workingVisible: true,
 		statuses:       make(map[string]string),
 		widgets:        make(map[string]UIWidgetState),
 		pending:        make(map[string]pendingUIDialog),
+		noSubGrace:     DefaultNoSubscriberGrace,
+		maxTimeout:     DefaultMaxDialogTimeout,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(u)
+		}
+	}
+	return u
 }
 
 // AutoApprove reports whether confirmation dialogs are automatically approved for this session.
@@ -100,26 +172,27 @@ func (u *WebUIContext) AutoApprove() bool {
 }
 
 // SetAutoApprove toggles per-session auto-approval for Confirm dialogs. When enabled,
-// any currently pending confirm dialogs are immediately approved.
+// any currently pending confirm dialogs are immediately approved unless they require
+// explicit human confirmation (RequireHuman).
 func (u *WebUIContext) SetAutoApprove(enabled bool) bool {
 	u.mu.Lock()
 	u.autoApprove = enabled
 	var toApprove []pendingUIDialog
 	if enabled {
 		for id, p := range u.pending {
-			if p.req.Kind == "confirm" {
+			if p.req.Kind == "confirm" && !p.req.RequireHuman {
 				toApprove = append(toApprove, p)
 				delete(u.pending, id)
+				select {
+				case p.ch <- UIResponse{ID: p.req.ID, Confirmed: true}:
+				default:
+				}
 			}
 		}
 	}
 	u.mu.Unlock()
 
 	for _, p := range toApprove {
-		select {
-		case p.ch <- UIResponse{ID: p.req.ID, Confirmed: true}:
-		default:
-		}
 		u.emit("ui_resolved", map[string]string{"id": p.req.ID, "reason": "auto_approved"})
 	}
 	u.emit("ui_auto_approve", map[string]bool{"enabled": enabled})
@@ -156,14 +229,14 @@ func (u *WebUIContext) Resolve(resp UIResponse) bool {
 	p, ok := u.pending[resp.ID]
 	if ok {
 		delete(u.pending, resp.ID)
+		select {
+		case p.ch <- resp:
+		default:
+		}
 	}
 	u.mu.Unlock()
 	if !ok {
 		return false
-	}
-	select {
-	case p.ch <- resp:
-	default:
 	}
 	u.emit("ui_resolved", map[string]string{"id": resp.ID})
 	return true
@@ -174,16 +247,34 @@ func (u *WebUIContext) CancelAll() {
 	u.mu.Lock()
 	pending := u.pending
 	u.pending = make(map[string]pendingUIDialog)
-	u.mu.Unlock()
 	for id, p := range pending {
 		select {
 		case p.ch <- UIResponse{ID: id, Cancelled: true}:
 		default:
 		}
 	}
+	u.mu.Unlock()
+}
+
+func (u *WebUIContext) dialogConfig() (hasSubFn func() bool, graceDur, maxTimeout time.Duration) {
+	u.mu.Lock()
+	hasSubFn = u.hasSubscribers
+	graceDur = u.noSubGrace
+	maxTimeout = u.maxTimeout
+	u.mu.Unlock()
+	if graceDur <= 0 {
+		graceDur = DefaultNoSubscriberGrace
+	}
+	if maxTimeout <= 0 {
+		maxTimeout = DefaultMaxDialogTimeout
+	}
+	return hasSubFn, graceDur, maxTimeout
 }
 
 func (u *WebUIContext) ask(ctx context.Context, req UIRequest) (UIResponse, error) {
+	if requiresHumanFromContext(ctx) {
+		req.RequireHuman = true
+	}
 	req.ID = uuid.NewString()
 	ch := make(chan UIResponse, 1)
 	u.mu.Lock()
@@ -192,34 +283,108 @@ func (u *WebUIContext) ask(ctx context.Context, req UIRequest) (UIResponse, erro
 
 	u.emit("ui_request", req)
 
-	var timeoutCh <-chan time.Time
+	hasSubFn, graceDur, maxTimeout := u.dialogConfig()
+
+	var timeoutDuration time.Duration
 	if req.TimeoutMs != nil && *req.TimeoutMs > 0 {
-		timer := time.NewTimer(time.Duration(*req.TimeoutMs * float64(time.Millisecond)))
+		timeoutDuration = time.Duration(*req.TimeoutMs * float64(time.Millisecond))
+		if maxTimeout > 0 && timeoutDuration > maxTimeout {
+			timeoutDuration = maxTimeout
+		}
+	} else if maxTimeout > 0 {
+		timeoutDuration = maxTimeout
+	}
+
+	var timeoutCh <-chan time.Time
+	if timeoutDuration > 0 {
+		timer := time.NewTimer(timeoutDuration)
 		defer timer.Stop()
 		timeoutCh = timer.C
 	}
 
-	select {
-	case resp := <-ch:
-		if resp.Cancelled {
+	var (
+		graceT  *time.Timer
+		graceCh <-chan time.Time
+		pollCh  <-chan time.Time
+	)
+	defer func() {
+		if graceT != nil {
+			graceT.Stop()
+		}
+	}()
+	if hasSubFn != nil {
+		if !hasSubFn() {
+			graceT = time.NewTimer(graceDur)
+			graceCh = graceT.C
+		}
+		pollInterval := graceDur / 4
+		if pollInterval > 250*time.Millisecond {
+			pollInterval = 250 * time.Millisecond
+		}
+		if pollInterval < time.Millisecond {
+			pollInterval = time.Millisecond
+		}
+		pollT := time.NewTicker(pollInterval)
+		defer pollT.Stop()
+		pollCh = pollT.C
+	}
+
+	finishCancelled := func(reason string) (UIResponse, error) {
+		if !u.removePending(req.ID) {
+			select {
+			case resp := <-ch:
+				if resp.Cancelled {
+					return UIResponse{}, context.Canceled
+				}
+				return resp, nil
+			default:
+			}
 			return UIResponse{}, context.Canceled
 		}
-		return resp, nil
-	case <-timeoutCh:
-		u.removePending(req.ID)
-		u.emit("ui_resolved", map[string]string{"id": req.ID, "reason": "timeout"})
+		u.emit("ui_resolved", map[string]string{"id": req.ID, "reason": reason})
 		return UIResponse{}, context.Canceled
-	case <-ctx.Done():
-		u.removePending(req.ID)
-		u.emit("ui_resolved", map[string]string{"id": req.ID, "reason": "aborted"})
-		return UIResponse{}, context.Canceled
+	}
+
+	for {
+		select {
+		case resp := <-ch:
+			if resp.Cancelled {
+				return UIResponse{}, context.Canceled
+			}
+			return resp, nil
+		case <-pollCh:
+			if hasSubFn() {
+				if graceT != nil {
+					graceT.Stop()
+					graceT = nil
+					graceCh = nil
+				}
+			} else if graceCh == nil {
+				graceT = time.NewTimer(graceDur)
+				graceCh = graceT.C
+			}
+		case <-graceCh:
+			graceT = nil
+			graceCh = nil
+			if !hasSubFn() {
+				return finishCancelled("no_subscribers")
+			}
+		case <-timeoutCh:
+			return finishCancelled("timeout")
+		case <-ctx.Done():
+			return finishCancelled("aborted")
+		}
 	}
 }
 
-func (u *WebUIContext) removePending(id string) {
+func (u *WebUIContext) removePending(id string) bool {
 	u.mu.Lock()
-	delete(u.pending, id)
+	_, ok := u.pending[id]
+	if ok {
+		delete(u.pending, id)
+	}
 	u.mu.Unlock()
+	return ok
 }
 
 // Select asks the frontend to choose one option from options.
@@ -231,16 +396,30 @@ func (u *WebUIContext) Select(ctx context.Context, title string, options []strin
 	return resp.Value, nil
 }
 
-// Confirm asks the frontend for a yes/no confirmation.
+// Confirm asks the frontend for a yes/no confirmation. Confirmation dialogs called
+// with a context tagged by WithRequireHuman are never auto-approved.
 func (u *WebUIContext) Confirm(ctx context.Context, title, message string, opts extension.ExtensionUIDialogOptions) (bool, error) {
-	if u.AutoApprove() {
+	requireHuman := requiresHumanFromContext(ctx)
+	if !requireHuman && u.AutoApprove() {
 		return true, nil
 	}
-	resp, err := u.ask(ctx, UIRequest{Kind: "confirm", Title: title, Message: message, TimeoutMs: opts.Timeout})
+	resp, err := u.ask(ctx, UIRequest{
+		Kind:         "confirm",
+		Title:        title,
+		Message:      message,
+		TimeoutMs:    opts.Timeout,
+		RequireHuman: requireHuman,
+	})
 	if err != nil {
 		return false, err
 	}
 	return resp.Confirmed, nil
+}
+
+// ConfirmHuman asks the frontend for a yes/no confirmation that always requires
+// explicit human interaction, bypassing AutoApprove and SetAutoApprove draining.
+func (u *WebUIContext) ConfirmHuman(ctx context.Context, title, message string, opts extension.ExtensionUIDialogOptions) (bool, error) {
+	return u.Confirm(WithRequireHuman(ctx), title, message, opts)
 }
 
 // Input asks the frontend for single-line text input.

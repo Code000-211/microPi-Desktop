@@ -120,7 +120,11 @@ func main() {
 			if focusExistingAppWindow() {
 				return
 			}
-			appURL := buildAppURL(existing.Addr, existing.Token)
+			nonce, err := requestBootstrapNonce(existing.Addr, existing.Token)
+			if err != nil {
+				log.Fatalf("request bootstrap nonce: %v", err)
+			}
+			appURL := buildAppURL(existing.Addr, nonce)
 			profileDir := filepath.Join(appDataDir, "browser-profile")
 			if _, err := launchAppWindow(browser, appURL, profileDir); err != nil {
 				log.Fatalf("launch app window: %v", err)
@@ -253,7 +257,7 @@ func main() {
 		if boundTCP == "" {
 			log.Fatalf("--app mode requires a TCP --listen address")
 		}
-		appURL := buildAppURL(boundTCP, token)
+		appURL := buildAppURL(boundTCP, srv.IssueBootstrapNonce())
 		profileDir := filepath.Join(appDataDir, "browser-profile")
 		browserCmd, err := launchAppWindow(browser, appURL, profileDir)
 		if err != nil {
@@ -278,7 +282,7 @@ func main() {
 				return
 			}
 		} else {
-			log.Printf("microPi opened via %s at %s (Ctrl+C to stop)", filepath.Base(browser.bin), appURL)
+			log.Printf("microPi opened via %s at http://%s/ (Ctrl+C to stop)", filepath.Base(browser.bin), boundTCP)
 			select {
 			case <-sigCh:
 			case err := <-serveErrCh:

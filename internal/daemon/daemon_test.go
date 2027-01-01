@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1053,8 +1054,25 @@ func TestSSHRemoteAutoDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RemotePlatformProbeScript failed: %v (%s)", err, string(probeOut))
 	}
-	if _, _, err := parseRemotePlatform(string(probeOut)); err != nil {
-		t.Fatalf("parseRemotePlatform(real probe %q) failed: %v", string(probeOut), err)
+	probeStr := string(probeOut)
+	if runtime.GOOS == "linux" {
+		if _, _, err := parseRemotePlatform(probeStr); err != nil {
+			t.Fatalf("parseRemotePlatform(real probe %q) failed: %v", probeStr, err)
+		}
+	} else {
+		hasMarker := false
+		for _, line := range strings.Split(probeStr, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "UPI_PLATFORM:") {
+				hasMarker = true
+				break
+			}
+		}
+		if !hasMarker {
+			t.Fatalf("RemotePlatformProbeScript output %q missing UPI_PLATFORM: prefix", probeStr)
+		}
+		if _, _, err := parseRemotePlatform(probeStr); err == nil || !strings.Contains(err.Error(), "Linux only") {
+			t.Fatalf("parseRemotePlatform(real probe %q) err = %v, want unsupported-OS (Linux only) error", probeStr, err)
+		}
 	}
 
 	fakeHome := t.TempDir()
@@ -1396,23 +1414,23 @@ func TestBuiltInCommandsWorkflowsAndAskQuestions(t *testing.T) {
 	for _, c := range cmds.Commands {
 		found[c.Name] = true
 	}
-	for _, want := range []string{"grill-me", "plan", "goal", "deep", "teamwork"} {
+	for _, want := range []string{"grill-me", "plan", "formal-design", "goal", "hydra", "teamwork", "swarm"} {
 		if !found[want] {
 			t.Fatalf("missing built-in command /%s in %+v", want, cmds.Commands)
 		}
 	}
 
-	// Toggle Deep Reasoning via POST /workflow/action and verify GET /workflow reflects it.
+	// Execute a workflow action via POST /workflow/action and verify it returns a valid snapshot.
 	actResp := doReq(t, http.MethodPost, ts.URL+"/api/sessions/"+created.ID+"/workflow/action", "tok", map[string]any{
-		"action": "deep_toggle",
+		"action": "plan_exit",
 	})
 	if actResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /workflow/action = %d", actResp.StatusCode)
 	}
 	var wf coding.WorkflowSnapshot
 	decodeJSON(t, actResp, &wf)
-	if !wf.DeepReasoning {
-		t.Fatalf("expected deepReasoning=true after deep_toggle, got %+v", wf)
+	if wf.Plan != nil && wf.Plan.Active {
+		t.Fatalf("expected plan inactive after plan_exit, got %+v", wf.Plan)
 	}
 
 	// GET /jobs/{jobId}/transcript returns empty arrays cleanly for unknown ID.

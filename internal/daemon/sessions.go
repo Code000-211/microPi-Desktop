@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/agent"
@@ -141,8 +142,14 @@ func newManagedSession(id, path, cwd string, readOnly bool) *managedSession {
 		subscribers: make(map[*wsSubscriber]struct{}),
 		hydrateDone: make(chan struct{}),
 	}
-	ms.ui = NewWebUIContext(ms.broadcast)
+	ms.ui = NewWebUIContext(ms.broadcast, WithHasSubscribers(ms.hasSubscribers))
 	return ms
+}
+
+func (m *managedSession) hasSubscribers() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.subscribers) > 0
 }
 
 func (m *managedSession) broadcast(msgType string, payload any) {
@@ -647,6 +654,8 @@ func (m *managedSession) detailPayload() map[string]any {
 	return out
 }
 
+const maxSessionListInspectWorkers = 10
+
 type sessionsDirFingerprint struct {
 	files    int
 	totalSz  int64
@@ -654,14 +663,44 @@ type sessionsDirFingerprint struct {
 	hash     uint64
 }
 
-func computeSessionsFingerprint(agentDir string) sessionsDirFingerprint {
+type sessionFileCacheKey struct {
+	mtimeUnixNano int64
+	size          int64
+}
+
+type sessionFileStat struct {
+	path      string
+	cleanPath string
+	key       sessionFileCacheKey
+}
+
+type sessionFileCacheEntry struct {
+	key   sessionFileCacheKey
+	info  coding.SessionInfo
+	valid bool // false for corrupt/headerless/dropped files so unchanged bad files are not re-parsed
+}
+
+type listFlight struct {
+	done  chan struct{}
+	infos []coding.SessionInfo
+	err   error
+}
+
+// scanSessionFiles walks <agentDir>/sessions/*/*.jsonl once and returns both
+// per-file stat metadata (for incremental parsing) and the directory fingerprint.
+// A missing sessions directory returns an empty slice and nil error, matching coding.ListAllSessions.
+func scanSessionFiles(agentDir string) ([]sessionFileStat, sessionsDirFingerprint, error) {
 	root := filepath.Join(agentDir, "sessions")
 	dirs, err := os.ReadDir(root)
 	if err != nil {
-		return sessionsDirFingerprint{}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, sessionsDirFingerprint{}, nil
+		}
+		return nil, sessionsDirFingerprint{}, err
 	}
 	h := fnv.New64a()
 	var fp sessionsDirFingerprint
+	var files []sessionFileStat
 	var scratch [8]byte
 	writeUint64 := func(v uint64) {
 		scratch[0] = byte(v)
@@ -705,16 +744,28 @@ func computeSessionsFingerprint(agentDir string) sessionsDirFingerprint {
 			_, _ = h.Write([]byte(name))
 			writeUint64(uint64(sz))
 			writeUint64(uint64(mt))
+			path := filepath.Join(subDir, name)
+			files = append(files, sessionFileStat{
+				path:      path,
+				cleanPath: filepath.Clean(path),
+				key: sessionFileCacheKey{
+					mtimeUnixNano: mt,
+					size:          sz,
+				},
+			})
 		}
 	}
 	fp.hash = h.Sum64()
-	return fp
+	return files, fp, nil
 }
 
 // SessionHub coordinates all open coding.Session instances inside upi-daemon.
 type SessionHub struct {
 	agentDir string
 	locker   *SessionLocker
+
+	// inspectSessionFile overrides coding.InspectSessionFileLite in tests.
+	inspectSessionFile func(path string) (coding.SessionInfo, error)
 
 	mu         sync.RWMutex
 	byID       map[string]*managedSession
@@ -723,7 +774,10 @@ type SessionHub struct {
 	deleting   map[string]bool
 	listFP     sessionsDirFingerprint
 	listCached []coding.SessionInfo
+	listByPath map[string]sessionFileCacheEntry
 	listValid  bool
+	listGen    uint64
+	listFlight *listFlight
 }
 
 // NewSessionHub creates an empty SessionHub sharing agentDir and locker.
@@ -739,28 +793,157 @@ func NewSessionHub(agentDir string, locker *SessionLocker) *SessionHub {
 }
 
 func (h *SessionHub) listAllCached() ([]coding.SessionInfo, error) {
-	fp := computeSessionsFingerprint(h.agentDir)
+	// Join an already-running scan before even walking the filesystem so concurrent
+	// /api/sessions polls share one in-flight scan instead of stampeding.
 	h.mu.RLock()
-	if h.listValid && h.listFP == fp {
-		cached := h.listCached
-		h.mu.RUnlock()
-		return cached, nil
-	}
+	existing := h.listFlight
 	h.mu.RUnlock()
+	if existing != nil {
+		<-existing.done
+		return existing.infos, existing.err
+	}
 
-	infos, err := coding.ListAllSessions(h.agentDir)
+	agentDir := h.agentDir
+	if agentDir == "" {
+		agentDir = coding.DefaultAgentDir()
+	}
+
+	files, fp, err := scanSessionFiles(agentDir)
 	if err != nil {
 		return nil, err
 	}
+
 	h.mu.Lock()
-	h.listFP = fp
-	h.listCached = infos
-	h.listValid = true
-	for _, info := range infos {
-		if info.ID != "" && info.Path != "" {
-			h.idToPath[info.ID] = filepath.Clean(info.Path)
+	if h.listValid && h.listFP == fp {
+		cached := h.listCached
+		h.mu.Unlock()
+		return cached, nil
+	}
+	if h.listFlight != nil {
+		existing = h.listFlight
+		h.mu.Unlock()
+		<-existing.done
+		return existing.infos, existing.err
+	}
+	flight := &listFlight{done: make(chan struct{})}
+	h.listFlight = flight
+	// listByPath is replaced wholesale on commit (never mutated in place), so reading prev unlocked is race-free.
+	prev := h.listByPath
+	gen := h.listGen
+	inspect := h.inspectSessionFile
+	if inspect == nil {
+		inspect = coding.InspectSessionFileLite
+	}
+	h.mu.Unlock()
+
+	finished := false
+	defer func() {
+		if !finished {
+			h.mu.Lock()
+			if h.listFlight == flight {
+				h.listFlight = nil
+			}
+			close(flight.done)
+			h.mu.Unlock()
+		}
+	}()
+
+	nextByPath := make(map[string]sessionFileCacheEntry, len(files))
+	var toParse []int
+	for i, f := range files {
+		if cached, ok := prev[f.cleanPath]; ok && cached.key == f.key {
+			nextByPath[f.cleanPath] = cached
+			continue
+		}
+		toParse = append(toParse, i)
+	}
+
+	if len(toParse) > 0 {
+		type parseResult struct {
+			entry     sessionFileCacheEntry
+			cacheable bool
+		}
+		results := make([]parseResult, len(toParse))
+		runOne := func(idx int) {
+			f := files[toParse[idx]]
+			info, parseErr := inspect(f.path)
+			if parseErr != nil {
+				if errors.Is(parseErr, os.ErrNotExist) {
+					return
+				}
+				results[idx] = parseResult{
+					entry:     sessionFileCacheEntry{key: f.key, valid: false},
+					cacheable: true,
+				}
+				return
+			}
+			results[idx] = parseResult{
+				entry:     sessionFileCacheEntry{key: f.key, info: info, valid: true},
+				cacheable: true,
+			}
+		}
+
+		if len(toParse) == 1 {
+			runOne(0)
+		} else {
+			workers := min(maxSessionListInspectWorkers, len(toParse))
+			var next atomic.Int64
+			var wg sync.WaitGroup
+			wg.Add(workers)
+			for range workers {
+				go func() {
+					defer wg.Done()
+					for {
+						idx := int(next.Add(1)) - 1
+						if idx >= len(toParse) {
+							return
+						}
+						runOne(idx)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+
+		for idx, res := range results {
+			if res.cacheable {
+				nextByPath[files[toParse[idx]].cleanPath] = res.entry
+			}
 		}
 	}
+
+	infos := make([]coding.SessionInfo, 0, len(files))
+	for _, f := range files {
+		if entry, ok := nextByPath[f.cleanPath]; ok && entry.valid {
+			infos = append(infos, entry.info)
+		}
+	}
+	slices.SortStableFunc(infos, func(a, b coding.SessionInfo) int {
+		if c := cmp.Compare(b.Modified.UnixMilli(), a.Modified.UnixMilli()); c != 0 {
+			return c
+		}
+		return strings.Compare(filepath.Base(b.Path), filepath.Base(a.Path))
+	})
+
+	h.mu.Lock()
+	if h.listGen == gen {
+		h.listFP = fp
+		h.listCached = infos
+		h.listByPath = nextByPath
+		h.listValid = true
+		for _, info := range infos {
+			if info.ID != "" && info.Path != "" {
+				h.idToPath[info.ID] = filepath.Clean(info.Path)
+			}
+		}
+	}
+	flight.infos = infos
+	flight.err = nil
+	if h.listFlight == flight {
+		h.listFlight = nil
+	}
+	close(flight.done)
+	finished = true
 	h.mu.Unlock()
 	return infos, nil
 }
@@ -1002,6 +1185,7 @@ func (h *SessionHub) Create(ctx context.Context, cwd string, opts CreateSessionO
 		h.idToPath[ms.id] = cleanPath
 	}
 	h.listValid = false
+	h.listGen++
 	h.mu.Unlock()
 	return ms, nil
 }
@@ -1219,6 +1403,7 @@ func (h *SessionHub) Delete(id string) error {
 			}
 			delete(h.idToPath, id)
 			h.listValid = false
+			h.listGen++
 			h.mu.Unlock()
 
 			if cur.readOnly {
@@ -1247,6 +1432,7 @@ func (h *SessionHub) Delete(id string) error {
 		}
 		delete(h.idToPath, id)
 		h.listValid = false
+		h.listGen++
 		h.mu.Unlock()
 
 		ms.close(h.locker)
@@ -1299,6 +1485,7 @@ func (h *SessionHub) Delete(id string) error {
 			delete(h.idToPath, id)
 			delete(h.pathToID, filepath.Clean(sessionPath))
 			h.listValid = false
+			h.listGen++
 			h.mu.Unlock()
 			return errSessionNotFound
 		}
@@ -1309,6 +1496,7 @@ func (h *SessionHub) Delete(id string) error {
 	delete(h.idToPath, id)
 	delete(h.pathToID, filepath.Clean(sessionPath))
 	h.listValid = false
+	h.listGen++
 	h.mu.Unlock()
 	return nil
 }
@@ -1407,7 +1595,9 @@ func (h *SessionHub) Close() {
 	h.pathToID = make(map[string]string)
 	h.idToPath = make(map[string]string)
 	h.listCached = nil
+	h.listByPath = nil
 	h.listValid = false
+	h.listGen++
 	h.mu.Unlock()
 	for _, ms := range all {
 		ms.close(h.locker)
@@ -1417,6 +1607,7 @@ func (h *SessionHub) Close() {
 func (h *SessionHub) invalidateList() {
 	h.mu.Lock()
 	h.listValid = false
+	h.listGen++
 	h.mu.Unlock()
 }
 
@@ -1464,6 +1655,7 @@ func (h *SessionHub) CloseByCWD(cwd string) []string {
 	}
 	if len(toClose) > 0 {
 		h.listValid = false
+		h.listGen++
 	}
 	h.mu.Unlock()
 
@@ -1726,6 +1918,7 @@ func (h *SessionHub) Fork(ctx context.Context, srcMS *managedSession, targetCWD,
 		h.idToPath[newMS.id] = cleanPath
 	}
 	h.listValid = false
+	h.listGen++
 	h.mu.Unlock()
 	return newMS, nil
 }
