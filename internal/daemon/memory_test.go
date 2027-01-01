@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/coding/memoryext"
+	"github.com/Code000-211/microPi-Desktop/internal/memoryhost"
 )
 
 func doAuthJSON(t *testing.T, method, url, token string, body any) (*http.Response, []byte) {
@@ -67,7 +67,7 @@ func TestDaemonMemoryEndpointsAndIngest(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET memory status=%d body=%s", resp.StatusCode, string(raw))
 	}
-	var snap memoryext.HostSnapshot
+	var snap memoryhost.HostSnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestDaemonMemoryEndpointsAndIngest(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PATCH settings status=%d body=%s", resp.StatusCode, string(raw))
 	}
-	var settings memoryext.HostSettings
+	var settings memoryhost.HostSettings
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		t.Fatalf("unmarshal settings: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestDaemonMemoryEndpointsAndIngest(t *testing.T) {
 	}
 
 	// 3. Seed a verified memory via HostAddHuman, confirm it appears in snapshot, edit, then retract.
-	memID, err := memoryext.HostAddHuman(t.Context(), wsDir, memoryext.HostAddInput{
+	memID, err := memoryhost.HostAddHuman(t.Context(), wsDir, memoryhost.HostAddInput{
 		Target:       "system",
 		Kind:         "fact",
 		Subject:      "github-tokens",

@@ -7,25 +7,25 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/MichaelKinsy/PiG/coding/memoryext"
+	"github.com/Code000-211/microPi-Desktop/internal/memoryhost"
 )
 
 const maxIngestFileBytes = 128 * 1024
 
 func (s *Server) ensureMemoryAgentDir() {
 	if s.agentDir != "" {
-		memoryext.SetHostAgentDir(s.agentDir)
+		memoryhost.SetHostAgentDir(s.agentDir)
 	}
 }
 
 func (s *Server) handleMemorySettingsGet(w http.ResponseWriter, _ *http.Request) {
 	s.ensureMemoryAgentDir()
-	writeJSON(w, http.StatusOK, memoryext.LoadHostSettings())
+	writeJSON(w, http.StatusOK, memoryhost.LoadHostSettings())
 }
 
 func (s *Server) handleMemorySettingsPatch(w http.ResponseWriter, r *http.Request) {
 	s.ensureMemoryAgentDir()
-	cur := memoryext.LoadHostSettings()
+	cur := memoryhost.LoadHostSettings()
 	var patch struct {
 		Enabled               *bool `json:"enabled"`
 		AutoRecall            *bool `json:"autoRecall"`
@@ -60,11 +60,11 @@ func (s *Server) handleMemorySettingsPatch(w http.ResponseWriter, r *http.Reques
 	if patch.CheckFileStaleness != nil {
 		cur.CheckFileStaleness = *patch.CheckFileStaleness
 	}
-	if err := memoryext.SaveHostSettings(cur); err != nil {
+	if err := memoryhost.SaveHostSettings(cur); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, memoryext.LoadHostSettings())
+	writeJSON(w, http.StatusOK, memoryhost.LoadHostSettings())
 }
 
 func (s *Server) handleWorkspaceMemoryGet(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +74,7 @@ func (s *Server) handleWorkspaceMemoryGet(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -94,11 +94,11 @@ func (s *Server) handleWorkspaceMemoryApprove(w http.ResponseWriter, r *http.Req
 		SupersedesID string `json:"supersedesId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if err := memoryext.HostApprove(r.Context(), root, memID, body.SupersedesID); err != nil {
+	if err := memoryhost.HostApprove(r.Context(), root, memID, body.SupersedesID); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -114,11 +114,11 @@ func (s *Server) handleWorkspaceMemoryConfirm(w http.ResponseWriter, r *http.Req
 		return
 	}
 	memID := r.PathValue("memId")
-	if err := memoryext.HostConfirmReviewed(r.Context(), root, memID); err != nil {
+	if err := memoryhost.HostConfirmReviewed(r.Context(), root, memID); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -142,11 +142,11 @@ func (s *Server) handleWorkspaceMemoryEdit(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-	if err := memoryext.HostEdit(r.Context(), root, memID, body.Value, body.Reason); err != nil {
+	if err := memoryhost.HostEdit(r.Context(), root, memID, body.Value, body.Reason); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -166,11 +166,11 @@ func (s *Server) handleWorkspaceMemoryReject(w http.ResponseWriter, r *http.Requ
 		Reason string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if err := memoryext.HostReject(r.Context(), root, memID, body.Reason); err != nil {
+	if err := memoryhost.HostReject(r.Context(), root, memID, body.Reason); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -190,11 +190,11 @@ func (s *Server) handleWorkspaceMemoryRetract(w http.ResponseWriter, r *http.Req
 		Reason string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if err := memoryext.HostRetract(r.Context(), root, memID, body.Reason); err != nil {
+	if err := memoryhost.HostRetract(r.Context(), root, memID, body.Reason); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -211,11 +211,11 @@ func (s *Server) handleWorkspaceMemoryDelete(w http.ResponseWriter, r *http.Requ
 	}
 	memID := r.PathValue("memId")
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	if err := memoryext.HostForget(r.Context(), root, memID, reason); err != nil {
+	if err := memoryhost.HostForget(r.Context(), root, memID, reason); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -232,11 +232,11 @@ func (s *Server) handleWorkspaceMemoryUnblock(w http.ResponseWriter, r *http.Req
 	}
 	tombID := r.PathValue("tombId")
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	if err := memoryext.HostLiftTombstone(r.Context(), root, tombID, reason); err != nil {
+	if err := memoryhost.HostLiftTombstone(r.Context(), root, tombID, reason); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -251,11 +251,11 @@ func (s *Server) handleWorkspaceMemoryRebuild(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	if err := memoryext.HostRebuild(r.Context(), root); err != nil {
+	if err := memoryhost.HostRebuild(r.Context(), root); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	snap, err := memoryext.LoadHostSnapshot(r.Context(), root)
+	snap, err := memoryhost.LoadHostSnapshot(r.Context(), root)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -294,7 +294,7 @@ func (s *Server) handleWorkspaceMemoryIngest(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{
-			"prompt": memoryext.BuildDraftPrompt(target, body.Prompt),
+			"prompt": memoryhost.BuildDraftPrompt(target, body.Prompt),
 		})
 	case "document":
 		content := strings.TrimSpace(body.Content)
@@ -330,7 +330,7 @@ func (s *Server) handleWorkspaceMemoryIngest(w http.ResponseWriter, r *http.Requ
 			relPath = filepath.ToSlash(filepath.Clean(relPath))
 		}
 		writeJSON(w, http.StatusOK, map[string]string{
-			"prompt": memoryext.BuildDocumentIngestPrompt(target, relPath, content),
+			"prompt": memoryhost.BuildDocumentIngestPrompt(target, relPath, content),
 		})
 	default:
 		writeError(w, http.StatusBadRequest, `mode must be "prompt" or "document"`)
