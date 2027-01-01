@@ -6,6 +6,8 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -143,7 +145,14 @@ func (s *Server) IssueBootstrapNonce() string {
 	return s.authSessions.issueNonce()
 }
 
-func (s *Server) handleAuthBootstrapIssue(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAuthBootstrapIssue(w http.ResponseWriter, r *http.Request) {
+	// Only holders of the daemon bearer token may mint new bootstrap nonces;
+	// reject cookie-only callers to prevent nonce/session ring-buffer eviction.
+	tok := extractToken(r)
+	if tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) != 1 {
+		writeError(w, http.StatusUnauthorized, "bearer token required")
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -174,12 +183,29 @@ func (s *Server) handleAuthBootstrap(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) isSameOriginForCookie(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	// Require exact host:port match against r.Host so another localhost port
+	// cannot abuse SameSite=Strict loopback cookies for CSRF or CSWSH (/ws/pty).
+	if r.Host != "" && strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	return s.allowedHosts[strings.ToLower(u.Hostname())]
+}
+
 func (s *Server) isAuthorized(r *http.Request) bool {
 	if tok := extractToken(r); tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) == 1 {
 		return true
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil && s.authSessions.validSession(c.Value) {
-		return true
+		return s.isSameOriginForCookie(r)
 	}
 	return false
 }

@@ -682,6 +682,7 @@ type sessionFileCacheEntry struct {
 
 type listFlight struct {
 	done  chan struct{}
+	gen   uint64
 	infos []coding.SessionInfo
 	err   error
 }
@@ -793,159 +794,176 @@ func NewSessionHub(agentDir string, locker *SessionLocker) *SessionHub {
 }
 
 func (h *SessionHub) listAllCached() ([]coding.SessionInfo, error) {
-	// Join an already-running scan before even walking the filesystem so concurrent
-	// /api/sessions polls share one in-flight scan instead of stampeding.
-	h.mu.RLock()
-	existing := h.listFlight
-	h.mu.RUnlock()
-	if existing != nil {
-		<-existing.done
-		return existing.infos, existing.err
-	}
-
-	agentDir := h.agentDir
-	if agentDir == "" {
-		agentDir = coding.DefaultAgentDir()
-	}
-
-	files, fp, err := scanSessionFiles(agentDir)
-	if err != nil {
-		return nil, err
-	}
-
-	h.mu.Lock()
-	if h.listValid && h.listFP == fp {
-		cached := h.listCached
-		h.mu.Unlock()
-		return cached, nil
-	}
-	if h.listFlight != nil {
-		existing = h.listFlight
-		h.mu.Unlock()
-		<-existing.done
-		return existing.infos, existing.err
-	}
-	flight := &listFlight{done: make(chan struct{})}
-	h.listFlight = flight
-	// listByPath is replaced wholesale on commit (never mutated in place), so reading prev unlocked is race-free.
-	prev := h.listByPath
-	gen := h.listGen
-	inspect := h.inspectSessionFile
-	if inspect == nil {
-		inspect = coding.InspectSessionFileLite
-	}
-	h.mu.Unlock()
-
-	finished := false
-	defer func() {
-		if !finished {
-			h.mu.Lock()
-			if h.listFlight == flight {
-				h.listFlight = nil
+	for attempt := 0; attempt < 2; attempt++ {
+		// Join an already-running scan before even walking the filesystem so concurrent
+		// /api/sessions polls share one in-flight scan instead of stampeding.
+		h.mu.RLock()
+		existing := h.listFlight
+		h.mu.RUnlock()
+		if existing != nil {
+			<-existing.done
+			h.mu.RLock()
+			stale := h.listGen != existing.gen
+			h.mu.RUnlock()
+			if stale && attempt == 0 {
+				continue
 			}
-			close(flight.done)
+			return existing.infos, existing.err
+		}
+
+		agentDir := h.agentDir
+		if agentDir == "" {
+			agentDir = coding.DefaultAgentDir()
+		}
+
+		files, fp, err := scanSessionFiles(agentDir)
+		if err != nil {
+			return nil, err
+		}
+
+		h.mu.Lock()
+		if h.listValid && h.listFP == fp {
+			cached := h.listCached
 			h.mu.Unlock()
+			return cached, nil
 		}
-	}()
+		if h.listFlight != nil {
+			existing = h.listFlight
+			h.mu.Unlock()
+			<-existing.done
+			h.mu.RLock()
+			stale := h.listGen != existing.gen
+			h.mu.RUnlock()
+			if stale && attempt == 0 {
+				continue
+			}
+			return existing.infos, existing.err
+		}
+		gen := h.listGen
+		flight := &listFlight{done: make(chan struct{}), gen: gen}
+		h.listFlight = flight
+		// listByPath is replaced wholesale on commit (never mutated in place), so reading prev unlocked is race-free.
+		prev := h.listByPath
+		inspect := h.inspectSessionFile
+		if inspect == nil {
+			inspect = coding.InspectSessionFileLite
+		}
+		h.mu.Unlock()
 
-	nextByPath := make(map[string]sessionFileCacheEntry, len(files))
-	var toParse []int
-	for i, f := range files {
-		if cached, ok := prev[f.cleanPath]; ok && cached.key == f.key {
-			nextByPath[f.cleanPath] = cached
-			continue
-		}
-		toParse = append(toParse, i)
-	}
+		finished := false
+		defer func() {
+			if !finished {
+				h.mu.Lock()
+				if h.listFlight == flight {
+					h.listFlight = nil
+				}
+				close(flight.done)
+				h.mu.Unlock()
+			}
+		}()
 
-	if len(toParse) > 0 {
-		type parseResult struct {
-			entry     sessionFileCacheEntry
-			cacheable bool
+		nextByPath := make(map[string]sessionFileCacheEntry, len(files))
+		var toParse []int
+		for i, f := range files {
+			if cached, ok := prev[f.cleanPath]; ok && cached.key == f.key {
+				nextByPath[f.cleanPath] = cached
+				continue
+			}
+			toParse = append(toParse, i)
 		}
-		results := make([]parseResult, len(toParse))
-		runOne := func(idx int) {
-			f := files[toParse[idx]]
-			info, parseErr := inspect(f.path)
-			if parseErr != nil {
-				if errors.Is(parseErr, os.ErrNotExist) {
+
+		if len(toParse) > 0 {
+			type parseResult struct {
+				entry     sessionFileCacheEntry
+				cacheable bool
+			}
+			results := make([]parseResult, len(toParse))
+			runOne := func(idx int) {
+				f := files[toParse[idx]]
+				info, parseErr := inspect(f.path)
+				if parseErr != nil {
+					// Do not permanently negative-cache transient OS/I/O errors (e.g. ENOENT, EACCES, EMFILE).
+					var pathErr *os.PathError
+					if errors.Is(parseErr, os.ErrNotExist) || errors.Is(parseErr, os.ErrPermission) || errors.As(parseErr, &pathErr) {
+						return
+					}
+					results[idx] = parseResult{
+						entry:     sessionFileCacheEntry{key: f.key, valid: false},
+						cacheable: true,
+					}
 					return
 				}
 				results[idx] = parseResult{
-					entry:     sessionFileCacheEntry{key: f.key, valid: false},
+					entry:     sessionFileCacheEntry{key: f.key, info: info, valid: true},
 					cacheable: true,
 				}
-				return
 			}
-			results[idx] = parseResult{
-				entry:     sessionFileCacheEntry{key: f.key, info: info, valid: true},
-				cacheable: true,
-			}
-		}
 
-		if len(toParse) == 1 {
-			runOne(0)
-		} else {
-			workers := min(maxSessionListInspectWorkers, len(toParse))
-			var next atomic.Int64
-			var wg sync.WaitGroup
-			wg.Add(workers)
-			for range workers {
-				go func() {
-					defer wg.Done()
-					for {
-						idx := int(next.Add(1)) - 1
-						if idx >= len(toParse) {
-							return
+			if len(toParse) == 1 {
+				runOne(0)
+			} else {
+				workers := min(maxSessionListInspectWorkers, len(toParse))
+				var next atomic.Int64
+				var wg sync.WaitGroup
+				wg.Add(workers)
+				for range workers {
+					go func() {
+						defer wg.Done()
+						for {
+							idx := int(next.Add(1)) - 1
+							if idx >= len(toParse) {
+								return
+							}
+							runOne(idx)
 						}
-						runOne(idx)
-					}
-				}()
+					}()
+				}
+				wg.Wait()
 			}
-			wg.Wait()
-		}
 
-		for idx, res := range results {
-			if res.cacheable {
-				nextByPath[files[toParse[idx]].cleanPath] = res.entry
-			}
-		}
-	}
-
-	infos := make([]coding.SessionInfo, 0, len(files))
-	for _, f := range files {
-		if entry, ok := nextByPath[f.cleanPath]; ok && entry.valid {
-			infos = append(infos, entry.info)
-		}
-	}
-	slices.SortStableFunc(infos, func(a, b coding.SessionInfo) int {
-		if c := cmp.Compare(b.Modified.UnixMilli(), a.Modified.UnixMilli()); c != 0 {
-			return c
-		}
-		return strings.Compare(filepath.Base(b.Path), filepath.Base(a.Path))
-	})
-
-	h.mu.Lock()
-	if h.listGen == gen {
-		h.listFP = fp
-		h.listCached = infos
-		h.listByPath = nextByPath
-		h.listValid = true
-		for _, info := range infos {
-			if info.ID != "" && info.Path != "" {
-				h.idToPath[info.ID] = filepath.Clean(info.Path)
+			for idx, res := range results {
+				if res.cacheable {
+					nextByPath[files[toParse[idx]].cleanPath] = res.entry
+				}
 			}
 		}
+
+		infos := make([]coding.SessionInfo, 0, len(files))
+		for _, f := range files {
+			if entry, ok := nextByPath[f.cleanPath]; ok && entry.valid {
+				infos = append(infos, entry.info)
+			}
+		}
+		slices.SortStableFunc(infos, func(a, b coding.SessionInfo) int {
+			if c := cmp.Compare(b.Modified.UnixMilli(), a.Modified.UnixMilli()); c != 0 {
+				return c
+			}
+			return strings.Compare(filepath.Base(b.Path), filepath.Base(a.Path))
+		})
+
+		h.mu.Lock()
+		if h.listGen == gen {
+			h.listFP = fp
+			h.listCached = infos
+			h.listByPath = nextByPath
+			h.listValid = true
+			for _, info := range infos {
+				if info.ID != "" && info.Path != "" {
+					h.idToPath[info.ID] = filepath.Clean(info.Path)
+				}
+			}
+		}
+		flight.infos = infos
+		flight.err = nil
+		if h.listFlight == flight {
+			h.listFlight = nil
+		}
+		close(flight.done)
+		finished = true
+		h.mu.Unlock()
+		return infos, nil
 	}
-	flight.infos = infos
-	flight.err = nil
-	if h.listFlight == flight {
-		h.listFlight = nil
-	}
-	close(flight.done)
-	finished = true
-	h.mu.Unlock()
-	return infos, nil
+	return nil, nil
 }
 
 // List returns persisted sessions across agentDir (or filtered to cwd) merged with live status.

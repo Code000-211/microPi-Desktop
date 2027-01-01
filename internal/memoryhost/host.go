@@ -112,10 +112,13 @@ func resolveHostAgentDir() string {
 	if strings.TrimSpace(dir) != "" {
 		return dir
 	}
+	if env := strings.TrimSpace(os.Getenv("MICROPI_CODING_AGENT_DIR")); env != "" {
+		return env
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".micropi", "agent")
 	}
-	return ".micropi"
+	return filepath.Join(".micropi", "agent")
 }
 
 func notifyHostMutation(_ context.Context) {}

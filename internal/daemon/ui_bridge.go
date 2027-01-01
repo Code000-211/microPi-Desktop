@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"maps"
+	"math"
 	"regexp"
 	"sync"
 	"time"
@@ -287,9 +288,12 @@ func (u *WebUIContext) ask(ctx context.Context, req UIRequest) (UIResponse, erro
 
 	var timeoutDuration time.Duration
 	if req.TimeoutMs != nil && *req.TimeoutMs > 0 {
-		timeoutDuration = time.Duration(*req.TimeoutMs * float64(time.Millisecond))
-		if maxTimeout > 0 && timeoutDuration > maxTimeout {
+		rawMs := *req.TimeoutMs
+		maxMs := float64(maxTimeout) / float64(time.Millisecond)
+		if math.IsInf(rawMs, 0) || (maxTimeout > 0 && rawMs >= maxMs) {
 			timeoutDuration = maxTimeout
+		} else {
+			timeoutDuration = time.Duration(rawMs * float64(time.Millisecond))
 		}
 	} else if maxTimeout > 0 {
 		timeoutDuration = maxTimeout
